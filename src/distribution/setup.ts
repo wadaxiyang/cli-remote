@@ -1,5 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import pkg from "../../package.json";
 import { ask } from "../daemon";
 import { runDaemonCli, writeLauncher } from "../daemon-cli";
 import { machine, saveMachine, validHost, type Machine } from "../machine";
@@ -35,6 +36,16 @@ async function initCenter() {
   printStatus();
 }
 
+export async function printJsonStatus(host?: string) {
+  const m = machine();
+  const center = host ? await checkCenter(host) : undefined;
+  console.log(JSON.stringify({
+    role: m?.role ?? "unconfigured", version: pkg.version,
+    host: m?.role === "worker" ? m.host : undefined,
+    centerVersion: center?.version,
+  }));
+}
+
 async function checkCenter(host: string) {
   // Even a fully cached worker must verify the SSH destination before rebinding.
   mkdir(dataRoot);
@@ -45,18 +56,21 @@ async function checkCenter(host: string) {
     if (remote.role !== "center" || remote.protocol !== PROTOCOL) {
       throw new Error("run cli-remote init center on " + host + " using a compatible version");
     }
+    return remote;
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-export async function syncWorker(m: Extract<Machine, { role: "worker" }>, selected: boolean) {
+export async function syncWorker(m: Extract<Machine, { role: "worker" }>, selected: boolean, bind = false) {
   if (machine()?.role === "center") {
     throw new Error("this user serves as a center. Run cli-remote daemon uninstall when idle before switching to worker");
   }
   if (!selected && standalone) await selectWorker(m.host, false);
   await checkCenter(m.host);
   if (!m.lazy) await installRuntime(m.host);
-  saveMachine(m);
-  printStatus();
+  if (bind) {
+    saveMachine(m);
+    printStatus();
+  } else console.log("synced", pkg.version, "from", m.host);
 }
 
 export async function init(args: string[], selected: boolean) {
@@ -72,5 +86,5 @@ export async function init(args: string[], selected: boolean) {
     else throw new Error(usage);
   }
   if (!host) throw new Error(usage);
-  await syncWorker({ role: "worker", host: validHost(host), lazy }, selected);
+  await syncWorker({ role: "worker", host: validHost(host), lazy }, selected, true);
 }

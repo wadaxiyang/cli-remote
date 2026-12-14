@@ -33,7 +33,7 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
   if (sub === "version") { console.log(`${pkg.version} (protocol ${PROTOCOL})`); return 0; }
 
   if (sub === "identity") {
-    console.log(JSON.stringify({ role: machine()?.role ?? "unconfigured", protocol: PROTOCOL }));
+    console.log(JSON.stringify({ role: machine()?.role ?? "unconfigured", protocol: PROTOCOL, version: pkg.version }));
     return 0;
   }
   if (sub === "runtime") { await (await import("./distribution/runtime")).serveRuntime(argv.slice(1)); return 0; }

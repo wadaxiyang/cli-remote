@@ -19,7 +19,7 @@ Multiple workers can share one center. Provider credentials stay on the center. 
   └──────────────────────────┘              └──────────────────────────┘
 ```
 
-[Quick start](#quick-start) · [Editor setup](#editor-setup) · [Usage guide (中文)](docs/usage.md) · [Distribution (中文)](docs/distribution.md)
+[Quick start](#quick-start) · [Paseo plugin](#paseo-plugin) · [Editor setup](#editor-setup) · [Usage guide (中文)](docs/usage.md) · [Distribution (中文)](docs/distribution.md)
 
 ## Quick start
 
@@ -74,6 +74,20 @@ Run the check for your chosen backend from the project root on the worker.
 | Codex with SSH reverse forwarding | `cli-remote codex doctor` | `cli-remote codex` |
 
 In daemon mode, look for `transport: cli-remoted`. Codex also runs a sandbox check on the worker. If the OS blocks it, `doctor` exits with an error and reports the [sandbox diagnostics](docs/distribution.md#沙箱诊断).
+
+## Paseo plugin
+
+Run [Paseo](https://github.com/getpaseo/paseo) 0.21.3 or later on the **worker**. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions.
+
+```sh
+paseo daemon config set pluginsEnabled true
+paseo plugin install github:wadaxiyang/cli-remote:paseo-plugin
+paseo plugin ls cli-remote
+```
+
+For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)** or **Codex (Remote)**. Both default to daemon mode.
+
+Use **Settings → Plugins → cli-remote** to toggle providers, check connectivity, and sync updates. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).
 
 ## Editor setup
 

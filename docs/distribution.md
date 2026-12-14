@@ -48,7 +48,8 @@ cli-remote codex doctor
 
 - A 预取并校验两种架构的 Codex 包，安装 `~/.local/bin/cli-remoted` 作为 SSH 入口并启动服务。重复初始化会复用缓存和兼容的运行中服务。保留 Lite 的安装路径。无可用的 systemd 用户服务时使用后台进程，也可指定 `CLI_REMOTE_NO_SYSTEMD=1`。
 - B 通过 SSH 检查 A 的角色和协议，按本机架构取回执行组件。只用 Claude 时可运行 `cli-remote init worker --host devbox --lazy`，首次使用 Codex 时再下载。`doctor` 成功后去掉该参数即可启动 ACP。Codex 可加 `--daemon` 开启断线重连。
-- 角色按用户保存在 `~/.config/cli-remote/machine.json`，权限为 `0600`。初始化完成后才替换配置。更换中心机时在 B 重跑 `init worker`。A 要改作工作机时，先等会话结束再执行 `cli-remote daemon uninstall` 取消中心机角色。`status` 仅显示本地配置，`daemon status` 检查运行中的服务。
+- 角色按用户保存在 `~/.config/cli-remote/machine.json`，权限为 `0600`。初始化完成后才替换配置。更换中心机时在 B 重跑 `init worker`。A 要改作工作机时，先等会话结束再执行 `cli-remote daemon uninstall` 取消中心机角色。`status` 显示本地配置，`daemon status` 检查运行中的服务。
+- [Paseo 插件](usage.md#paseo-插件) 用 `status --json` 读取本地角色、绑定和启动文件版本，带 `--host devbox` 时还会通过 SSH 核对中心机角色、协议和版本。`update --host devbox` 仅对已绑定的工作机生效，按指定中心机同步且不会改写绑定。
 
 ## 组件来源和缓存
 

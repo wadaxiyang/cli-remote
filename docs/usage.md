@@ -4,7 +4,7 @@
 
 ## 连接中心机
 
-工作机是启动 `cli-remote` 并持有项目的主机。若通过 [Paseo](https://github.com/getpaseo/paseo) 使用 ACP，工作机就是运行 Paseo Daemon 的主机。手机或桌面端可以只负责交互。专用 Paseo 插件尚未接入。
+工作机是启动 `cli-remote` 并持有项目的主机。若通过 [Paseo](https://github.com/getpaseo/paseo) 使用 ACP，工作机就是运行 Paseo Daemon 的主机。手机或桌面端可以只负责交互。
 
 建议在工作机的 `~/.ssh/config` 设置主机名、端口、用户、密钥与跳板机。下例将中心机命名为 `devbox`。
 
@@ -30,6 +30,33 @@ cli-remote init worker --host devbox
 4. `~/.config/cli-remote/host`，Claude 还会检查 `~/.config/cc-remote/host`
 
 使用 `CLI_REMOTE_SSH="ssh -p 2222"` 可自定义 SSH 命令。Claude 在该变量未设置时读取 `CC_REMOTE_SSH`。
+
+## Paseo 插件
+
+按 [README](../README.md#paseo-插件) 在工作机安装插件。每台工作机各安装一次，连接到同一台 Paseo Daemon 的设备共享插件配置。中心机只需要 cli-remote 和所用的官方 CLI。
+
+在 **Settings → Plugins → cli-remote** 保存配置，或通过 Command Center 搜索 `cli-remote`。新会话会读取刚保存的设置，已打开的会话继续使用原来的进程。
+
+| 设置 | 作用 |
+| --- | --- |
+| Center host | 临时指定本插件使用的中心机。留空时沿用工作机配置。 |
+| SSH command | 可选，设置 `CLI_REMOTE_SSH`。端口和密钥建议放进 SSH 配置文件。 |
+| Worker executable | 默认从 PATH、`~/.local/bin` 和 `~/.bun/bin` 寻找 `cli-remote`，也可指定绝对路径。 |
+| Providers | 分别控制 Claude Code 和 Codex 的新会话。Grok Build 暂未接入。 |
+| Codex daemon mode | 默认开启。关闭后 Codex 改用 SSH 反向转发。Claude 始终通过守护进程运行。 |
+| Check | 中心机检查核对角色、协议和版本。各后端的检查在工作机用户主目录运行 `doctor`，项目目录仍需在实际会话中验证。 |
+| Sync | 仅已绑定的工作机可用。按插件指定的主机通过 SSH 同步 cli-remote，保留原绑定。启动文件版本与会话实际使用的签名版本可能不同。 |
+
+插件更新与 cli-remote 更新分开进行。Git 安装用 `paseo plugin update cli-remote`，本地目录开发用 `paseo plugin reload cli-remote`。遇到问题时先检查以下命令的输出。
+
+```sh
+paseo plugin ls cli-remote
+paseo plugin logs cli-remote
+paseo provider diagnostic cli-remote-cc
+paseo provider diagnostic cli-remote-codex
+```
+
+若插件显示 `disabled`，请确认 Paseo 已启用第三方插件。若出现 `ACP connection closed`，请用运行 Paseo Daemon 的用户检查 `cli-remote status`、SSH 和相应后端的 `doctor`。诊断与同步需要本次插件配套的 cli-remote 版本。
 
 ## 守护进程与断线重连
 

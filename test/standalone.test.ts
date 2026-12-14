@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { readFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { ask } from "../src/daemon";
 import { codexPackage, installRuntime } from "../src/distribution/runtime";
 import { PROTOCOL, encodeMsg, quote } from "../src/wire";
@@ -122,6 +122,8 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(pid()).toBe(initial);
 
     const host = "127.0.0.1";
+    expect(run(center, "update", "--host", host).success).toBeFalse();
+    expect(run(worker, "update", "--host", host).success).toBeFalse();
     const lazy = run(worker, "init", "worker", "--host", host, "--lazy");
     expect(lazy.exitCode, lazy.stderr.toString()).toBe(0);
     expect(existsSync(join(worker, ".local/share/cli-remote/runtimes"))).toBeFalse();
@@ -129,6 +131,11 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(bound.exitCode, bound.stderr.toString()).toBe(0);
     expect(bound.stderr.toString()).toContain("fetching codex-");
     expect(run(worker, "status").stdout.toString()).toContain("center: " + host);
+    const local = JSON.parse(run(worker, "status", "--json").stdout.toString());
+    expect(local).toEqual({ role: "worker", host, version: run(worker, "--version").stdout.toString().trim() });
+    const inspected = run(worker, "status", "--json", "--host", host);
+    expect(JSON.parse(inspected.stdout.toString())).toEqual({ ...local, centerVersion: local.version });
+    expect(run(worker, "status", "--json", "--host", "-invalid").success).toBeFalse();
     expect(run(worker, "prefetch", "codex", target()).exitCode).toBe(1);
     expect(run(worker, "update", "--from", release).exitCode).toBe(1);
     const saved = readFileSync(config, "utf8");
@@ -146,6 +153,10 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     const sync = run(worker, "update");
     expect(sync.exitCode, sync.stderr.toString()).toBe(0);
     expect(sync.stderr.toString()).not.toContain("fetching codex-");
+    // A plugin override must not silently rebind the worker.
+    const override = run(worker, "update", "--host", userInfo().username + "@" + host);
+    expect(override.exitCode, override.stderr.toString()).toBe(0);
+    expect(readFileSync(config, "utf8")).toBe(saved);
     expect(run(center, "daemon", "uninstall").success).toBeTrue();
     expect(run(center, "status").stdout.toString()).toContain("unconfigured");
     expect(run(worker, "init", "worker", "--host", host, "--lazy").success).toBeFalse();

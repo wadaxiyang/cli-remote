@@ -1,0 +1,88 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
+import { isAbsolute } from "node:path";
+import { doctor, launch, status, sync } from "./server/launch";
+import {
+  backends,
+  connectionSettings,
+  ids,
+  labels,
+  operation,
+  statusRpc,
+  type Backend,
+  type Connection,
+} from "./shared/settings";
+
+export function provider(backend: Backend, read: () => Promise<Connection>): ProviderRegistration {
+  const acp = runAcpProvider({
+    id: ids[backend],
+    label: labels[backend],
+    description: "Use the center's login and run project tools on this worker.",
+    icon: "icon.svg",
+    // Paseo resolves the static command before reading plugin settings. Use env as
+    // the launcher so a custom binary outside the daemon PATH can still be selected.
+    command: ["/usr/bin/env", "cli-remote", backend],
+    acpOptions: { startupTimeoutMs: 120_000, workspaceOnlyCatalog: true },
+  });
+  return {
+    ...acp,
+    async status({ launch: base }) {
+      try {
+        const c = await read();
+        const plan = launch(c, backend, base?.env);
+        if (!c.host && !plan.env.CLI_REMOTE_HOST && !(await status(c, false, plan.env)).host) {
+          return { available: false, diagnostic: "Bind this worker with cli-remote init worker --host <host>." };
+        }
+        return { available: true };
+      } catch (error) {
+        return { available: false, diagnostic: (error as Error).message };
+      }
+    },
+    async connect(request) {
+      const base = request.launch;
+      if (!base) throw new Error("Paseo did not provide a sanitized launch environment");
+      const plan = () => read().then((c) => launch(c, backend, base.env));
+      const live = await plan();
+      const connection = await acp.connect({ ...request, launch: live });
+      // The SDK retains this launch for the lifetime of a connection. Refresh
+      // only when spawning a process. Existing sessions keep their own argv/env.
+      let pending = Promise.resolve();
+      return {
+        ...connection,
+        async send(input) {
+          if (input.type !== "session.open" && input.type !== "catalog" && input.type !== "sessions") {
+            return connection.send(input);
+          }
+          const cwd = input.type === "session.open" ? input.config.cwd : input.cwd;
+          if (cwd === undefined && input.type === "catalog") return connection.send(input);
+          if (!cwd || !isAbsolute(cwd)) throw new Error("Select a project directory on the worker.");
+          const dispatch = pending.then(async () => {
+            Object.assign(live, await plan());
+            return connection.send(input);
+          });
+          pending = dispatch.catch(() => undefined);
+          return dispatch;
+        },
+      };
+    },
+  };
+}
+
+export default function contribute(server: PluginServerContext) {
+  const settings = server.registerSettings(connectionSettings);
+  async function read() {
+    const current = await settings.read();
+    if (current.status !== "ready") throw new Error("Invalid cli-remote settings: " + current.error);
+    return current.values;
+  }
+
+  for (const backend of backends) server.registerProvider(provider(backend, read));
+  server.handle(statusRpc, async ({ remote }) => status(await read(), remote));
+  server.handle(operation, async ({ action }, { signal, push }) => {
+    const c = await read();
+    const result = action === "sync" ? await sync(c, signal) : await doctor(c, action, signal);
+    if (!signal.aborted) await push(result);
+  });
+  return () => {};
+}

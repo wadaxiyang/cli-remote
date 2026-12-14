@@ -19,7 +19,7 @@ cli-remote 通过 SSH 连接两台机器。**中心机**运行已登录的官方
   └──────────────────────────┘              └──────────────────────────┘
 ```
 
-[快速开始](#快速开始) · [接入编辑器](#接入编辑器) · [使用指南](docs/usage.md) · [安装与更新](docs/distribution.md)
+[快速开始](#快速开始) · [Paseo 插件](#paseo-插件) · [接入编辑器](#接入编辑器) · [使用指南](docs/usage.md) · [安装与更新](docs/distribution.md)
 
 ## 快速开始
 
@@ -74,6 +74,20 @@ cli-remote init worker --host devbox
 | Codex，使用 SSH 反向转发 | `cli-remote codex doctor` | `cli-remote codex` |
 
 守护模式下，检查结果应包含 `transport: cli-remoted`。Codex 还会在工作机实际运行沙箱命令。若系统拒绝执行，请查看[沙箱诊断](docs/distribution.md#沙箱诊断)。
+
+## Paseo 插件
+
+使用 [Paseo](https://github.com/getpaseo/paseo) 0.21.3 或更高版本时，在**工作机**运行 Paseo Daemon，完成上面的绑定后安装插件。插件以当前用户权限运行，请只启用可信来源。
+
+```sh
+paseo daemon config set pluginsEnabled true
+paseo plugin install github:wadaxiyang/cli-remote:paseo-plugin
+paseo plugin ls cli-remote
+```
+
+本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)** 或 **Codex (Remote)**。两个后端默认使用守护模式。
+
+在 **Settings → Plugins → cli-remote** 中可以分别启停后端、检查连接和同步更新。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)
 
 ## 接入编辑器
 

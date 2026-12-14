@@ -12,6 +12,15 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 | `patches/` | 根目录保留查询转换补丁，Bun 按锁定版本应用。 |
 | `test/*.test.ts`、`test/e2e/` | `test/claude/` 和 `test/e2e/`，适配本项目路径和命令，两个后端共享模拟 ACP 客户端和 SSH 回环环境。 |
 
+## Paseo 插件
+
+`paseo-plugin/` 与上表采用同一 [cc-remote 源码基线](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2/paseo-plugin)。保留 MIT 声明、图标、Settings 界面、Command Center 入口、主机级配置和诊断逻辑。独立的 npm 锁文件固定开发依赖。部署不拉取 cc-remote 或其插件。
+
+- SDK 从 `@getpaseo/plugin@0.10.3` 升至 `0.21.3`。使用 [命令式 ACP Provider](https://github.com/getpaseo/paseo/blob/main/docs/plugins.md#contribute-a-provider) 分别注册两个后端，SDK 负责启动子进程和传递会话目录。移除原插件的手写 ACP 流转接。
+- 连接由 Paseo 复用。启动新项目进程前重新读取设置，现有会话保留原来的启动参数。升级 SDK 时验证启动参数是否仍按会话读取，保留两个后端的目录校验。
+- 工作机通过 `status --json` 读取绑定，带 `--host` 时检查中心机身份。同步调用 `update --host`，只在工作机生效且不改写绑定。检查与同步使用可取消的 Paseo 订阅。
+- 在插件目录运行 `npm ci`、`npm run typecheck`、`npm test`。测试使用真实 SDK 和模拟 ACP 进程，覆盖双项目隔离、保存配置、禁用后端、检查与同步。另以 Paseo CLI 和 Daemon 0.21.3、Linux x64 独立版、OpenSSH 回环和模拟模型验证两个后端的真实会话启动、状态和同步。通过 Paseo Web 验证设置保存、切换 Codex 传输、版本显示、沙箱报错和同步。未做手机或跨设备 UI 验收。
+
 ## 比对上游
 
 以下命令只取回 Git 对象并查看差异，不向工作区检出另一份工程。比对前先确认基线，按需要调整目标分支或提交。
@@ -21,7 +30,7 @@ base=95f5d792534bdbe20a57794645a95394b81adff2
 git fetch --no-tags https://github.com/AkaraChen/cc-remote.git main
 tip=$(git rev-parse FETCH_HEAD)
 git log --oneline "$base..$tip"
-git diff "$base" "$tip" -- src patches test package.json bun.lock
+git diff "$base" "$tip" -- src patches test paseo-plugin package.json bun.lock
 ```
 
 按表中映射移植相关修复，保留本项目的 CLI 参数、会话隔离、目录约定和 Codex 协议。将采纳的提交号、对应测试和有意保留的差异写进本文件。只有在检查完整段差异后才前移基线。升级 ACP 或 Agent SDK 时核对补丁、更新锁文件，并运行类型检查、全量测试和真实 SSH 回环测试。

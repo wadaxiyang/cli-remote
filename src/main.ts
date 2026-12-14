@@ -6,11 +6,12 @@ import { machine, validHost } from "./machine";
 
 const usage = `Usage: cli-remote init center
        cli-remote init worker --host <host> [--lazy]
-       cli-remote status
+       cli-remote status [--json [--host <host>]]
        cli-remote codex [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] --cli <claude arguments...>
        cli-remote update [--from <directory|https-url> | --rollback]
+       cli-remote update --host <host>  (worker only, does not change the binding)
        cli-remote prefetch codex <linux-x64|linux-arm64>
        cli-remote daemon <install|uninstall|status|kill <id>|stop>
 
@@ -52,8 +53,16 @@ async function main(args: string[]) {
   }
   if (backend === "init") return (await import("./distribution/setup")).init(args, selected);
   if (backend === "status" && !args.length) return (await import("./distribution/setup")).printStatus();
+  if (backend === "status" && args[0] === "--json" &&
+      (args.length === 1 || (args.length === 3 && args[1] === "--host"))) {
+    return (await import("./distribution/setup")).printJsonStatus(args.length === 3 ? validHost(args[2]!) : undefined);
+  }
   if (backend === "update") {
     const current = machine();
+    if (args[0] === "--host") {
+      if (current?.role !== "worker" || args.length !== 2) fail("run cli-remote init worker --host <host> first");
+      return (await import("./distribution/setup")).syncWorker({ ...current, host: validHost(args[1]!) }, selected);
+    }
     if (current?.role === "worker") {
       if (args.length) fail("workers sync over SSH. Use --from or --rollback on the center.");
       return (await import("./distribution/setup")).syncWorker(current, selected);
