@@ -10,7 +10,7 @@ import type { Frame } from "../src/wire";
 let dir: string;
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function setup() {
+function setup(userAgent?: string) {
   dir = mkdtempSync(join(tmpdir(), "cli-remote-unit-"));
   const sessions = new Sessions("codex", "center", dir, "worker", dir);
   const remote: Frame[] = [], client: Frame[] = [], failures: string[] = [];
@@ -19,8 +19,8 @@ function setup() {
   const send = bridge.fromClient, receive = bridge.fromServer;
   send({ id: 0, method: "initialize", params: { capabilities: { other: true } } });
   expect(remote[0]?.params?.capabilities).toEqual({ other: true, experimentalApi: true });
-  receive({ id: 0, result: {} });
-  expect(remote.at(-1)?.method).toBe("environment/add");
+  receive({ id: 0, result: { userAgent } });
+  if (!userAgent) expect(remote.at(-1)?.method).toBe("environment/add");
   function register(path = dir) {
     receive({ id: remote.at(-1)!.id, result: {} });
     expect(remote.at(-1)?.method).toBe("environment/info");
@@ -28,6 +28,14 @@ function setup() {
   }
   return { sessions, remote, client, failures, send, receive, register };
 }
+
+test("known Codex mismatch fails before sharing the execution endpoint", () => {
+  const { failures, remote, client } = setup("cli-remote/99.0.1 (Linux)");
+  expect(failures[0]).toContain("worker exec-server requires");
+  expect(remote).toHaveLength(1);
+  expect(JSON.stringify(remote)).not.toContain("test-secret");
+  expect(client).toBeEmpty();
+});
 
 test("registration gates work and fails without leaking the channel token", () => {
   const { send, receive, remote, client, failures } = setup();

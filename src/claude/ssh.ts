@@ -2,6 +2,7 @@ import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sd
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { checkVersion, parseVersion } from "../compatibility";
 import { channel } from "../channel";
 import { home, nodeId } from "../platform";
 import { proxy } from "./proxy";
@@ -54,6 +55,7 @@ export const daemonEnabled = () => daemonMode() !== "off";
 export const daemonExplicitlyRequested = () => daemonMode() === "on";
 
 export function useDaemon(probe?: HostProbe) {
+  if (probe?.claude) checkVersion("cc", parseVersion(probe.claude));
   if (!daemonEnabled()) return false;
   if (!probe?.version) {
     throw new Error("cli-remoted required but unavailable. Run cli-remote daemon install on the host and check SSH.");
@@ -117,7 +119,7 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
   }
 
   const daemonCmd = checkDaemon
-    ? `w="$HOME/.local/bin/cli-remoted"; h=""; [ -x "$w" ] && { IFS= read -r _; IFS= read -r h; } < "$w"; case "$h" in "# cli-remoted "*" protocol="*) h=\${h#"# cli-remoted "}; d="\${h% protocol=*} (protocol \${h##* protocol=})" ;; *) d=$(${REMOTE_PATH} cli-remoted version 2>/dev/null || true) ;; esac; `
+    ? `w="$HOME/.local/bin/cli-remoted"; h=""; [ -x "$w" ] && { IFS= read -r _; IFS= read -r h; } < "$w"; case "$h" in "# cli-remoted "*" protocol="*) h=\${h#"# cli-remoted "}; d="\${h% protocol=*} (protocol \${h##* protocol=})" ;; *) d=$(${REMOTE_PATH} cli-remoted version --cc 2>/dev/null || true) ;; esac; `
     : `d=""; `;
   const directVersion = withClaude && !checkDaemon ? `; ${REMOTE_PATH} claude --version` : "";
   const cmd = `${daemonCmd}printf '%s\\t%s\\t%s\\n' "$(id -u)" "\${IS_SANDBOX:-}" "$d"${directVersion}`;
@@ -136,6 +138,7 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
       if (ver.length && /^\d+$/.test(uid!)) {
         const version = checkDaemon ? ver.join("\t").trim() || undefined : undefined;
         res = { root: uid === "0", sandbox: sb === "1", ...(version ? { version } : {}), ms: 0 };
+        if (checkDaemon && rest[0]) res.claude = parseVersion(rest[0]);
         if (withClaude) claude = rest.join("\n").trim() || undefined;
       }
     }

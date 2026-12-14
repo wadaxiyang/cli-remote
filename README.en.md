@@ -150,6 +150,8 @@ Choose **Codex (remote)**, **Claude Code (remote)** or **Grok Build (remote)** i
 | Update a signed release for all workers | Center | `cli-remote update` |
 | Sync with the center immediately | Worker | `cli-remote update` |
 
+Run `cli-remote doctor --json` to compare installed CLIs with the [tested versions](compatibility.json). Version checks, account access and sandbox diagnostics are reported separately. [GitHub Actions](.github/workflows/upstreams.yml) checks upstream changes daily. Workers need no access to public registries.
+
 Workers also check for updates when starting an agent or running `doctor`. The daemon waits for existing instances to finish before switching versions. See [updates and rollback](docs/distribution.md#更新).
 
 ### Execution and data

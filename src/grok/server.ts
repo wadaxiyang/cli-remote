@@ -1,3 +1,4 @@
+import { requireGrok } from "./capabilities";
 import { category, logEvent } from "../logs";
 import { isDeepStrictEqual } from "node:util";
 import { basename } from "node:path";
@@ -10,6 +11,7 @@ import { killAll, localTools } from "../claude/tools";
 import { bridge } from "../mcp/bridge";
 import { mcpGateway } from "../mcp/gateway";
 import { connectRelay } from "../relay";
+import { checkVersion, parseVersion } from "../compatibility";
 import { Sessions } from "../sessions";
 import { rsh } from "../ssh";
 
@@ -97,11 +99,8 @@ export async function serve(host: string, doctor: boolean) {
     signal.addEventListener("abort", () => connection.close(), { once: true });
     const agent = connection.agent;
     const init = await agent.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
-    const hooks = init.agentCapabilities?._meta?.["x.ai/hooks"] as { blockingEvents?: string[]; decisions?: string[] } | undefined;
-    if (!init.agentCapabilities?.mcpCapabilities?.http || !hooks?.blockingEvents?.includes("pre_tool_use") ||
-        !hooks.decisions?.includes("deny") || init._meta?.currentWorkingDirectory !== center) {
-      throw new Error("Grok requires HTTP MCP, blocking PreToolUse hooks and an isolated center workspace");
-    }
+    requireGrok(init, center);
+    checkVersion("grok", parseVersion(init._meta?.agentVersion));
     if (!doctor) clearTimeout(timer);
 
     function check(p: { cwd?: string | null; additionalDirectories?: string[] }) {

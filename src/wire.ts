@@ -22,7 +22,7 @@ export type InstanceInfo = {
   id: string; workerId?: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
   started: number; baseSeq: number; outSeq: number; inSeq: number; bytes: number;
 };
-export type Control = { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
+export type Control = { versions: "all" | "cc" } | { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
 export const encodeMsg = (msg: ClientMsg | ServerMsg): string => `${JSON.stringify(msg)}\n`;
 
 const stripCr = (b: Buffer, start: number, end: number) =>

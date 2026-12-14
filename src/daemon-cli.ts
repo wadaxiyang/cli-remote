@@ -30,7 +30,15 @@ export async function writeLauncher(options = { replace: true }) {
 export async function runDaemonCli(argv: string[]): Promise<number> {
   const [sub, arg] = argv;
   if (!sub || sub === "-h" || sub === "--help") { console.log(USAGE); return 0; }
-  if (sub === "version") { console.log(`${pkg.version} (protocol ${PROTOCOL})`); return 0; }
+  if (sub === "version") {
+    console.log(`${pkg.version} (protocol ${PROTOCOL})`);
+    if (arg === "--cc") {
+      const { ask } = await import("./daemon");
+      const result = await ask({ versions: "cc" }, undefined, 2500).catch(() => undefined);
+      if (result?.cc?.version) console.log(result.cc.version);
+    }
+    return 0;
+  }
 
   if (sub === "identity") {
     const role = machine()?.role ?? "unconfigured";

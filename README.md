@@ -152,6 +152,8 @@ paseo plugin ls cli-remote
 
 诊断、事件和清理命令均支持 `--json`。[诊断与维护](docs/usage.md#诊断与维护)
 
+运行 `cli-remote doctor --json` 可以查看各后端的已安装版本、[测试基线](compatibility.json)和[兼容性判断](docs/usage.md#上游兼容性)。版本、账号和沙箱分别检查。仓库每天通过 [GitHub Actions](.github/workflows/upstreams.yml) 跟踪上游变化，工作机无需访问软件仓库。
+
 工作机也会在下次启动 ACP 或运行 `doctor` 时自动检查更新。守护进程会等现有实例结束后再切换版本。详见[版本管理与回滚](docs/distribution.md#更新)。
 
 ### 执行位置与数据

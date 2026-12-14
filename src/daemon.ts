@@ -3,6 +3,8 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, unlinkSync, wr
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import pkg from "../package.json";
+import { versionService } from "./compatibility";
+import { backends } from "./usage/report";
 import { logEvent } from "./logs";
 import { registerWorker } from "./registry";
 import { home, selfCmd } from "./platform";
@@ -116,6 +118,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const spool = openSpool(join(dir, "daemon.db")), instances = new Map<string, Instance>();
   const { buildId } = await import("./distribution/release");
   const info = { version: pkg.version, protocol: PROTOCOL, pid: process.pid, buildId };
+  const version = versionService(serviceEnv());
   const usage = (await import("./usage/center")).usageService(dir);
   let queries = 0;
   let stopping = false;
@@ -260,6 +263,16 @@ export async function serve(dir = daemonDir()): Promise<void> {
         return void send(socket, { type: "ack_in", seq: msg.seq });
       }
 
+      if (req.versions === "all" || req.versions === "cc") {
+        parser.stop();
+        querying = true;
+        queries++;
+        const names = req.versions === "all" ? backends : ["cc"] as const;
+        void Promise.all(names.map(async name => [name, await version(name).catch(() => ({}))]))
+          .then(results => endJson(Object.fromEntries(results)))
+          .finally(() => { queries--; setImmediate(reloadWhenIdle); });
+        return;
+      }
       if (req.usage === "all" || req.usage === "cc" || req.usage === "codex" || req.usage === "grok") {
         parser.stop();
         querying = true;

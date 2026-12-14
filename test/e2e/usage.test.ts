@@ -6,6 +6,7 @@ import { entry } from "./client";
 import { daemonControl } from "./daemon";
 import { loopback } from "./loopback";
 import { claudeReport, codexReport } from "../../src/usage/report";
+import { cli, workerCodex } from "../../src/compatibility";
 
 test("missing or invalid limits never imply a full remaining allowance", () => {
   expect(claudeReport({ subscription_type: null, rate_limits_available: false, rate_limits: null }).status).toBe("unavailable");
@@ -26,15 +27,18 @@ test("worker and center share daemon quota readings, never prompts, credentials 
     mkdirSync(join(host, ".local/bin"), { recursive: true });
     for (const name of ["claude", "codex"]) {
       writeFileSync(join(host, ".local/bin", name),
-        `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$@"\n`, { mode: 0o700 });
+        `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "${name === "claude" ? cli.cc.tested : workerCodex} (private-metadata)"; exit 0; fi
+exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$@"\n`, { mode: 0o700 });
     }
     writeFileSync(join(host, ".local/bin/grok"), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "grok 99.1.0"; exit 0; fi
 [ "$1 $2" = "usage --json" ] || exit 1
 echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"resetsAt":null,"account":"private-account"}'
 `, { mode: 0o700 });
     if (real) ssh = await loopback(dir, host, path);
-    const run = async (home: string, ...args: string[]) => {
-      const child = Bun.spawn([...entry, "usage", ...args], {
+    const command = async (home: string, ...args: string[]) => {
+      const child = Bun.spawn([...entry, ...args], {
         cwd: home, stdin: "ignore", stdout: "pipe", stderr: "pipe",
         env: { HOME: home, PATH: path, FAKE_HOST_HOME: host, CLI_REMOTE_SSH: ssh?.ssh ?? join(import.meta.dir, "fakessh") },
       });
@@ -42,6 +46,7 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
       expect(out + err).not.toContain("private-");
       return { out, err, code };
     };
+    const run = (home: string, ...args: string[]) => command(home, "usage", ...args);
     expect(daemonControl(host, path, "install").success).toBe(true);
     // Mark the center after the signed test upgrade so this read-only fixture
     // never prefetches Codex execution packages.
@@ -78,6 +83,17 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
     const text = (await run(worker)).out;
     expect(text).toContain("Weekly");
     expect(text).not.toContain("5h");
+    // This center deliberately has no cached archives. Version and account
+    // probes should still run independently and redact vendor output.
+    const diagnostic = await command(host, "doctor", "--json");
+    expect(diagnostic.code).toBe(1);
+    const report = JSON.parse(diagnostic.out);
+    expect(report.upstreams).toMatchObject([
+      { backend: "cc", installed: cli.cc.tested, status: "verified" },
+      { backend: "codex", installed: workerCodex },
+      { backend: "grok", installed: "99.1.0", status: "untested" },
+    ]);
+    expect(report.checks.some((c: any) => c.name === "linux-x64" && c.result === "fail")).toBeTrue();
     writeFileSync(join(host, "fail"), "");
     const partial = await run(worker, "--refresh", "--json");
     expect(partial.code).toBe(0);

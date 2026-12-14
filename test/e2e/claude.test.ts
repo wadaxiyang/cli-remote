@@ -26,7 +26,7 @@ function stream(model: string, tool?: { name: string; input: object }) {
 }
 
 for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted" : "direct SSH"} with workspace tools and resume`, async () => {
-  const cli = require.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`);
+  const cli = process.env.CLI_REMOTE_TEST_CLAUDE_BIN || require.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`);
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-cc-test-"));
   const home = join(dir, "worker"), work = join(dir, "project with spaces"), host = join(dir, "center");
   const target = "cc-" + crypto.randomUUID();
@@ -83,7 +83,8 @@ exec ${quote(cli)} "$@"
       cwd: work, env,
     });
     expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
-    expect(doctor.stdout.toString()).toContain("remote claude: 2.1.341");
+    const expected = process.env.CLI_REMOTE_TEST_CLAUDE_VERSION ?? "2.1.341";
+    expect(doctor.stdout.toString()).toContain("remote claude: " + expected);
     expect(doctor.stdout.toString()).toContain(shared ? "transport: cli-remoted" : "transport: direct SSH");
     let sessionId: string;
     const acp = client("cc", work, env, true);

@@ -1,4 +1,5 @@
 import { category, logEvent } from "../logs";
+import pkg from "../../package.json";
 import { frames, type Frame } from "../wire";
 import { Bridge } from "./bridge";
 import { Sessions } from "../sessions";
@@ -34,7 +35,7 @@ export async function serve(host: string, doctor: boolean) {
       if (frame.method) return;
       if (frame.error) return stop(new Error("remote account check failed"));
       if (frame.id === 1) {
-        console.log(`remote: ${frame.result.userAgent.split(" ")[0]} via ${host}`);
+        console.log(`remote: ${frame.result.userAgent?.split(" ")[0] ?? "unknown"} via ${host}`);
         console.log("transport:", process.env.CLI_REMOTE_DAEMON === "on" ? "cli-remoted" : "SSH forwarding");
         console.log(`exec-server: authenticated, ${sessions.cwd}`);
         bridge.fromClient({ id: 2, method: "account/read", params: { refreshToken: false } });
@@ -46,7 +47,7 @@ export async function serve(host: string, doctor: boolean) {
     }
     frames(channel.ssh.stdout, bridge.fromServer, stop);
     if (doctor) {
-      bridge.fromClient({ id: 1, method: "initialize", params: { clientInfo: { name: "cli-remote", version: "0.1.0" } } });
+      bridge.fromClient({ id: 1, method: "initialize", params: { clientInfo: { name: "cli-remote", version: pkg.version } } });
     } else {
       frames(process.stdin, bridge.fromClient, stop);
     }

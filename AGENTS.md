@@ -47,5 +47,6 @@
 - 修改 Paseo 插件时在 `paseo-plugin/` 中运行 `npm ci`、`npm run typecheck` 和 `npm test`。按 [跟进记录](docs/upstream.md#paseo-插件) 检查真实 SDK 的工作目录与配置变更。
 - 参考 `test/e2e/client.ts` 和 `test/e2e/fakessh`。使用隔离的 HOME、项目目录和模拟模型，检查协议协商、流式事件、工具执行位置、审批允许与拒绝、取消、恢复和子进程清理。
 - 双机验证要覆盖真实 SSH、受限 Shell、不同工作机的同名路径、转发失败及断线重连。分别记录历史恢复与执行中续跑的结果，不把同机模拟等同于双机验收。
+- [compatibility.json](compatibility.json) 记录官方 CLI、内置依赖、Paseo 和源码基线。升级时同步更新清单和验证记录。运行 `bun scripts/check-protocols.ts` 检查 Codex 接口。候选升级只在一次性环境试装，不能让工作机联网查询上游版本。
 - 升级时检查上游发布说明、协议和补丁差异。Codex 可用 `codex app-server generate-json-schema --experimental` 比对依赖字段。更新相关锁文件、验证记录和本文基线，说明未验证的能力。
 - 在根目录运行 `bun install --frozen-lockfile`、`bun run typecheck` 和 `bun test`。安装 OpenSSH 服务端后可运行 `CLI_REMOTE_TEST_SSH=1 bun test`，用临时密钥和本机回环 sshd 替换模拟 SSH。两种模式都使用模拟模型。运行 `bun run test:cc` 执行移植后持续维护的回归测试。不要把回环测试当作真实双机验收。

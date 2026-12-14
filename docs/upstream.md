@@ -44,3 +44,20 @@ git diff "$base" "$tip" -- src patches test paseo-plugin package.json bun.lock
 ```
 
 按表中映射移植相关修复，保留本项目的 CLI 参数、会话隔离、目录约定和 Codex 协议。将采纳的提交号、对应测试和有意保留的差异写进本文件。只有在检查完整段差异后才前移基线。升级 ACP 或 Agent SDK 时核对补丁、更新锁文件，并运行类型检查、全量测试和真实 SSH 回环测试。
+
+## 自动跟踪与候选验证
+
+[兼容性清单](../compatibility.json) 随程序编译。运行时只读取本机和已连接中心机提供的信息。中心机守护进程按可执行文件路径、设备、inode、大小和时间戳缓存成功的版本查询。Claude 的 SSH 预检结果最多缓存五分钟，单独运行 `cc doctor` 可立即刷新。Codex 与 Grok 直接复用初始化响应。
+
+[上游检查工作流](../.github/workflows/upstreams.yml) 每天 06:23 UTC 运行，也可手动触发。在开发机运行 `bun scripts/upstreams.ts` 可以只查看差异。正式构建始终安装锁文件指定的版本。
+
+| 检查组 | 变更后的验证 |
+| --- | --- |
+| Claude | 从 npm 取候选 Claude Code、Agent SDK 和 ACP 适配器，重试应用现有补丁，使用候选 CLI 与模拟模型验证工具、审批、会话与传输。 |
+| Codex | 试装候选 CLI 和 ACP 适配器。用 `bun scripts/check-protocols.ts` 生成实验接口的 JSON Schema，检查依赖的 RPC、环境字段、账号额度和 Exec Server 参数。 |
+| ACP | 试装公共 TypeScript SDK，运行类型和协议回归。 |
+| Grok | 跟踪官方稳定渠道和源码提交，使用临时 HOME 启动官方程序进行 ACP 初始化，检查恢复、工具钩子和 HTTP MCP。 |
+| Paseo | 试装 CLI 与插件 SDK，检查 CLI 启动、插件类型和测试。 |
+| cc-remote | 记录提交差异并运行本仓库的传输与重连测试。源码改动由维护者按上节流程审阅和移植。 |
+
+每个有变化的组使用独立检出，运行类型检查、模拟模型测试和签名独立版 SSH 回环测试。测试密钥临时生成。失败时另一个任务创建或更新同一条 GitHub Issue，列出变化、失败步骤和运行链接。工作流不会提交依赖变更、发布版本或使用真实订阅。上游测试通过后，仍需人工检查变更、真实账号与双机执行位置，再决定是否更新基线。
