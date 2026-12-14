@@ -3,6 +3,7 @@ import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { isAbsolute } from "node:path";
 import { doctor, launch, status, sync } from "./server/launch";
+import { usageSource } from "./server/usage";
 import {
   backends,
   connectionSettings,
@@ -77,7 +78,10 @@ export default function contribute(server: PluginServerContext) {
     return current.values;
   }
 
-  for (const backend of backends) server.registerProvider(provider(backend, read));
+  for (const backend of backends) {
+    server.registerProvider(provider(backend, read));
+    server.registerUsageSource(usageSource(backend, read));
+  }
   server.handle(statusRpc, async ({ remote }) => status(await read(), remote));
   server.handle(operation, async ({ action }, { signal, push }) => {
     const c = await read();

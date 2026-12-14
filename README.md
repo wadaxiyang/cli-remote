@@ -89,6 +89,8 @@ paseo plugin ls cli-remote
 
 在 **Settings → Plugins → cli-remote** 中可以分别启停后端、检查连接和同步更新。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)
 
+打开 Paseo 的 **Usage** 面板，或运行 `paseo usage`，可查看已启用后端的中心机订阅额度。也可以直接运行 `cli-remote usage`。[额度查询与刷新](docs/usage.md#订阅额度)
+
 ## 接入编辑器
 
 在工作机上用 ACP 客户端打开项目。客户端负责启动上表中的命令，并通过标准输入输出交换 ACP 消息。直接在终端运行这些命令会等待协议输入。
@@ -118,6 +120,8 @@ paseo plugin ls cli-remote
 
 | 你想做什么 | 在哪里运行 | 命令 |
 | --- | --- | --- |
+| 查看订阅额度和重置时间 | 任一端 | `cli-remote usage` |
+| 单独刷新一个后端 | 任一端 | `cli-remote usage cc --refresh` 或 `cli-remote usage codex --refresh` |
 | 查看角色和绑定 | 任一端 | `cli-remote status` |
 | 临时使用另一台中心机 | 工作机 | `cli-remote cc --host otherbox` |
 | 查看正在运行的实例 | 中心机 | `cli-remote daemon status` |

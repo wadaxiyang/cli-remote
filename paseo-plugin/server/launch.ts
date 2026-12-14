@@ -42,7 +42,7 @@ export function launch(
 }
 
 // Only saved, host-scoped settings determine the executable. RPCs accept no argv or environment.
-function run(
+export function run(
   plan: ProviderLaunch,
   extra: string[],
   timeout: number,

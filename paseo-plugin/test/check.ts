@@ -9,6 +9,7 @@ import {
   type ProviderConnection,
 } from "@getpaseo/plugin/server/provider";
 import { provider } from "../index.server";
+import { usageSource } from "../server/usage";
 import { backends, connectionSchema, ids } from "../shared/settings";
 import { doctor, launch, status, sync } from "../server/launch";
 
@@ -22,6 +23,26 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "status") {
   console.log(JSON.stringify({role:"worker",version:"1.2.0",host:"default",centerVersion:args[2] ? "1.3.0" : undefined}));
+} else if (args[0] === "usage") {
+  const [_, backend, json, flag, host, refresh] = args;
+  if (json !== "--json" || flag !== "--host" || process.env.CLI_REMOTE_SSH !== "test ssh") process.exit(2);
+  if (host === "offline") {
+    console.error("cli-remote: private error");
+    process.exit(1);
+  }
+  if (host === "no-plan") {
+    console.log(JSON.stringify({[backend]:{status:"unavailable",reason:"no_quota"}}));
+    process.exit(1);
+  }
+  const weekly = {id:"week",label:"Weekly",summary:true,usedPct:80,remainingPct:20,
+    resetsAt:null,durationSeconds:604800};
+  const five = {id:"short",label:"5h",summary:true,usedPct:0,remainingPct:100,
+    resetsAt:"2099-01-01T00:00:00.000Z",durationSeconds:18000};
+  console.log(JSON.stringify({[backend]:{
+    status:"available", plan:"pro", observedAt:"2026-01-02T00:00:00.000Z",
+    windows:refresh === "--refresh" ? [five, weekly] : [weekly],
+    accountId:"private"
+  }}));
 } else if (args[0] === "update") {
   console.log(args.join(" "));
 } else if (args.at(-1) === "doctor") {
@@ -151,3 +172,38 @@ for (const backend of backends)
       await connection.close();
     }
   });
+
+for (const backend of backends) {
+  test(backend + " usage tracks the selected center and reported windows", async t => {
+    const { command, cleanup } = fixture();
+    t.after(cleanup);
+    const c = connectionSchema.parse({ command, sshCommand: "test ssh" });
+    const source = usageSource(backend, async () => c);
+    const discover = () => source.discover({ kind: "global" });
+    const [account] = await discover();
+    assert.equal(account.provider, ids[backend]);
+    assert.deepEqual(await source.discover({ kind: "session", provider: "other", env: {} }), []);
+    const report = await source.fetch(account.input);
+    assert.equal(report.status, "available");
+    assert.equal(report.planLabel, "pro");
+    assert.deepEqual(report.windows.map(w => w.label), ["Weekly"]);
+    assert.equal(report.windows[0].remainingPct, 20);
+    assert.equal(report.windows[0].tone, "warning");
+    assert.ok(!JSON.stringify(report).includes("private"));
+    const refreshed = await source.fetch(account.input);
+    assert.equal(refreshed.status, "available");
+    assert.deepEqual(refreshed.windows.map(w => w.label), ["5h", "Weekly"]);
+
+    c.host = "no-plan";
+    assert.equal((await source.fetch(account.input)).status, "error");
+    const [next] = await discover();
+    assert.notEqual(next.key, account.key);
+    assert.equal((await source.fetch(next.input)).status, "unavailable");
+    c.host = "offline";
+    const error = await source.fetch((await discover())[0].input);
+    assert.equal(error.status, "error");
+    assert.ok(!JSON.stringify(error).includes("private"));
+    c[backend] = false;
+    assert.deepEqual(await discover(), []);
+  });
+}

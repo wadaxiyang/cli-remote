@@ -35,6 +35,12 @@ Under **Settings → Plugins → cli-remote**, leave **Center host** empty to us
 
 Grok Build is a disabled placeholder. It does not register an agent.
 
+## Subscription usage
+
+Open **Usage** or run `paseo usage`. Each enabled provider shows the plan, percentage used, percentage remaining and reset times when available. The center may report a weekly limit alone, both a five-hour and a weekly limit, or additional model limits. Workers sharing the same center login see the same quota.
+
+Use Refresh in Paseo or run `paseo usage --refresh`. To bypass the center cache directly, run `cli-remote usage --refresh` on the worker, adding `--host <host>` for a plugin-specific center. Usage always requires the center daemon, including when Codex sessions use direct SSH. Check both cli-remote versions and the center login if reports are unavailable.
+
 ## Development
 
 Run `npm ci`, `npm run typecheck` and `npm test` in `paseo-plugin/` with Node.js 22.16 or newer. Tests use the real Paseo SDK and a fixture ACP process.

@@ -21,6 +21,12 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 - 工作机通过 `status --json` 读取绑定，带 `--host` 时检查中心机身份。同步调用 `update --host`，只在工作机生效且不改写绑定。检查与同步使用可取消的 Paseo 订阅。
 - 在插件目录运行 `npm ci`、`npm run typecheck`、`npm test`。测试使用真实 SDK 和模拟 ACP 进程，覆盖双项目隔离、保存配置、禁用后端、检查与同步。另以 Paseo CLI 和 Daemon 0.21.3、Linux x64 独立版、OpenSSH 回环和模拟模型验证两个后端的真实会话启动、状态和同步。通过 Paseo Web 验证设置保存、切换 Codex 传输、版本显示、沙箱报错和同步。未做手机或跨设备 UI 验收。
 
+## 订阅额度
+
+`src/usage/` 和 `paseo-plugin/server/usage.ts` 由本仓库维护。Claude Agent SDK 0.3.341 的用量方法仍为实验接口。升级时核对 `get_usage` 的 `skip_behaviors`、`rate_limits` 与模型周额度。Codex CLI 0.177.4 使用 App Server 的 `account/rateLimits/read`，按 `windowDurationMins` 识别周期。Paseo SDK 0.21.3 的 `registerUsageSource` 支持按后端注册，`fetch` 没有显式刷新参数。插件在成功读取后的缓存期内再次收到获取请求时，会要求中心机刷新。
+
+`test/e2e/usage.test.ts` 使用模拟厂商 CLI，验证守护进程、缓存、失败隔离、只返回周额度和同时返回两个周期。另以隔离的未登录环境检查 Claude Code 2.1.340 和 Codex CLI 0.177.4 的返回，以真实 Paseo Daemon 和模拟额度验证 `paseo usage` 和刷新。未使用真实订阅验收。
+
 ## 比对上游
 
 以下命令只取回 Git 对象并查看差异，不向工作区检出另一份工程。比对前先确认基线，按需要调整目标分支或提交。

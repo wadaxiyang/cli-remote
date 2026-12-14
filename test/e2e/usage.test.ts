@@ -1,0 +1,86 @@
+import { test, expect } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { entry } from "./client";
+import { daemonControl } from "./daemon";
+import { loopback } from "./loopback";
+import { claudeReport, codexReport } from "../../src/usage/report";
+
+test("missing or invalid limits never imply a full remaining allowance", () => {
+  expect(claudeReport({ subscription_type: null, rate_limits_available: false, rate_limits: null }).status).toBe("unavailable");
+  expect(codexReport({ rateLimits: { primary: { usedPercent: null }, secondary: { usedPercent: -1 } } }).status).toBe("unavailable");
+});
+
+test("worker and center share daemon quota readings, never prompts, credentials or raw errors", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-usage-"));
+  const host = join(dir, "center"), worker = join(dir, "worker");
+  const path = process.env.PATH!;
+  const real = process.env.CLI_REMOTE_TEST_SSH === "1";
+  const target = real ? "127.0.0.1" : "fakehost";
+  let ssh: Awaited<ReturnType<typeof loopback>> | undefined;
+  try {
+    mkdirSync(join(worker, ".config/cli-remote"), { recursive: true });
+    writeFileSync(join(worker, ".config/cli-remote/machine.json"),
+      JSON.stringify({ role: "worker", host: target, lazy: true }));
+    mkdirSync(join(host, ".local/bin"), { recursive: true });
+    for (const name of ["claude", "codex"]) {
+      writeFileSync(join(host, ".local/bin", name),
+        `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$@"\n`, { mode: 0o700 });
+    }
+    if (real) ssh = await loopback(dir, host, path);
+    const run = async (home: string, ...args: string[]) => {
+      const child = Bun.spawn([...entry, "usage", ...args], {
+        cwd: home, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+        env: { HOME: home, PATH: path, FAKE_HOST_HOME: host, CLI_REMOTE_SSH: ssh?.ssh ?? join(import.meta.dir, "fakessh") },
+      });
+      const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      expect(out + err).not.toContain("private-");
+      return { out, err, code };
+    };
+    expect(daemonControl(host, path, "install").success).toBe(true);
+    // Mark the center after the signed test upgrade so this read-only fixture
+    // never prefetches Codex execution packages.
+    mkdirSync(join(host, ".config/cli-remote"), { recursive: true });
+    writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
+    const result = await run(worker, "--json");
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    const { cc, codex } = JSON.parse(result.out);
+    expect(cc.plan).toBe("max");
+    expect(cc.windows.map((w: any) => w.remainingPct)).toEqual([79.8, 20, 0]);
+    expect(codex.windows.map((w: any) => w.remainingPct)).toEqual([65, 0, 100]);
+    expect(codex.windows[0].resetsAt).toBe(cc.windows[0].resetsAt);
+    expect(codex.windows[1].durationSeconds).toBe(604800);
+    expect((await run(host, "cc")).out).toContain("79.8% left");
+    expect((await run(worker, "codex", "--host", target)).out).toContain("35% used");
+    const calls = () => readFileSync(join(host, "calls"), "utf8").trimEnd().split("\n").map(s => s.trimEnd());
+    const pid = readFileSync(join(host, ".cli-remote/daemon.pid"), "utf8");
+    expect(calls().sort()).toEqual(["initialize", "get_usage true", "initialize", "initialized", "account/rateLimits/read"]
+      .map(method => pid + " " + method).sort());
+    await Promise.all([run(host, "codex", "--refresh"), run(host, "codex", "--refresh")]);
+    expect(calls().filter(c => c.includes("rateLimits/read"))).toHaveLength(2);
+    writeFileSync(join(host, "weekly"), "");
+    const weekly = JSON.parse((await run(worker, "--refresh", "--json")).out);
+    for (const backend of ["cc", "codex"]) {
+      expect(weekly[backend].windows).toHaveLength(1);
+      expect(weekly[backend].windows[0]).toMatchObject({ label: "Weekly", durationSeconds: 604800, summary: true });
+      expect(weekly[backend].windows[0].id).toBe((backend === "cc" ? cc : codex).windows[1].id);
+    }
+    const text = (await run(worker)).out;
+    expect(text).toContain("Weekly");
+    expect(text).not.toContain("5h");
+    writeFileSync(join(host, "fail"), "");
+    const partial = await run(worker, "--refresh", "--json");
+    expect(partial.code).toBe(0);
+    expect(JSON.parse(partial.out).codex).toEqual({ status: "error", reason: "query_failed" });
+    expect((await run(worker, "codex", "--json")).code).toBe(1);
+    expect((await run(worker, "--host", "-option")).code).toBe(1);
+    expect(daemonControl(host, path, "stop").success).toBe(true);
+    expect((await run(worker, "cc")).code).toBe(1);
+  } finally {
+    daemonControl(host, path, "stop");
+    await ssh?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);

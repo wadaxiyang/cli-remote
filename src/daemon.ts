@@ -113,10 +113,12 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const spool = openSpool(join(dir, "daemon.db")), instances = new Map<string, Instance>();
   const { buildId } = await import("./distribution/release");
   const info = { version: pkg.version, protocol: PROTOCOL, pid: process.pid, buildId };
+  const usage = (await import("./usage/center")).usageService(dir);
+  let queries = 0;
   let stopping = false;
   let reloadPending = false;
   const reloadWhenIdle = () => {
-    if (!reloadPending || stopping || instances.size) return;
+    if (!reloadPending || stopping || instances.size || queries) return;
     // exec preserves the systemd service PID. Re-enter the original wrapper
     // so rollback also works when the current executable came from the cache.
     const wrapper = join(home, ".local/bin/cli-remoted");
@@ -218,6 +220,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const shutdown = () => {
     if (stopping) return;
     stopping = true;
+    usage.stop();
     for (const inst of [...instances.values()]) stopInstance(inst);
     server.close();
     try { spool.close(); } catch {}
@@ -228,6 +231,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   server.on("connection", (socket) => {
     socket.on("error", () => {});
     let attached: Instance | undefined;
+    let querying = false;
     const endJson = (obj: object, cb?: () => void) => { parser.stop(); socket.end(`${JSON.stringify(obj)}\n`, cb); };
     const fail = (code: "gone" | "busy" | "refused", message: string) => endJson({ type: "error", code, message });
 
@@ -248,6 +252,15 @@ export async function serve(dir = daemonDir()): Promise<void> {
         return void send(socket, { type: "ack_in", seq: msg.seq });
       }
 
+      if (req.usage === "all" || req.usage === "cc" || req.usage === "codex") {
+        parser.stop();
+        querying = true;
+        queries++;
+        void usage.query(req.usage, req.refresh === true)
+          .then(result => endJson(result), () => fail("refused", "usage query failed"))
+          .finally(() => { queries--; setImmediate(reloadWhenIdle); });
+        return;
+      }
       if (req.version || req.status) {
         return endJson(req.status ? {
           ...info,
@@ -330,7 +343,12 @@ export async function serve(dir = daemonDir()): Promise<void> {
       (err) => { if (!attached || attached.client === socket) fail("refused", err.message); },
       HANDSHAKE_MAX_BYTES,
     );
-    socket.on("data", parser.push).on("end", () => { parser.stop(); attached ? socket.end() : socket.destroy(); });
+    socket.on("data", parser.push).on("end", () => {
+      parser.stop();
+      // ask() half-closes after writing. Keep the reply side open for async quota reads.
+      if (attached) socket.end();
+      else if (!querying) socket.destroy();
+    });
   });
 
   process.on("SIGHUP", () => {}).on("SIGTERM", shutdown).on("SIGINT", shutdown);

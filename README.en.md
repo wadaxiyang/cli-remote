@@ -89,6 +89,8 @@ For local development, replace the second command with `paseo plugin install "$P
 
 Use **Settings → Plugins → cli-remote** to toggle providers, check connectivity, and sync updates. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).
 
+Open **Usage** in Paseo or run `paseo usage` to see the center's subscription limits for enabled providers. Each row reflects a window reported by the vendor, such as a weekly limit or a five-hour limit. Workers sharing a login see the same quota.
+
 ## Editor setup
 
 Open the worker's project in an ACP client. The client launches the command and exchanges protocol messages over stdio. Running the launch command in a terminal will wait for ACP input.
@@ -118,6 +120,8 @@ Choose **Codex (remote)** or **Claude Code (remote)** in the Agent panel to star
 
 | Task | Where | Command |
 | --- | --- | --- |
+| Show usage, remaining quota and reset times | Either | `cli-remote usage` or `cli-remote usage --json` |
+| Bypass the center’s 60-second cache | Either | `cli-remote usage cc --refresh` or `cli-remote usage codex --refresh` |
 | Show the role and saved center | Either | `cli-remote status` |
 | Use another center for one session | Worker | `cli-remote cc --host otherbox` |
 | List active instances | Center | `cli-remote daemon status` |

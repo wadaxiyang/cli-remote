@@ -58,6 +58,23 @@ paseo provider diagnostic cli-remote-codex
 
 若插件显示 `disabled`，请确认 Paseo 已启用第三方插件。若出现 `ACP connection closed`，请用运行 Paseo Daemon 的用户检查 `cli-remote status`、SSH 和相应后端的 `doctor`。诊断与同步需要本次插件配套的 cli-remote 版本。
 
+## 订阅额度
+
+在已初始化的中心机或工作机运行。工作机通过 SSH 查询绑定的中心机，可用 `--host` 临时指定另一台。两端都需要支持额度查询的版本，中心机需要运行新版 `cli-remoted`。即使 Codex 会话使用 SSH 直连，额度查询仍走守护进程。
+
+```sh
+cli-remote usage
+cli-remote usage cc
+cli-remote usage codex --host devbox
+cli-remote usage --json
+cli-remote usage --refresh
+```
+
+- 每个后端显示套餐名、读取时间、已用与剩余百分比，以及上游提供的重置时间。终端按本地时区显示重置时间。仅有周额度时只显示周额度，同时有 5 小时和一周两个周期时分别显示。模型或功能单独计量时可能还有额外的行。不同周期、模型和工作机之间的百分比不能相加。
+- 数据来自中心机登录账号。Claude 使用 Agent SDK 的实验性 `get_usage` 接口并跳过历史扫描，Codex 使用 App Server 的 `account/rateLimits/read`。查询不发送提示词，不创建项目任务。API Key、未登录、旧版 CLI 或不返回额度的订阅可能无法提供数据。
+- 中心机按后端合并并发请求，成功结果在内存中最多缓存 60 秒，到达重置时间提前失效。切换账号后可用 `--refresh` 立即重查。Paseo 的 **Usage** 面板或 `paseo usage` 只列出插件已启用的远程后端，使用插件配置的主机和 SSH 设置。可在面板刷新或运行 `paseo usage --refresh`。
+- `--json` 按请求返回 `cc` 和/或 `codex`。当 `status` 为 `available` 时，`windows` 中包含 `usedPct`、`remainingPct` 和 `resetsAt`（UTC 或 `null`）。`observedAt` 是中心机读取时间。无法获取额度时返回 `unavailable` 或 `error` 和 `reason`。只要一个后端可用就退出 0，全部不可用时退出 1。连接失败时检查标准错误和 `cli-remote daemon status`。
+
 ## 守护进程与断线重连
 
 中心机运行 `cli-remoted`，状态、套接字和回放缓存保存在 `~/.cli-remote/`。默认优先使用 systemd 用户服务。需要后台进程时可运行 `CLI_REMOTE_NO_SYSTEMD=1 cli-remote init center`。请保留安装时的 Lite 路径，守护进程入口会按绝对路径调用它。

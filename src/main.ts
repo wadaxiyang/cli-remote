@@ -7,6 +7,7 @@ import { machine, validHost } from "./machine";
 const usage = `Usage: cli-remote init center
        cli-remote init worker --host <host> [--lazy]
        cli-remote status [--json [--host <host>]]
+       cli-remote usage [cc|codex] [--host <host>] [--json] [--refresh]
        cli-remote codex [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] --cli <claude arguments...>
@@ -56,6 +57,11 @@ async function main(args: string[]) {
   if (backend === "status" && args[0] === "--json" &&
       (args.length === 1 || (args.length === 3 && args[1] === "--host"))) {
     return (await import("./distribution/setup")).printJsonStatus(args.length === 3 ? validHost(args[2]!) : undefined);
+  }
+  if (backend === "usage") {
+    if (args.includes("--help") || args.includes("-h")) return console.log(usage);
+    if (standalone && !selected && machine()?.role === "center") await (await import("./distribution/release")).selectCenter();
+    return (await import("./usage/cli")).printUsage(args, host);
   }
   if (backend === "update") {
     const current = machine();
