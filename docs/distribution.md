@@ -2,7 +2,27 @@
 
 ## 部署
 
-A 是中心机，B 是工作机。两端按各自操作系统和 CPU 选择独立文件。支持的构建目标为 `linux-x64`、`linux-arm64`、`darwin-x64` 和 `darwin-arm64`。从可信渠道取得初始文件，在两端分别安装到固定位置。例如在 Linux x86_64 上运行以下命令。
+A 是中心机，B 是工作机。两端安装相同的 Lite 启动程序，按 CPU 选择 Linux x64 或 ARM64。发行文件内含 Bun，依赖系统的 glibc 加载器。首次公开发行后可直接从 GitHub Releases 安装。以下两条命令分别在 A、B 运行，`devbox` 是 B 能非交互登录的 A 的 SSH 别名。
+
+```sh
+# A，先安装和登录需要的官方 CLI
+curl -fsSL https://github.com/wadaxiyang/cli-remote/releases/latest/download/install.sh | sh -s -- center
+
+# B
+curl -fsSL https://github.com/wadaxiyang/cli-remote/releases/latest/download/install.sh | sh -s -- worker --host devbox
+```
+
+安装脚本使用 `curl`、`sha256sum`、`awk` 和常用 Linux 命令。它检查同一 GitHub Release 的 `SHA256SUMS`，试运行下载的文件，然后原子替换 `~/.local/bin/cli-remote`。首次安装依赖对 GitHub 仓库和 HTTPS 的信任。之后的程序更新另有 Ed25519 签名校验。脚本不会改动 Shell 配置。若命令不在 PATH 中，运行 `export PATH="$HOME/.local/bin:$PATH"`。
+
+只安装 Lite 时省略角色参数。指定版本时将下例中的标签替换为已发布的版本。
+
+```sh
+curl -fsSL https://github.com/wadaxiyang/cli-remote/releases/latest/download/install.sh | sh
+# 或固定版本
+curl -fsSL https://github.com/wadaxiyang/cli-remote/releases/download/v0.1.0/install.sh | CLI_REMOTE_VERSION=v0.1.0 sh
+```
+
+B 无法访问 GitHub 时，在可信机器上下载并核对对应的 Lite，将它复制到 B。以下以 x64 为例。
 
 ```sh
 mkdir -p "$HOME/.local/bin"
@@ -10,24 +30,31 @@ install -m 755 cli-remote-linux-x64 "$HOME/.local/bin/cli-remote"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-在 A 安装并登录所需的官方 CLI，保证守护进程能找到它们。只在 A 运行以下命令。
+### 配置角色
+
+单独安装后，在对应机器上执行初始化。已通过一行脚本完成初始化的机器可直接查看状态。
 
 ```sh
-cli-remote daemon install
+# A
+cli-remote init center
 cli-remote daemon status
-# 可选。参数是 B 的平台
-cli-remote prefetch codex linux-x64
+
+# B
+cli-remote init worker --host devbox
+cli-remote status
+cli-remote cc doctor
+cli-remote codex doctor
 ```
 
-A 的 `~/.local/bin/cli-remoted` 提供 SSH 子命令。保留安装时的可执行文件。即使 Codex 使用默认的 SSH 反向转发模式，首次获取执行器也需要这个入口。A 不使用 systemd 时可在安装前设置 `CLI_REMOTE_NO_SYSTEMD=1`。
-
-在 B 的项目目录中运行 `cli-remote cc --host devbox doctor` 或 `cli-remote codex --host devbox doctor`。去掉 `doctor` 就是 ACP 启动命令。Codex 可加 `--daemon` 开启断线重连。建议先运行检查，避免首次下载超过客户端的启动超时。
+- A 预取并校验两种架构的 Codex 包，安装 `~/.local/bin/cli-remoted` 作为 SSH 入口并启动服务。重复初始化会复用缓存和兼容的运行中服务。保留 Lite 的安装路径。无可用的 systemd 用户服务时使用后台进程，也可指定 `CLI_REMOTE_NO_SYSTEMD=1`。
+- B 通过 SSH 检查 A 的角色和协议，按本机架构取回执行组件。只用 Claude 时可运行 `cli-remote init worker --host devbox --lazy`，首次使用 Codex 时再下载。`doctor` 成功后去掉该参数即可启动 ACP。Codex 可加 `--daemon` 开启断线重连。
+- 角色按用户保存在 `~/.config/cli-remote/machine.json`，权限为 `0600`。初始化完成后才替换配置。更换中心机时在 B 重跑 `init worker`。A 要改作工作机时，先等会话结束再执行 `cli-remote daemon uninstall` 取消中心机角色。`status` 仅显示本地配置，`daemon status` 检查运行中的服务。
 
 ## 组件来源和缓存
 
 - Bun 运行时、两个 ACP 适配器、MCP 桥接和守护程序一起编译。无需在 B 安装系统 Bun、Node.js、npm 或解压命令。项目依赖、自定义 MCP 服务及其运行环境仍由 B 提供。
-- 首次使用 Codex 时，B 按自己的平台申请官方 `@openai/codex` 压缩包。A 从固定的 npm 地址下载并核对内嵌 `bun.lock` 的 SHA-512。A 的缓存位于 `~/.cli-remote/packages/`，同一个包的并发下载使用文件锁协调。A 可以预取，B 无需访问公共下载站。
-- B 收到 SSH 字节流后独立校验，再通过 Bun 解压到临时目录，保留 Codex 的原生资源布局。安装位置为 `~/.local/share/cli-remote/runtimes/codex/<平台>/<版本>/`。新会话启动时校验主要程序，损坏时重新获取。Linux x64 的 0.177.4 压缩包约 150 MiB，解包后约 401 MiB。升级会保留旧目录。仅使用 Claude 不会下载这些文件。
+- B 按自己的平台申请官方 `@openai/codex` 压缩包。A 从固定的 npm 地址下载并核对内嵌 `bun.lock` 的 SHA-512。A 的缓存位于 `~/.cli-remote/packages/`，同一个包的并发下载使用文件锁协调。可在 A 用 `cli-remote prefetch codex linux-x64` 单独补齐缓存。B 取得 Lite 后无需访问公共下载站。
+- B 收到 SSH 字节流后独立校验，再通过 Bun 解压到临时目录，保留 Codex 的原生资源布局。安装位置为 `~/.local/share/cli-remote/runtimes/codex/<平台>/<版本>/`。新会话启动时校验主要程序，损坏时重新获取。Linux x64 的 0.177.4 压缩包约 150 MiB，解包后约 401 MiB。升级会保留旧目录。设置 `--lazy` 的工作机只使用 Claude 时不会下载这些文件。
 - A 的厂商 CLI 和登录凭据不随这些包下发。更新不替换 A 自行安装的厂商 CLI。升级前请检查其与锁定版本的兼容性。缓存和会话是不同的目录，清理时不要删除使用中的版本或会话数据。
 
 ## 构建
@@ -37,7 +64,7 @@ A 的 `~/.local/bin/cli-remoted` 提供 SSH 子命令。保留安装时的可执
 ```sh
 bun install --frozen-lockfile
 bun run build                    # dist/cli-remote，当前平台
-bun run build --all              # dist/cli-remote-<平台>，四个平台
+bun run build --all              # dist/cli-remote-<平台>，两个 Linux 平台
 bun run build linux-arm64        # 只构建一个目标
 bun --no-env-file src/main.ts --help
 ```
@@ -55,7 +82,11 @@ export CLI_REMOTE_SIGNING_KEY="$HOME/.config/cli-remote/release.pem"
 test -e "$CLI_REMOTE_SIGNING_KEY" || openssl genpkey -algorithm ED25519 -out "$CLI_REMOTE_SIGNING_KEY"
 ```
 
-每次发布都设置 `CLI_REMOTE_SIGNING_KEY`，更新 `package.json` 版本后执行 `bun run release --all`。发布目录由 `CLI_REMOTE_DIST` 指定，默认 `dist`。将本次签名生成的 `release.json` 和清单列出的可执行文件放在同一目录或同一个 HTTPS 发布地址。不要混入其他构建的同名文件。Ed25519 校验用于 cli-remote 的更新链，不代替 macOS 系统的开发者签名与公证。
+本地发布构建时，`CLI_REMOTE_SIGNING_KEY` 指向私钥文件路径。执行 `bun run release` 默认生成两个 Linux 版本，输出到 `dist/release/`，可用 `CLI_REMOTE_DIST` 指定目录。一次构建包含 `cli-remote-linux-x64`、`cli-remote-linux-arm64`、`release.json`、`SHA256SUMS` 和 `install.sh`。发布时这五个文件须来自同一次构建。
+
+[GitHub Actions 工作流](../.github/workflows/release.yml) 在推送 `v*` 标签时运行。首次发布前，将正式 Ed25519 私钥的完整 PEM **内容**保存到仓库 Actions secret `CLI_REMOTE_SIGNING_KEY`。不要使用测试密钥。确认仓库允许工作流创建 Release，并将 `package.json` 的版本改为计划发布的版本。例如 `0.1.0` 对应标签 `v0.1.0`。工作流检查版本、安装锁定依赖、运行类型检查和测试，签名构建并校验后创建 GitHub Release。仓库公开且有正式 Release 后，匿名安装才能使用 `latest/download`。
+
+### 更新
 
 在 A 选择一种来源，B 无需配置发布站或密钥。`update` 默认读取 GitHub 仓库最新 Release 的资产，也可设置 `CLI_REMOTE_RELEASE_SOURCE`。私有部署可以把发行目录复制到 A。
 
@@ -69,9 +100,9 @@ cli-remote update
 cli-remote update --rollback
 ```
 
-A 校验签名、目标架构和所有文件的 SHA-256，并试启动本机版本。所有检查成功后才原子替换 `~/.cli-remote/releases/` 下的激活记录。断线、签名无效或包损坏都会中止更新。已有 daemon 实例包括断线等待重连的实例都结束后，服务再切换版本。新版本如更换了 Codex 依赖，按需获取对应平台包。
+A 校验签名、目标架构和所有文件的 SHA-256，并试启动本机版本。已初始化的 A 还会根据候选版本的锁文件预取并校验两个架构的 Codex 包。所有检查成功后才原子替换 `~/.cli-remote/releases/` 下的激活记录。断线、签名无效或包损坏都会中止更新。已有 daemon 实例包括断线等待重连的实例都结束后，服务再切换版本。
 
-B 启动新的 ACP 或 `doctor` 时通过 SSH 查询 A，按内置公钥验证清单，只获取自己平台的程序，按摘要保存在 `~/.local/share/cli-remote/releases/`。启动文件保持原位。若校验或启动检查失败，本次启动报错，已运行会话保持原版本。设 `CLI_REMOTE_PIN=1` 可以固定使用当前直接调用的可执行文件，仍须保证与 A 兼容。旧 Codex 包只有已缓存时才可继续分发。
+B 执行 `cli-remote update`、启动新的 ACP 或 `doctor` 时通过 SSH 查询 A。A 首次激活签名清单之前，请在两端安装同一发行版。清单激活后，B 按内置公钥验证清单，只获取自己平台的程序，按摘要保存在 `~/.local/share/cli-remote/releases/`。启动文件保持原位。工作机拒绝 `update --from`、`update --rollback` 和 `prefetch`，这些操作由 A 统一执行。若校验或启动检查失败，本次启动报错，已运行会话保持原版本。设 `CLI_REMOTE_PIN=1` 可以固定使用当前直接调用的可执行文件，仍须保证与 A 兼容。旧 Codex 包只有已缓存时才可继续分发。
 
 ## 沙箱诊断
 
@@ -86,9 +117,9 @@ CLI_REMOTE_TEST_SSH=1 bun test
 bun run test:standalone
 ```
 
-最后一项需要本机 OpenSSH 服务端和开发依赖。脚本使用临时密钥生成两次签名构建，隔离两端 HOME，使用模拟模型验证下载、缓存、升级、回滚、会话和工具。默认由临时中心机下载一次官方 Codex 包。已有同一平台版本的原始压缩包时可设置 `CLI_REMOTE_TEST_ARCHIVE` 指向它。实机运行、回环测试和交叉编译需分别记录。
+最后一项需要本机 OpenSSH 服务端和开发依赖。脚本使用临时密钥生成两次签名构建，隔离两端 HOME，使用模拟模型验证下载、缓存、升级、回滚、会话和工具。默认由临时中心机下载两个 Linux 平台的官方 Codex 包。可设置 `CLI_REMOTE_TEST_PACKAGES` 指向存有两份原始压缩包的目录。仅设置 `CLI_REMOTE_TEST_ARCHIVE` 指向本机平台单个压缩包时跳过双架构角色测试。实机运行、回环测试和交叉编译需分别记录。
 
 ### 验证范围
 
 - Linux x86_64 双机测试中，工作机使用非 root 账号，PATH 中没有 Bun 或 Node.js。仅部署一个独立文件后，Claude 版本检查通过，未安装 Codex。Codex 第一次从 A 接收包并完成执行器认证，第二次直接复用缓存。工作机保留了 Ubuntu 的系统限制，两次沙箱检查都按预期报错。此次检查使用临时中心机配置，没有调用付费模型。
-- Linux x86_64 的签名构建在 OpenSSH 回环测试中覆盖更新、回滚、缓存修复和两个后端的 ACP 会话。Linux ARM64 和 macOS 双架构已完成交叉编译，四个平台均核对了 npm 压缩包校验值和目录布局。另三种目标仍待原生平台验收。
+- Linux x86_64 签名构建的 OpenSSH 回环测试覆盖两端初始化、默认主机、延迟安装、更新、回滚、缓存修复和两个后端的 ACP 会话。ARM64 已交叉编译并校验官方 Codex 包，尚待原生平台验收。

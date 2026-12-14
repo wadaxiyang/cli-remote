@@ -64,14 +64,15 @@ export async function serveRuntime(args: string[], prefetch = false) {
   else await sendFile(file);
 }
 
-function executables(platform: Target) {
-  return ["bin/codex", "codex-path/rg", "bin/codex-code-mode-host",
-    ...(platform.startsWith("linux-") ? ["codex-resources/bwrap"] : [])];
+export async function prepareCenter() {
+  for (const platform of Object.keys(targets)) await serveRuntime(["codex", platform], true);
 }
 
-async function fingerprint(dir: string, platform: Target) {
+const executables = ["bin/codex", "codex-path/rg", "bin/codex-code-mode-host", "codex-resources/bwrap"];
+
+async function fingerprint(dir: string) {
   const hashes: string[] = [];
-  for (const name of executables(platform)) hashes.push(await digest(join(dir, name)));
+  for (const name of executables) hashes.push(await digest(join(dir, name)));
   return hashes.join("\n");
 }
 
@@ -80,7 +81,7 @@ export async function installRuntime(host: string, root = dataRoot) {
   const base = join(root, "runtimes/codex", platform), dest = join(base, version);
   const ok = async () => {
     try {
-      return readFileSync(join(dest, ".verified"), "utf8") === spec.hash + "\n" + await fingerprint(dest, platform);
+      return readFileSync(join(dest, ".verified"), "utf8") === spec.hash + "\n" + await fingerprint(dest);
     } catch { return false; }
   };
   if (await ok()) return dest;
@@ -93,8 +94,8 @@ export async function installRuntime(host: string, root = dataRoot) {
     // Keep the upstream vendor layout so Codex can locate its own bwrap.
     const extracted = join(tmp, "package/vendor", targets[platform]);
     await new Bun.Archive(await Bun.file(file).bytes()).extract(tmp);
-    for (const name of executables(platform)) chmodSync(join(extracted, name), 0o700);
-    writeFileSync(join(extracted, ".verified"), spec.hash + "\n" + await fingerprint(extracted, platform));
+    for (const name of executables) chmodSync(join(extracted, name), 0o700);
+    writeFileSync(join(extracted, ".verified"), spec.hash + "\n" + await fingerprint(extracted));
     if (existsSync(dest)) {
       if (await ok()) return dest; // A concurrent installer won.
       renameSync(dest, join(tmp, "invalid"));

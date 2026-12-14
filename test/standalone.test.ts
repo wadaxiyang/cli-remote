@@ -6,9 +6,10 @@ import { readFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync,
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ask } from "../src/daemon";
-import { installRuntime } from "../src/distribution/runtime";
+import { codexPackage, installRuntime } from "../src/distribution/runtime";
 import { PROTOCOL, encodeMsg, quote } from "../src/wire";
-import { target } from "../src/distribution/files";
+import { target, targets } from "../src/distribution/files";
+import { loopback } from "./e2e/loopback";
 
 const bin = process.env.CLI_REMOTE_TEST_BIN, release = process.env.CLI_REMOTE_TEST_RELEASE;
 if (bin && release) test("signed update drains the daemon, rejects corrupt assets, and rolls back", async () => {
@@ -87,3 +88,71 @@ if (bin && archive) test("worker repairs a damaged executable and rejects a corr
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+const packages = process.env.CLI_REMOTE_TEST_PACKAGES;
+if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bindings and updates via the center", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cli-remote-roles-"));
+  const center = join(dir, "center"), worker = join(dir, "worker");
+  const cache = join(center, ".cli-remote/packages");
+  const config = join(worker, ".config/cli-remote/machine.json");
+  const path = "/usr/bin:/bin";
+  mkdirSync(cache, { recursive: true });
+  mkdirSync(worker);
+  const ssh = await loopback(dir, center, path);
+  function run(home: string, ...args: string[]) {
+    return Bun.spawnSync([bin!, ...args], { cwd: home, env: {
+      HOME: home, SHELL: "/bin/bash", PATH: path, CLI_REMOTE_NO_SYSTEMD: "1",
+      CLI_REMOTE_SSH: ssh.ssh, CLI_REMOTE_RELEASE_SOURCE: "/offline",
+    }, stdin: "ignore", timeout: 30000 });
+  }
+  try {
+    for (const name of Object.keys(targets)) {
+      const file = codexPackage(target(name)).name;
+      copyFileSync(join(packages!, file), join(cache, file));
+    }
+    const init = run(center, "init", "center");
+    expect(init.exitCode, init.stderr.toString()).toBe(0);
+    expect(init.stdout.toString()).toContain("role: center");
+    expect(init.stdout.toString()).toContain("linux-x64.tgz");
+    expect(init.stdout.toString()).toContain("linux-arm64.tgz");
+    const pid = () => readFileSync(join(center, ".cli-remote/daemon.pid"), "utf8");
+    const initial = pid();
+    // Repeating setup with a live daemon must not interrupt any session.
+    expect(run(center, "init", "center").success).toBeTrue();
+    expect(pid()).toBe(initial);
+
+    const host = "127.0.0.1";
+    const lazy = run(worker, "init", "worker", "--host", host, "--lazy");
+    expect(lazy.exitCode, lazy.stderr.toString()).toBe(0);
+    expect(existsSync(join(worker, ".local/share/cli-remote/runtimes"))).toBeFalse();
+    const bound = run(worker, "init", "worker", "--host", host);
+    expect(bound.exitCode, bound.stderr.toString()).toBe(0);
+    expect(bound.stderr.toString()).toContain("fetching codex-");
+    expect(run(worker, "status").stdout.toString()).toContain("center: " + host);
+    expect(run(worker, "prefetch", "codex", target()).exitCode).toBe(1);
+    expect(run(worker, "update", "--from", release).exitCode).toBe(1);
+    const saved = readFileSync(config, "utf8");
+    expect(run(worker, "init", "worker", "--host", "-bad").exitCode).toBe(1);
+    expect(readFileSync(config, "utf8")).toBe(saved);
+    writeFileSync(join(center, ".local/bin/claude"), '#!/bin/sh\necho "2.1.341 (Claude Code)"\n', { mode: 0o700 });
+    const doctor = run(worker, "cc", "doctor");
+    expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
+    expect(doctor.stdout.toString()).toContain("host: " + host);
+
+    const updated = run(center, "update", "--from", release);
+    expect(updated.exitCode, updated.stderr.toString()).toBe(0);
+    expect(updated.stdout.toString()).toContain("linux-arm64.tgz");
+    expect(run(center, "init", "center").success).toBeTrue();
+    const sync = run(worker, "update");
+    expect(sync.exitCode, sync.stderr.toString()).toBe(0);
+    expect(sync.stderr.toString()).not.toContain("fetching codex-");
+    expect(run(center, "daemon", "uninstall").success).toBeTrue();
+    expect(run(center, "status").stdout.toString()).toContain("unconfigured");
+    expect(run(worker, "init", "worker", "--host", host, "--lazy").success).toBeFalse();
+    expect(readFileSync(config, "utf8")).toBe(saved);
+  } finally {
+    if (existsSync(join(center, ".cli-remote/daemon.sock"))) run(center, "daemon", "stop");
+    await ssh.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 90000);

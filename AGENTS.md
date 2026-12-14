@@ -29,6 +29,7 @@
 
 ## 构建与分发
 
+- 只发布 Linux x64 与 ARM64。两端共用同一套 Lite，`init center` 预取两个平台的执行包，`init worker --host` 经 SSH 从中心机同步。初始化成功后才写入角色与绑定。工作机上的 `update` 只访问中心机。修改安装或发布时同步验证 `install.sh`、`scripts/build.ts` 与 `.github/workflows/release.yml` 的资产名和校验文件。
 - 按 [发行与更新](docs/distribution.md) 验证独立版。工作机仅需可执行的用户目录和已有 SSH 客户端，不能隐式依赖全局 Bun、Node.js、npm、apt 或工作机外网。只在中心机下载锁文件指定的平台包。Claude 启动不触发 Codex 安装。
 - 发布时保留 Ed25519 签名、双端校验、版本隔离、原子切换和空闲重载。私钥只放在发布环境，不能进入仓库、程序或发行目录。跨平台构建成功与原生运行通过要分别记录。
 - 修改打包、更新、daemon 或执行器时，另跑 `bun run test:standalone`。Linux 上 Codex `doctor` 必须验证真实沙箱，失败时保留诊断并返回非零状态。

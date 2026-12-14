@@ -52,6 +52,9 @@ exec sh -c "$3"
       writeFileSync(join(home, ".config", name, "host"), name + "\n");
       check(name);
     }
+    writeFileSync(join(home, ".config/cli-remote/machine.json"), JSON.stringify({ role: "worker", host: "center", lazy: true }));
+    expect(run(["status"], env).stdout.toString()).toContain("role: worker");
+    check("center");
     check("legacy", { CC_REMOTE_HOST: "legacy" });
     const shared = { CC_REMOTE_HOST: "legacy", CLI_REMOTE_HOST: "shared" };
     check("shared", shared);

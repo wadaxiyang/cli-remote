@@ -1,0 +1,44 @@
+name: Linux Lite release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Check tag and test
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(bun -p 'require("./package.json").version')"
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test
+      - name: Build signed Linux launchers
+        env:
+          RELEASE_PEM: ${{ secrets.CLI_REMOTE_SIGNING_KEY }}
+        run: |
+          test -n "$RELEASE_PEM" || { echo 'Missing CLI_REMOTE_SIGNING_KEY'; exit 1; }
+          export CLI_REMOTE_SIGNING_KEY="$(mktemp "$RUNNER_TEMP/signing.XXXXXXXX")"
+          trap 'rm -f "$CLI_REMOTE_SIGNING_KEY"' EXIT
+          printf '%s\n' "$RELEASE_PEM" > "$CLI_REMOTE_SIGNING_KEY"
+          unset RELEASE_PEM
+          bun run release
+          (cd dist/release && sha256sum -c SHA256SUMS)
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist/release
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes \
+            cli-remote-linux-x64 cli-remote-linux-arm64 release.json SHA256SUMS install.sh

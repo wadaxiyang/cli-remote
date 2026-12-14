@@ -2,19 +2,23 @@
 import { join } from "node:path";
 import pkg from "../package.json";
 import { home, standalone } from "./platform";
+import { machine, validHost } from "./machine";
 
-const usage = `Usage: cli-remote codex [--host <host>] [--daemon] [doctor]
+const usage = `Usage: cli-remote init center
+       cli-remote init worker --host <host> [--lazy]
+       cli-remote status
+       cli-remote codex [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] --cli <claude arguments...>
        cli-remote update [--from <directory|https-url> | --rollback]
-       cli-remote prefetch codex <linux-x64|linux-arm64|darwin-x64|darwin-arm64>
+       cli-remote prefetch codex <linux-x64|linux-arm64>
        cli-remote daemon <install|uninstall|status|kill <id>|stop>
 
 Run from the project directory. Default transport: ACP over stdio.
 "claude" is an alias for "cc". Claude ACP and doctor require cli-remoted by default.
 Set CLI_REMOTE_DAEMON=off for direct SSH diagnostics. cc --cli uses direct SSH.
 Codex defaults to SSH forwarding. Use --daemon or CLI_REMOTE_DAEMON=on to require cli-remoted.
-Host: --host, CLI_REMOTE_HOST, or ~/.config/cli-remote/host.
+Host: --host, CLI_REMOTE_HOST, configured worker center, or ~/.config/cli-remote/host.
 Set CLI_REMOTE_SSH to override ssh (e.g. "ssh -p 2222").
 Claude also accepts CC_REMOTE_HOST, CC_REMOTE_SSH and ~/.config/cc-remote/host.`;
 
@@ -25,14 +29,17 @@ function fail(message: string): never {
 
 async function host(flag: string | undefined, cc: boolean) {
   let target = flag ?? process.env.CLI_REMOTE_HOST ?? (cc ? process.env.CC_REMOTE_HOST : undefined);
+  if (target == null) {
+    const current = machine();
+    if (current?.role === "worker") target = current.host;
+  }
   for (const name of cc ? ["cli-remote", "cc-remote"] : ["cli-remote"]) {
     if (target != null) break;
     const file = Bun.file(join(home, ".config", name, "host"));
     if (await file.exists()) target = (await file.text()).trim();
   }
   if (!target) fail("missing SSH host. See --help");
-  if (/^-|[\s\x00-\x1f]/.test(target)) fail("invalid SSH host");
-  return target;
+  return validHost(target);
 }
 
 async function main(args: string[]) {
@@ -40,7 +47,20 @@ async function main(args: string[]) {
   if (selected) args.shift();
   const backend = args.shift();
   if (backend === "--build-id") return console.log((await import("./distribution/release")).buildId);
-  if (backend === "update") return (await import("./distribution/release")).update(args);
+  if (backend === "prepare-center" && selected && machine()?.role !== "worker") {
+    return (await import("./distribution/runtime")).prepareCenter();
+  }
+  if (backend === "init") return (await import("./distribution/setup")).init(args, selected);
+  if (backend === "status" && !args.length) return (await import("./distribution/setup")).printStatus();
+  if (backend === "update") {
+    const current = machine();
+    if (current?.role === "worker") {
+      if (args.length) fail("workers sync over SSH. Use --from or --rollback on the center.");
+      return (await import("./distribution/setup")).syncWorker(current, selected);
+    }
+    return (await import("./distribution/release")).update(args);
+  }
+  if (backend === "prefetch" && machine()?.role === "worker") fail("prefetch runs on the center. Use cli-remote update.");
   if (!selected && standalone && ["--version", "-v", "prefetch"].includes(backend!)) {
     await (await import("./distribution/release")).selectCenter();
   }
@@ -54,6 +74,7 @@ async function main(args: string[]) {
   const cc = backend === "cc" || backend === "claude";
   if (backend === "daemon" || ((cc || backend === "codex") && args[0] === "daemon")) {
     if (backend !== "daemon") args.shift();
+    if (["install", "runtime"].includes(args[0]) && machine()?.role === "worker") fail("run cli-remote init center first");
     if (args[0] === "release") return (await import("./distribution/release")).serveRelease(args.slice(1));
     if (standalone && !selected && args[0] !== "install") await (await import("./distribution/release")).selectCenter();
     process.exit(await (await import("./daemon-cli")).runDaemonCli(args));

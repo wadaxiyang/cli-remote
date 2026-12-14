@@ -9,12 +9,13 @@ import { receive, target, targets } from "../src/distribution/files";
 import { sandboxFailure } from "../src/codex/sandbox";
 
 test("every supported target has an explicit npm pin, unknown targets fail closed", () => {
+  expect(Object.keys(targets).sort()).toEqual(["linux-arm64", "linux-x64"]);
   for (const name of Object.keys(targets)) {
     const spec = codexPackage(target(name));
     expect(spec.hash).toMatch(/^[a-f0-9]{128}$/);
     expect(spec.name.endsWith(name + ".tgz")).toBeTrue();
   }
-  for (const name of ["../linux-x64", "aarch64", "__proto__", "constructor"]) expect(() => target(name)).toThrow();
+  for (const name of ["darwin-x64", "darwin-arm64", "../linux-x64", "aarch64", "__proto__", "constructor"]) expect(() => target(name)).toThrow();
 });
 
 test("signed release binds platform, build ID, version and file hash to the embedded key", () => {

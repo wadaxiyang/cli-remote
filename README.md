@@ -4,7 +4,7 @@
 
 cli-remote 是一个独立的 CLI，通过 SSH 把 Codex CLI 和 Claude Code 接入 [Agent Client Protocol（ACP）](https://github.com/agentclientprotocol/agent-client-protocol) 客户端。把两个后端分别注册为 Agent，就可以在同一个项目中分别使用它们。各家官方 CLI 负责认证、模型请求、工具调度和上下文管理。
 
-> **当前进度**　Claude Code 和 Codex CLI 支持单文件启动。工作机需要 SSH，无需系统 Bun、Node.js、npm 或管理员安装权限。Linux x86_64 已验证，Linux ARM64 和 macOS 双架构已交叉编译，尚未上机验证。Grok Build 和 Paseo 插件尚未接入。
+> **当前进度**　Claude Code 和 Codex CLI 支持单文件启动。工作机需要 SSH，无需系统 Bun、Node.js、npm 或管理员安装权限。只发布 Linux x64 和 ARM64 两种 Lite。x64 已验证，ARM64 已交叉编译，尚未上机验证。Grok Build 和 Paseo 插件尚未接入。
 
 ## 工作方式
 
@@ -27,9 +27,18 @@ Paseo Daemon / acpc / Zed
 
 ## 快速开始
 
-在两端分别把对应平台的可执行文件放到 `~/.local/bin/cli-remote`，授予执行权限。以下示例假定此目录在 PATH 上。构建和签名方式见[发行与更新](docs/distribution.md)。工作机 B 需要能非交互式 SSH 登录 A，需要可写且可执行的用户目录和临时目录。自定义 MCP、项目工具链和 Git 由工作机提供。
+### 两端安装同一个 Lite
 
-在中心机 A 上安装并登录要用的 CLI，确保非交互 SSH 能找到它。两个后端都会在远端 PATH 开头加入 `~/.local/bin`。以下示例用 `devbox` 作为 A 的 SSH 别名。
+首次公开发布后，在中心机 A 和工作机 B 分别运行以下命令。安装脚本会按架构选择 Linux x64 或 ARM64，校验 SHA-256 后安装到当前用户的 `~/.local/bin`。离线安装、指定版本和发布步骤见[发行与更新](docs/distribution.md)。
+
+```sh
+curl -fsSL https://github.com/wadaxiyang/cli-remote/releases/latest/download/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### 在 A 初始化中心机
+
+在 A 安装并登录需要的官方 CLI，确保守护进程和非交互 SSH 能找到它。两个后端都会在远端 PATH 开头加入 `~/.local/bin`。
 
 | 后端 | A 上的准备 | 连接要求 |
 | --- | --- | --- |
@@ -37,27 +46,37 @@ Paseo Daemon / acpc / Zed
 | `cc` 或 `claude` | Claude Code ≥ 2.1.248，运行 `claude auth login` | 默认要求中心机安装并运行 `cli-remoted`，通过 SSH 连接 |
 
 ```sh
-# 在 A 运行一次。安装用户级守护进程和 SSH 分发入口
-cli-remote daemon install
+cli-remote init center
 cli-remote daemon status
-
-# 在 B 的实际项目根目录中检查要使用的后端
-cli-remote cc --host devbox doctor
-cli-remote codex --host devbox doctor
 ```
 
-首次使用 Codex 时，A 从 npm 下载对应 B 平台的官方压缩包，B 通过 SSH 获取并在用户目录中校验、解包。B 无需访问 npm。仅使用 Claude 时不下载 Codex。首次连接前也可在 A 运行 `cli-remote prefetch codex linux-x64`。Linux 的 Codex `doctor` 会真正运行一次沙箱命令。系统策略拒绝时会返回非零状态，参见[沙箱诊断](docs/distribution.md#沙箱诊断)。
+中心机下载并校验两种 Linux 架构的官方 Codex 执行包，安装用户级 `cli-remoted`，成功后保存中心机角色。重复执行会复用缓存和正在运行的服务。
 
-在 ACP 客户端中分别添加以下命令，将工作目录设为 **B 上的项目根目录**。两个进程通过标准输入输出收发 ACP 消息。每个进程服务一个项目，客户端传入的 `cwd` 须与启动目录一致。
+### 在 B 绑定中心机
+
+以下示例用 `devbox` 作为 A 的 SSH 别名。B 需要能够非交互式 SSH 登录 A，并有可写、可执行的用户目录和临时目录。自定义 MCP、项目工具链和 Git 由 B 提供。
 
 ```sh
-cli-remote codex --host devbox
-cli-remote cc --host devbox
+cli-remote init worker --host devbox
+cli-remote status
+
+# 在项目根目录检查需要的后端
+cli-remote cc doctor
+cli-remote codex doctor
 ```
 
-签名发行版支持在 A 运行 `cli-remote update` 统一更新。B 在下次启动时跟随 A 的签名版本。已有 daemon 会话结束后再切换服务。配置更新源、锁定原版本和回滚见[发行与更新](docs/distribution.md)。
+工作机通过 SSH 验证中心机，取回本机架构的 Codex 执行包并保存绑定，无需访问 npm。只用 Claude 时可在 `init worker` 命令末尾加 `--lazy`，将这次下载推迟到首次使用 Codex。`codex doctor` 会实际运行一条沙箱命令。若系统策略拒绝，检查返回非零状态并显示[沙箱诊断](docs/distribution.md#沙箱诊断)。
 
-主机按 `--host`、`CLI_REMOTE_HOST`、`~/.config/cli-remote/host` 的顺序读取。Claude 还在通用环境变量之后读取 `CC_REMOTE_HOST`，在通用配置文件之后读取 `~/.config/cc-remote/host`。可用 `CLI_REMOTE_SSH="ssh -p 2222"` 自定义命令。Claude 在未设置该变量时沿用 `CC_REMOTE_SSH`。
+把以下命令分别注册到 ACP 客户端，工作目录设为 **B 上的项目根目录**。每个进程通过标准输入输出服务一个项目，客户端传入的 `cwd` 须与启动目录一致。
+
+```sh
+cli-remote codex
+cli-remote cc
+```
+
+签名发行版支持在 A 运行 `cli-remote update` 统一更新。B 启动新的 ACP 会话或 `doctor` 时自动跟随 A，也可运行 `cli-remote update` 立即从 A 同步。现有会话结束后守护进程再切换版本。
+
+主机优先级从高到低为 `--host`、`CLI_REMOTE_HOST`、工作机绑定、`~/.config/cli-remote/host`。Claude 还在通用环境变量之后读取 `CC_REMOTE_HOST`，在通用配置文件之后读取 `~/.config/cc-remote/host`。可用 `CLI_REMOTE_SSH="ssh -p 2222"` 自定义命令。Claude 在未设置该变量时沿用 `CC_REMOTE_SSH`。
 
 ### Claude Code
 

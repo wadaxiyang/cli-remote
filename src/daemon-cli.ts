@@ -1,7 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import pkg from "../package.json";
+import { atomicWrite } from "./distribution/files";
+import { clearCenter, machine } from "./machine";
 import { home, selfCmd } from "./platform";
 import { PROTOCOL, quote, type InstanceInfo } from "./wire";
 
@@ -9,12 +11,20 @@ const USAGE = "Usage: cli-remote daemon <install|uninstall|status|kill <id>|stop
 const WRAPPER = join(home, ".local/bin/cli-remoted");
 const UNIT = join(home, ".config/systemd/user/cli-remoted.service");
 const ctl = (...args: string[]) => Bun.spawnSync(["systemctl", "--user", ...args], { stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
-const put = (path: string, content: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content); };
 const wantSystemd = () =>
   process.platform === "linux" && !Bun.env.CLI_REMOTE_NO_SYSTEMD && home === userInfo().homedir;
 const systemdAvailable = () =>
   wantSystemd() && Boolean(Bun.which("systemctl")) &&
   Bun.spawnSync(["systemctl", "--user", "show-environment"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+
+export async function writeLauncher(options = { replace: true }) {
+  if (!options.replace && existsSync(WRAPPER)) return;
+  // An updateable launcher has no fixed version. Let the probe query
+  // the currently selected release instead of caching the install version.
+  const { canUpdate } = await import("./distribution/release");
+  const header = canUpdate ? "cli-remote launcher" : `cli-remoted ${pkg.version} protocol=${PROTOCOL}`;
+  atomicWrite(WRAPPER, `#!/bin/sh\n# ${header}\nexec ${selfCmd().map(quote).join(" ")} daemon "$@"\n`, 0o755);
+}
 
 /** Handles `cli-remote daemon <subcommand>` and `cli-remoted <subcommand>`. */
 export async function runDaemonCli(argv: string[]): Promise<number> {
@@ -22,6 +32,10 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
   if (!sub || sub === "-h" || sub === "--help") { console.log(USAGE); return 0; }
   if (sub === "version") { console.log(`${pkg.version} (protocol ${PROTOCOL})`); return 0; }
 
+  if (sub === "identity") {
+    console.log(JSON.stringify({ role: machine()?.role ?? "unconfigured", protocol: PROTOCOL }));
+    return 0;
+  }
   if (sub === "runtime") { await (await import("./distribution/runtime")).serveRuntime(argv.slice(1)); return 0; }
   if (sub === "codex-relay") { await (await import("./codex/relay")).serveRelay(); return 0; }
 
@@ -46,15 +60,10 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
       console.error("cli-remote: systemctl not found in PATH; systemd is required on Linux (set CLI_REMOTE_NO_SYSTEMD=1 to run a background daemon)");
       return 1;
     }
-    // An updateable launcher has no fixed version. Let the probe query
-    // the currently selected release instead of caching the install version.
-    const { canUpdate } = await import("./distribution/release");
-    const header = canUpdate ? "cli-remote launcher" : `cli-remoted ${pkg.version} protocol=${PROTOCOL}`;
-    put(WRAPPER, `#!/bin/sh\n# ${header}\nexec ${selfCmd().map(quote).join(" ")} daemon "$@"\n`);
-    chmodSync(WRAPPER, 0o755);
+    await writeLauncher();
     let label = "background daemon";
     if (systemdAvailable()) {
-      put(UNIT, `[Unit]\nDescription=cli-remote daemon\n\n[Service]\nExecStart=${WRAPPER} serve\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n`);
+      atomicWrite(UNIT, `[Unit]\nDescription=cli-remote daemon\n\n[Service]\nExecStart=${WRAPPER} serve\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n`);
       ctl("daemon-reload");
       const code = ctl("enable", "cli-remoted.service") || ctl("restart", "cli-remoted.service");
       if (code !== 0) return code;
@@ -72,6 +81,7 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
       ctl("daemon-reload");
     } else await stopDaemon();
     rmSync(WRAPPER, { force: true });
+    clearCenter();
     console.log("uninstalled cli-remoted");
     return 0;
   }

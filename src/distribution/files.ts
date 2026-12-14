@@ -9,7 +9,6 @@ import { REMOTE_PATH } from "../wire";
 
 export const targets = {
   "linux-x64": "x86_64-unknown-linux-musl", "linux-arm64": "aarch64-unknown-linux-musl",
-  "darwin-x64": "x86_64-apple-darwin", "darwin-arm64": "aarch64-apple-darwin",
 } as const;
 export type Target = keyof typeof targets;
 export function target(name = process.platform + "-" + process.arch): Target {
@@ -21,11 +20,11 @@ export const dataRoot = join(home, ".local/share/cli-remote");
 export const centerRoot = join(home, ".cli-remote");
 export const mkdir = (path: string) => mkdirSync(path, { recursive: true, mode: 0o700 });
 
-export function atomicWrite(path: string, data: string) {
+export function atomicWrite(path: string, data: string, mode = 0o600) {
   mkdir(dirname(path));
   const tmp = path + "." + randomUUID();
   try {
-    writeFileSync(tmp, data, { mode: 0o600, flag: "wx" });
+    writeFileSync(tmp, data, { mode, flag: "wx" });
     renameSync(tmp, path);
   } finally { rmSync(tmp, { force: true }); }
 }
@@ -74,6 +73,6 @@ export async function fromCenter(host: string, words: string[], file: string, li
     if (await proc.exited !== 0) throw new Error("SSH transfer failed");
   } catch (e) {
     proc.kill();
-    throw new Error(`Cannot fetch ${words[0]} from ${host}. Check SSH and run cli-remote daemon install on the center. ${(e as Error).message}`);
+    throw new Error(`Cannot fetch ${words[0]} from ${host}. Check SSH and run cli-remote init center on the center. ${(e as Error).message}`);
   } finally { clearTimeout(timer); }
 }

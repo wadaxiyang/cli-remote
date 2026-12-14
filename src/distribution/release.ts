@@ -1,6 +1,7 @@
 import { createHash, verify } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { machine } from "../machine";
 import pkg from "../../package.json";
 import { atomicWrite, centerRoot, dataRoot, digest, download, fromCenter, mkdir, sendFile, target, type Target } from "./files";
 
@@ -84,7 +85,7 @@ export async function update(args: string[]) {
     const manifest = checkSignature(next, key);
     const current = old.active ? checkSignature(old.active, key).version : pkg.version;
     if (Bun.semver.order(manifest.version, current) < 0) throw new Error("refusing downgrade, use update --rollback");
-    if (manifest.id === build && !old.active) { console.log("already running this build"); return; }
+    // Even a matching build can be the first signed manifest served to workers.
     if (!manifest.files[target()]) throw new Error("missing center platform in release");
     // Publish only after every advertised architecture has been verified.
     for (const [platform, hash] of Object.entries(manifest.files)) {
@@ -99,6 +100,9 @@ export async function update(args: string[]) {
     }
     const check = Bun.spawnSync([join(root, m.files[target()]!), "--build-id"], { timeout: 10000 });
     if (!check.success || check.stdout.toString().trim() !== m.id) throw new Error("new binary failed startup check");
+    if (machine()?.role === "center") {
+      await preparePackages(join(root, m.files[target()]!));
+    }
   }
   if (history().active !== old.active) throw new Error("another update completed, retry");
   atomicWrite(state, JSON.stringify({ active: next, previous: old.active }));
@@ -126,7 +130,7 @@ function launch(path: string) {
   process.execve!(path, [path, "--selected", ...process.argv.slice(2)], process.env as Record<string, string>);
 }
 
-export async function selectCenter() {
+async function centerBinary() {
   if (!key) return;
   const active = history().active;
   if (!active) return;
@@ -134,7 +138,23 @@ export async function selectCenter() {
   if (m.id === build) return;
   const hash = m.files[target()]!, path = join(root, hash);
   if (await digest(path) !== hash) throw new Error("center release damaged, run update --rollback");
-  launch(path);
+  return path;
+}
+
+export async function selectCenter() {
+  const path = await centerBinary();
+  if (path) launch(path);
+}
+
+// Keep the daemon launcher bound to the original executable, even after
+// upgrades. Only the package checks use the selected build's lockfile.
+export async function preparePackages(path?: string) {
+  path ??= await centerBinary();
+  if (!path) return (await import("./runtime")).prepareCenter();
+  const prepare = Bun.spawn([path, "--selected", "prepare-center"], {
+    stdin: "ignore", stdout: "inherit", stderr: "inherit",
+  });
+  if (await prepare.exited !== 0) throw new Error("failed to prepare center packages, keeping current release");
 }
 
 export async function selectWorker(host: string, cc: boolean) {
