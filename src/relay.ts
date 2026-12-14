@@ -128,7 +128,7 @@ export async function serveRelay(grok = false) {
 export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, fail: (e: Error) => void, grokDir?: string) {
   const key = randomBytes(32);
   const remote = channel({
-    ssh, signal, steal: false,
+    ssh, workerHost: ssh.at(-1), signal, steal: false,
     spawn: { argv: ["cli-remoted", grokDir ? "grok-relay" : "codex-relay"], cwd: grokDir ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
   });
   const stdin = new PassThrough(), stdout = new PassThrough();

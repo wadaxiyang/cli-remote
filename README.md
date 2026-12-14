@@ -77,6 +77,18 @@ cli-remote init worker --host devbox
 
 守护模式下，检查结果应包含 `transport: cli-remoted`。Codex 还会在工作机实际运行沙箱命令。若系统拒绝执行，请查看[沙箱诊断](docs/distribution.md#沙箱诊断)。
 
+### 查看机器与绑定
+
+在任一端运行 `cli-remote status`。工作机会显示绑定的 SSH 地址、中心机名称、版本和守护进程状态。中心机会列出已登记的工作机、活跃连接数、等待重连的实例数和最近联系时间。
+
+| 位置 | 命令 | 用途 |
+| --- | --- | --- |
+| 中心机 | `cli-remote workers` | 查看名册及完整工作机 ID，支持 `--json` |
+| 中心机 | `cli-remote workers remove <id>` | 移除一条登记，保留 SSH 权限 |
+| 工作机 | `cli-remote unbind` | 解除本地绑定，并尝试从中心机移除登记 |
+
+工作机无需常驻进程。未连接的工作机仍会保留在名册中，最近联系时间不能证明它当前在线。[名册与解绑说明](docs/distribution.md#工作机名册)
+
 ## Paseo 插件
 
 使用 [Paseo](https://github.com/getpaseo/paseo) 0.21.3 或更高版本时，在**工作机**运行 Paseo Daemon，完成上面的绑定后安装插件。插件以当前用户权限运行，请只启用可信来源。

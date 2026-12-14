@@ -94,6 +94,10 @@ wire_api="responses"
     if (reconnect) {
       const result = daemonControl(host, env.PATH, "install");
       expect(result.exitCode, result.stderr.toString()).toBe(0);
+      for (const path of [home, host]) mkdirSync(join(path, ".config/cli-remote"), { recursive: true });
+      writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
+      writeFileSync(join(home, ".config/cli-remote/machine.json"),
+        JSON.stringify({ role: "worker", host: env.CLI_REMOTE_HOST, lazy: false }));
       const wrapper = join(dir, "transport");
       writeFileSync(wrapper, `#!/bin/sh\necho $$ > ${quote(pidFile)}\nexec ${env.CLI_REMOTE_SSH} "$@"\n`, { mode: 0o700 });
       env.CLI_REMOTE_SSH = wrapper;
@@ -146,6 +150,11 @@ wire_api="responses"
         }
         await acp.call("session/set_mode", { sessionId, modeId: "workspace-write" });
         const r = await acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "make a patch" }] });
+        if (reconnect) {
+          const status = Bun.spawnSync([...entry, "workers", "--json"], { cwd: host, env: { HOME: host, PATH: env.PATH } });
+          const id = readFileSync(join(home, ".config/cli-remote/node-id"), "utf8").trim();
+          expect(JSON.parse(status.stdout.toString()).workers).toMatchObject([{ id, active: 1, detached: 0 }]);
+        }
         expect(acp.events).toContain("session/request_permission");
         expect(r.stopReason).toBe(approve ? "end_turn" : "cancelled");
         if (approve && reconnect) {

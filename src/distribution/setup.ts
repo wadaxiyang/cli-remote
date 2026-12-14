@@ -1,23 +1,13 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
 import pkg from "../../package.json";
+import { localWorker } from "../registry";
+import { checkCenter, contact, printStatus, unregister } from "../workers";
 import { ask } from "../daemon";
 import { runDaemonCli, writeLauncher } from "../daemon-cli";
 import { machine, saveMachine, validHost, type Machine } from "../machine";
 import { standalone } from "../platform";
 import { PROTOCOL } from "../wire";
-import { dataRoot, fromCenter, mkdir } from "./files";
 import { preparePackages, selectWorker } from "./release";
 import { installRuntime } from "./runtime";
-
-export function printStatus() {
-  const m = machine();
-  console.log("role:", m?.role ?? "unconfigured");
-  if (m?.role === "worker") {
-    console.log("center:", m.host);
-    console.log("Codex runtime:", m.lazy ? "on demand" : "sync on update");
-  }
-}
 
 async function initCenter() {
   await preparePackages();
@@ -33,43 +23,27 @@ async function initCenter() {
     if (await runDaemonCli(["install"]) !== 0) throw new Error("could not install cli-remoted");
   }
   saveMachine({ role: "center" });
-  printStatus();
-}
-
-export async function printJsonStatus(host?: string) {
-  const m = machine();
-  const center = host ? await checkCenter(host) : undefined;
-  console.log(JSON.stringify({
-    role: m?.role ?? "unconfigured", version: pkg.version,
-    host: m?.role === "worker" ? m.host : undefined,
-    centerVersion: center?.version,
-  }));
-}
-
-async function checkCenter(host: string) {
-  // Even a fully cached worker must verify the SSH destination before rebinding.
-  mkdir(dataRoot);
-  const tmp = mkdtempSync(join(dataRoot, ".check-")), file = join(tmp, "center");
-  try {
-    await fromCenter(host, ["identity"], file, 4096);
-    const remote = JSON.parse(readFileSync(file, "utf8"));
-    if (remote.role !== "center" || remote.protocol !== PROTOCOL) {
-      throw new Error("run cli-remote init center on " + host + " using a compatible version");
-    }
-    return remote;
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  await printStatus();
 }
 
 export async function syncWorker(m: Extract<Machine, { role: "worker" }>, selected: boolean, bind = false) {
-  if (machine()?.role === "center") {
+  const previous = machine();
+  if (previous?.role === "center") {
     throw new Error("this user serves as a center. Run cli-remote daemon uninstall when idle before switching to worker");
   }
   if (!selected && standalone) await selectWorker(m.host, false);
-  await checkCenter(m.host);
-  if (!m.lazy) await installRuntime(m.host);
+  if (!m.lazy) {
+    await checkCenter(m.host);
+    await installRuntime(m.host);
+  }
+  const center = await contact(m.host, bind ? localWorker() : undefined);
   if (bind) {
     saveMachine(m);
-    printStatus();
+    if (previous?.role === "worker" && previous.host !== m.host) {
+      await unregister(previous.host, center.centerId);
+    }
+    if (!center.centerId) console.error("cli-remote: update the center to enable worker registration");
+    await printStatus(false, undefined, center);
   } else console.log("synced", pkg.version, "from", m.host);
 }
 

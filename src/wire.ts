@@ -8,7 +8,7 @@ export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export type SpawnSpec = { argv: string[]; cwd: string; env: Record<string, string> };
 export type ClientMsg =
-  | { type: "hello"; protocol: number; id: string; out: number; spawn?: SpawnSpec; steal?: boolean }
+  | { type: "hello"; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean }
   | { type: "in"; seq: number; line: string }
   | { type: "close" };
 export type ServerMsg =
@@ -19,7 +19,7 @@ export type ServerMsg =
   | { type: "stderr"; text: string }
   | { type: "exit"; code: number | null; signal: NodeJS.Signals | null };
 export type InstanceInfo = {
-  id: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
+  id: string; workerId?: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
   started: number; baseSeq: number; outSeq: number; inSeq: number; bytes: number;
 };
 export type Control = { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { ask } from "../daemon";
+import { boundWorker, encodeWorker } from "../registry";
 import { machine } from "../machine";
 import { rsh } from "../ssh";
 import { HANDSHAKE_MAX_BYTES, REMOTE_PATH } from "../wire";
@@ -21,11 +22,13 @@ export async function localUsage(name: Selection, refresh: boolean) {
 }
 
 async function remoteUsage(host: string, name: Selection, refresh: boolean) {
+  const worker = boundWorker(host);
+  const suffix = worker ? " " + (refresh ? "refresh" : "cached") + " " + encodeWorker(worker) : refresh ? " refresh" : "";
   const [command, ...args] = rsh(name === "cc");
   try {
     const { stdout } = await promisify(execFile)(command, [
       ...args, "-o", "BatchMode=yes", "-T", host,
-      `${REMOTE_PATH} exec cli-remoted usage ${name}${refresh ? " refresh" : ""}`,
+      `${REMOTE_PATH} exec cli-remoted usage ${name}${suffix}`,
     ], { timeout: 17_000, maxBuffer: HANDSHAKE_MAX_BYTES });
     return JSON.parse(stdout);
   } catch {

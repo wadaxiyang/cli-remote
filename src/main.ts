@@ -7,6 +7,8 @@ import { machine, validHost } from "./machine";
 const usage = `Usage: cli-remote init center
        cli-remote init worker --host <host> [--lazy]
        cli-remote status [--json [--host <host>]]
+       cli-remote workers [--json | remove <id>]
+       cli-remote unbind
        cli-remote usage [cc|codex|grok] [--host <host>] [--json] [--refresh]
        cli-remote grok [--host <host>] [--daemon] [doctor]
        cli-remote codex [--host <host>] [--daemon] [doctor]
@@ -54,10 +56,15 @@ async function main(args: string[]) {
     return (await import("./distribution/runtime")).prepareCenter();
   }
   if (backend === "init") return (await import("./distribution/setup")).init(args, selected);
-  if (backend === "status" && !args.length) return (await import("./distribution/setup")).printStatus();
+  if (["status", "workers"].includes(backend!) && standalone && !selected && machine()?.role === "center") {
+    await (await import("./distribution/release")).selectCenter();
+  }
+  if (backend === "workers") return (await import("./workers")).workers(args);
+  if (backend === "unbind" && !args.length) return (await import("./workers")).unbind();
+  if (backend === "status" && !args.length) return (await import("./workers")).printStatus();
   if (backend === "status" && args[0] === "--json" &&
       (args.length === 1 || (args.length === 3 && args[1] === "--host"))) {
-    return (await import("./distribution/setup")).printJsonStatus(args.length === 3 ? validHost(args[2]!) : undefined);
+    return (await import("./workers")).printStatus(true, args.length === 3 ? validHost(args[2]!) : undefined);
   }
   if (backend === "usage") {
     if (args.includes("--help") || args.includes("-h")) return console.log(usage);
@@ -124,6 +131,16 @@ async function main(args: string[]) {
   if (standalone && !selected && (mode === "doctor" || mode === "acp") &&
       (!cc || (await import("./claude/ssh")).daemonEnabled())) {
     await (await import("./distribution/release")).selectWorker(target, cc);
+  }
+  // Daemon channels carry metadata in hello. Direct sessions and probes
+  // have no persistent channel, so record a single contact at startup.
+  const direct = cc ? !(await import("./claude/ssh")).daemonEnabled()
+    : backend === "codex" && process.env.CLI_REMOTE_DAEMON !== "on";
+  if (mode === "doctor" || (mode === "acp" && direct)) {
+    const m = machine();
+    if (m?.role === "worker" && m.host === target) {
+      await (await import("./workers")).contact(target).catch(() => console.error("cli-remote: could not refresh worker registration"));
+    }
   }
   if (backend === "grok") return (await import("./grok/server")).serve(target, mode === "doctor");
   if (cc) {

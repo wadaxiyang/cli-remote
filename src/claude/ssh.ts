@@ -168,7 +168,7 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
     const mergedEnv = { ...added, ...env }, session = { cwd, hostDir: hostDir(cwd), mode: argument(options.args, "--permission-mode") ?? "default" };
     if (useDaemon) {
       return proxy(channel({
-        ssh: base, spawn: { argv: ["claude", ...options.args], cwd: hostDir(cwd), env: mergedEnv },
+        ssh: base, workerHost: host, spawn: { argv: ["claude", ...options.args], cwd: hostDir(cwd), env: mergedEnv },
         signal: options.signal, onReject: () => invalidateProbeCache(host),
       }), session, stash);
     }

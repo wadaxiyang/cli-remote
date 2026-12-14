@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough, type Readable, type Writable } from "node:stream";
+import { boundWorker } from "./registry";
 import { createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, quote, REMOTE_PATH, type ServerMsg, type SpawnSpec } from "./wire";
 
 type Listener = (event: "exit" | "error", listener: (...args: any[]) => void) => unknown;
@@ -15,7 +16,7 @@ export type SpawnLike = {
 };
 
 export type ChannelOptions = {
-  ssh: string[]; spawn: SpawnSpec; signal?: AbortSignal; steal?: boolean;
+  ssh: string[]; workerHost?: string; spawn: SpawnSpec; signal?: AbortSignal; steal?: boolean;
   remoteCommand?: string; killCommand?: (id: string) => string; onReject?: () => void;
 };
 
@@ -102,7 +103,10 @@ export function channel(opts: ChannelOptions): SpawnLike {
     let handshaked = false;
     proc.stdin!.on("error", () => {});
     proc.stderr!.on("data", (chunk: Buffer) => process.stderr.write(chunk));
-    proc.stdin!.write(encodeMsg({ type: "hello", protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
+    let worker;
+    try { worker = opts.workerHost ? boundWorker(opts.workerHost) : undefined; }
+    catch { console.error("cli-remote: worker identity unavailable"); }
+    proc.stdin!.write(encodeMsg({ type: "hello", worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
 
     const detach = () => {
       parser.stop();

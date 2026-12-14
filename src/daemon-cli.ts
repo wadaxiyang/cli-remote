@@ -33,12 +33,29 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
   if (sub === "version") { console.log(`${pkg.version} (protocol ${PROTOCOL})`); return 0; }
 
   if (sub === "identity") {
-    console.log(JSON.stringify({ role: machine()?.role ?? "unconfigured", protocol: PROTOCOL, version: pkg.version }));
+    const role = machine()?.role ?? "unconfigured";
+    const { localName, nodeId, decodeWorker, registerWorker, forgetWorker } = await import("./registry");
+    const centerId = role === "center" ? nodeId() : undefined;
+    if (role === "center" && arg) {
+      if (arg === "register" && argv.length === 3) registerWorker(decodeWorker(argv[2]));
+      else if (arg === "forget" && (argv.length === 3 || argv.length === 4)) {
+        // Rebinding to a different SSH alias of this center keeps the new registration.
+        if (centerId !== argv[3]) forgetWorker(argv[2]);
+      } else throw new Error("invalid identity request");
+    }
+    const { ask } = await import("./daemon");
+    const daemon = role === "center" && await ask<{ protocol: number }>({ version: true })
+      .then(info => info.protocol === PROTOCOL, () => false);
+    console.log(JSON.stringify({ role, protocol: PROTOCOL, version: pkg.version, hostname: localName(), centerId, daemon }));
     return 0;
   }
   if (sub === "usage") {
     if (machine()?.role !== "center") throw new Error("run cli-remote init center first");
     if (arg !== "cc" && arg !== "codex" && arg !== "grok" && arg !== "all") return 1;
+    if (argv[3]) {
+      const { decodeWorker, registerWorker } = await import("./registry");
+      registerWorker(decodeWorker(argv[3]));
+    }
     console.log(JSON.stringify(await (await import("./usage/cli")).localUsage(arg, argv[2] === "refresh")));
     return 0;
   }

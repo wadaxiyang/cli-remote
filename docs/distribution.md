@@ -2,7 +2,7 @@
 
 ## 部署
 
-A 是中心机，B 是工作机。两端安装相同的 Lite 启动程序，按 CPU 选择 Linux x64 或 ARM64。发行文件内含 Bun，依赖系统的 glibc 加载器。首次公开发行后可直接从 GitHub Releases 安装。以下两条命令分别在 A、B 运行，`devbox` 是 B 能非交互登录的 A 的 SSH 别名。
+A 是中心机，B 是工作机。两端安装相同的 Lite 启动程序，按 CPU 选择 Linux x64 或 ARM64。发行文件内含 Bun，依赖系统的 glibc 加载器。可直接从 GitHub Releases 安装。以下两条命令分别在 A、B 运行，`devbox` 是 B 能非交互登录的 A 的 SSH 别名。
 
 ```sh
 # A，先安装和登录需要的官方 CLI
@@ -48,8 +48,27 @@ cli-remote codex doctor
 
 - A 预取并校验两种架构的 Codex 包，安装 `~/.local/bin/cli-remoted` 作为 SSH 入口并启动服务。重复初始化会复用缓存和兼容的运行中服务。保留 Lite 的安装路径。无可用的 systemd 用户服务时使用后台进程，也可指定 `CLI_REMOTE_NO_SYSTEMD=1`。
 - B 通过 SSH 检查 A 的角色和协议，按本机架构取回执行组件。只用 Claude 时可运行 `cli-remote init worker --host devbox --lazy`，首次使用 Codex 时再下载。`doctor` 成功后去掉该参数即可启动 ACP。Codex 可加 `--daemon` 开启断线重连。
-- 角色按用户保存在 `~/.config/cli-remote/machine.json`，权限为 `0600`。初始化完成后才替换配置。更换中心机时在 B 重跑 `init worker`。A 要改作工作机时，先等会话结束再执行 `cli-remote daemon uninstall` 取消中心机角色。`status` 显示本地配置，`daemon status` 检查运行中的服务。
+- 角色按用户保存在 `~/.config/cli-remote/machine.json`，权限为 `0600`。初始化完成后才替换配置。更换中心机时在 B 重跑 `init worker`。A 要改作工作机时，先等会话结束再执行 `cli-remote daemon uninstall` 取消中心机角色。`status` 显示角色和关联机器，`daemon status` 检查本机运行中的服务。
 - [Paseo 插件](usage.md#paseo-插件) 用 `status --json` 读取本地角色、绑定和启动文件版本，带 `--host devbox` 时还会通过 SSH 核对中心机角色、协议和版本。`update --host devbox` 仅对已绑定的工作机生效，按指定中心机同步且不会改写绑定。
+
+### 工作机名册
+
+运行 `cli-remote status` 查看当前机器。工作机会通过 SSH 查询已绑定中心机的主机名、版本和守护进程状态。请区分 SSH 连接成功和守护进程可用。中心机不可达时仍显示本地绑定。工作机的 `status --json` 只读本地信息，`status --json --host devbox` 才会联网检查，检查失败时返回非零状态。
+
+在中心机执行 `cli-remote workers` 或 `cli-remote workers --json`。名册按最近联系时间排序。
+
+| 字段 | 含义 |
+| --- | --- |
+| ID | 每个用户安装首次使用时生成的随机 UUID。主机名相同的工作机可以分别登记。请勿跨机器复制 `~/.config/cli-remote/node-id`。 |
+| WORKER / ARCH / VERSION | 工作机最近一次上报的主机名、CPU 架构和程序版本。 |
+| ACTIVE / DETACHED | 当前连接的守护进程实例数和断线后等待重连的实例数。SSH 直连和历史会话不计入。守护进程不可用时显示 `?`，JSON 返回 `null`。 |
+| LAST CONTACT | 中心机最后收到登记或连接信息的 UTC 时间。长会话期间没有额外心跳。 |
+
+名册保存在中心机用户的 `~/.cli-remote/workers/`。绑定、同步、检查连接、查询额度和通过守护进程连接或重连时都会刷新登记。临时指定其他 SSH 目标不会改变原绑定，也不会向那个目标登记。工作机 ID 仅用于显示和统计，认证仍由 SSH 负责。
+
+- 在工作机运行 `cli-remote unbind` 可解除绑定。会保留机器 ID、执行包缓存和项目历史。若中心机离线，本地仍会解绑，旧登记可在中心机手动移除。显式的 `--host`、环境变量和旧版 host 文件仍按原有规则生效。
+- 在中心机运行 `cli-remote workers remove <完整 ID>` 只删除登记。它不会中断会话、清除远端绑定或撤销 SSH 权限。仍绑定的工作机下次联系时会再次登记。
+- 变更中心机时直接重跑 `init worker --host`。新绑定成功后会尝试清理旧登记。改用同一中心机的另一个 SSH 别名时会保留原记录。
 
 ## 组件来源和缓存
 

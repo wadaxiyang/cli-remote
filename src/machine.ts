@@ -25,6 +25,11 @@ export function saveMachine(m: Machine) {
   atomicWrite(config, JSON.stringify(m) + "\n");
 }
 
+export function clearWorker() {
+  if (machine()?.role !== "worker") throw new Error("this machine is not a worker");
+  rmSync(config);
+}
+
 export function clearCenter() {
   if (machine()?.role === "center") rmSync(config, { force: true });
 }

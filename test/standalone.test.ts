@@ -132,9 +132,11 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(bound.stderr.toString()).toContain("fetching codex-");
     expect(run(worker, "status").stdout.toString()).toContain("center: " + host);
     const local = JSON.parse(run(worker, "status", "--json").stdout.toString());
-    expect(local).toEqual({ role: "worker", host, version: run(worker, "--version").stdout.toString().trim() });
+    expect(local).toMatchObject({ role: "worker", host, version: run(worker, "--version").stdout.toString().trim() });
+    const workers = () => JSON.parse(run(center, "workers", "--json").stdout.toString()).workers;
+    expect(workers()).toMatchObject([{ id: local.workerId, hostname: local.hostname, active: 0, detached: 0 }]);
     const inspected = run(worker, "status", "--json", "--host", host);
-    expect(JSON.parse(inspected.stdout.toString())).toEqual({ ...local, centerVersion: local.version });
+    expect(JSON.parse(inspected.stdout.toString())).toMatchObject({ ...local, centerVersion: local.version, centerDaemon: true });
     expect(run(worker, "status", "--json", "--host", "-invalid").success).toBeFalse();
     expect(run(worker, "prefetch", "codex", target()).exitCode).toBe(1);
     expect(run(worker, "update", "--from", release).exitCode).toBe(1);
@@ -157,6 +159,11 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     const override = run(worker, "update", "--host", userInfo().username + "@" + host);
     expect(override.exitCode, override.stderr.toString()).toBe(0);
     expect(readFileSync(config, "utf8")).toBe(saved);
+    expect(workers()).toHaveLength(1);
+    expect(run(worker, "unbind").success).toBeTrue();
+    expect(workers()).toHaveLength(0);
+    expect(run(worker, "init", "worker", "--host", host).success).toBeTrue();
+    expect(workers()[0].id).toBe(local.workerId);
     expect(run(center, "daemon", "uninstall").success).toBeTrue();
     expect(run(center, "status").stdout.toString()).toContain("unconfigured");
     expect(run(worker, "init", "worker", "--host", host, "--lazy").success).toBeFalse();

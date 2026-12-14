@@ -3,6 +3,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, unlinkSync, wr
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import pkg from "../package.json";
+import { registerWorker } from "./registry";
 import { home, selfCmd } from "./platform";
 import {
   createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, readLine,
@@ -91,7 +92,7 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 };
 
 type Instance = {
-  id: string; cwd: string; child: ChildProcess; started: number;
+  id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number;
   state: "running" | "detached" | "exited";
   exitCode: number | null; signalCode: NodeJS.Signals | null; exitDelivered: boolean;
@@ -264,8 +265,8 @@ export async function serve(dir = daemonDir()): Promise<void> {
       if (req.version || req.status) {
         return endJson(req.status ? {
           ...info,
-          instances: [...instances.values()].map(({ id, state, child, cwd, started, baseSeq, outSeq, inSeq, bytes }): InstanceInfo =>
-            ({ id, state, pid: child.pid, cwd, started, baseSeq, outSeq, inSeq, bytes })),
+          instances: [...instances.values()].map(({ id, workerId, state, child, cwd, started, baseSeq, outSeq, inSeq, bytes }): InstanceInfo =>
+            ({ id, workerId, state, pid: child.pid, cwd, started, baseSeq, outSeq, inSeq, bytes })),
         } : info);
       }
       if (typeof req.kill === "string") {
@@ -321,6 +322,12 @@ export async function serve(dir = daemonDir()): Promise<void> {
       flushStderr(inst, socket);
       if (socket.destroyed) { parser.stop(); return detachInst(inst); }
 
+      // Attribution is informational only. Never change ownership or replay
+      // semantics based on worker-supplied metadata.
+      if (req.worker && (!inst.workerId || inst.workerId === req.worker.id)) {
+        try { inst.workerId = registerWorker(req.worker); }
+        catch { console.error("cli-remoted: could not record worker"); }
+      }
       attached = inst;
       inst.state = "running";
       inst.client = socket;

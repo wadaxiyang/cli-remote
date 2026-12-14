@@ -77,6 +77,18 @@ Run the check for your chosen backend from the project root on the worker.
 
 In daemon mode, look for `transport: cli-remoted`. Codex also runs a sandbox check on the worker. If the OS blocks it, `doctor` exits with an error and reports the [sandbox diagnostics](docs/distribution.md#沙箱诊断).
 
+### Check machines and bindings
+
+Run `cli-remote status` on either machine. A worker shows its configured SSH destination and checks the center's hostname, version and daemon. A center lists registered workers, active connections, detached instances and the last contact time.
+
+| Where | Command | Purpose |
+| --- | --- | --- |
+| Center | `cli-remote workers` | List registered workers and their IDs. Supports `--json`. |
+| Center | `cli-remote workers remove <id>` | Forget a registration. SSH access remains unchanged. |
+| Worker | `cli-remote unbind` | Clear the binding locally and try to remove the registration on the center. |
+
+Workers do not run a background service. A worker can stay registered after it disconnects. Last contact alone does not establish whether a worker is online.
+
 ## Paseo plugin
 
 Run [Paseo](https://github.com/getpaseo/paseo) 0.21.3 or later on the **worker**. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions.

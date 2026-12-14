@@ -50,6 +50,9 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
     const result = await run(worker, "--json");
     expect(result.err).toBe("");
     expect(result.code).toBe(0);
+    const workerId = readFileSync(join(worker, ".config/cli-remote/node-id"), "utf8").trim();
+    const record = JSON.parse(readFileSync(join(host, ".cli-remote/workers", workerId + ".json"), "utf8"));
+    expect(Object.keys(record).sort()).toEqual(["arch", "hostname", "id", "lastSeen", "version"]);
     const { cc, codex } = JSON.parse(result.out);
     expect(JSON.parse(result.out).grok.windows[0]).toMatchObject({ label: "Weekly", remainingPct: 56.63 });
     expect(cc.plan).toBe("max");
