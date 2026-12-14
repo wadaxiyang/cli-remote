@@ -1,0 +1,147 @@
+# cli-remote
+
+[简体中文](README.md) | English
+
+**Sign in on one machine. Use Codex and Claude Code across your Linux servers.**
+
+cli-remote connects two machines over SSH. The **center** runs the official CLI, handles model requests, and maintains native sessions. The **worker** holds your project. Edits, tests, and Git commands run there with the project's own dependencies and toolchain.
+
+Multiple workers can share one center. Provider credentials stay on the center. Add Codex and Claude Code as separate agents in an editor or terminal client that supports the [Agent Client Protocol (ACP)](https://agentclientprotocol.com/).
+
+```text
+  Workstation                               Center
+  ┌──────────────────────────┐              ┌──────────────────────────┐
+  │ ACP client               │              │ Codex CLI / Claude Code  │
+  │          ↕               │     SSH      │          ↕               │
+  │ cli-remote               │ ◀──────────▶ │ cli-remote               │
+  │          ↕               │              │          ↕               │
+  │ Files · Bash · Git · MCP │              │ Login · Models · Threads │
+  └──────────────────────────┘              └──────────────────────────┘
+```
+
+[Quick start](#quick-start) · [Editor setup](#editor-setup) · [Usage guide (中文)](docs/usage.md) · [Distribution (中文)](docs/distribution.md)
+
+## Quick start
+
+Both machines use the same Lite build for their architecture. The Linux builds target x64 and ARM64 with glibc. The worker needs non-interactive SSH access to the center. It can run under a regular user account without Bun, Node.js, or a provider login.
+
+### 1. Install on both machines
+
+The installer picks the correct architecture, verifies the SHA-256 checksum, and uses `gzip` to extract the executable into `~/.local/bin`.
+
+```sh
+curl -fsSL https://github.com/wadaxiyang/cli-remote/releases/latest/download/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+> The installer URL will work after the first public release. Until then, [build from source](#build-from-source). For an offline worker, copy the executable from a trusted machine with the same architecture.
+
+### 2. Sign in and initialize the center
+
+Install only the official CLIs you intend to use. Make sure the user service and non-interactive SSH sessions can find them.
+
+| Backend | Version on the center | Sign in |
+| --- | --- | --- |
+| Codex CLI | `0.177.4` | `codex login` |
+| Claude Code | `2.1.248` or later | `claude auth login` |
+
+```sh
+cli-remote init center
+cli-remote daemon status
+```
+
+This starts the user service `cli-remoted` and caches verified Codex execution packages from npm for both worker architectures.
+
+### 3. Connect a worker
+
+Replace `devbox` with an SSH host alias or `user@host`. Put ports, identity files, and jump hosts in `~/.ssh/config`.
+
+```sh
+ssh -o BatchMode=yes devbox true
+cli-remote init worker --host devbox
+```
+
+The worker remembers its center and fetches the Codex execution package for its own architecture over SSH. If you only use Claude Code, append `--lazy` to the second command to defer the download until you first use Codex.
+
+### 4. Check the connection from your project
+
+Run the check for your chosen backend from the project root on the worker.
+
+| Backend | Connection check | ACP launch command |
+| --- | --- | --- |
+| Codex with reconnect | `cli-remote codex --daemon doctor` | `cli-remote codex --daemon` |
+| Claude Code with reconnect by default | `cli-remote cc doctor` | `cli-remote cc` |
+| Codex with SSH reverse forwarding | `cli-remote codex doctor` | `cli-remote codex` |
+
+In daemon mode, look for `transport: cli-remoted`. Codex also runs a sandbox check on the worker. If the OS blocks it, `doctor` exits with an error and reports the [sandbox diagnostics](docs/distribution.md#沙箱诊断).
+
+## Editor setup
+
+Open the worker's project in an ACP client. The client launches the command and exchanges protocol messages over stdio. Running the launch command in a terminal will wait for ACP input.
+
+For [custom agents in Zed](https://zed.dev/docs/ai/external-agents), merge the following into `settings.json`. If your editor cannot find `cli-remote`, use its absolute path for `command`.
+
+```json
+{
+  "agent_servers": {
+    "Codex (remote)": {
+      "type": "custom",
+      "command": "cli-remote",
+      "args": ["codex", "--daemon"]
+    },
+    "Claude Code (remote)": {
+      "type": "custom",
+      "command": "cli-remote",
+      "args": ["cc"]
+    }
+  }
+}
+```
+
+Choose **Codex (remote)** or **Claude Code (remote)** in the Agent panel to start a session. Each process serves one project. The client's `cwd` must match the directory where it starts the process.
+
+## Common commands
+
+| Task | Where | Command |
+| --- | --- | --- |
+| Show the role and saved center | Either | `cli-remote status` |
+| Use another center for one session | Worker | `cli-remote cc --host otherbox` |
+| List active instances | Center | `cli-remote daemon status` |
+| Update a signed release for all workers | Center | `cli-remote update` |
+| Sync with the center immediately | Worker | `cli-remote update` |
+
+Workers also check for updates when starting an agent or running `doctor`. The daemon waits for existing instances to finish before switching versions. See [updates and rollback](docs/distribution.md#更新).
+
+### Execution and data
+
+- **Project tools** run on the worker, including file operations, shell commands, Git, and client-provided MCP tools. MCP servers and hooks configured on the center may still run there.
+- **Model requests** originate from the official CLI on the center. Prompts, code excerpts, and tool results pass through the center and may reach the model provider.
+- **Sessions** are scoped to the backend, SSH destination, worker, and project. Resume on the original worker. Local records are plain text. The center may also retain native sessions.
+- **Reconnect** requires both processes to stay alive. The daemon keeps disconnected instances for 30 minutes by default. See [reconnect behavior](docs/usage.md#守护进程与断线重连) and [session storage](docs/usage.md#会话与数据).
+
+## Build from source
+
+On Linux with [Bun](https://bun.sh/) installed, run the following commands. You can copy the binary to other machines with the same architecture. Development builds do not support signed updates.
+
+```sh
+git clone https://github.com/wadaxiyang/cli-remote.git
+cd cli-remote
+bun install --frozen-lockfile
+bun run build
+install -Dm755 dist/cli-remote "$HOME/.local/bin/cli-remote"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Linux x64 has been tested natively. ARM64 has been cross-compiled and awaits native testing. See [AGENTS.md](AGENTS.md) for development and test instructions.
+
+## Architecture and upstreams
+
+cli-remote maintains its own copy of the SSH transport, process management, and Claude Code integration derived from [cc-remote](https://github.com/AkaraChen/cc-remote). It uses the [ACP TypeScript SDK](https://github.com/agentclientprotocol/typescript-sdk) and delegates authentication, model calls, and context management to the official CLIs.
+
+| Backend | Integration |
+| --- | --- |
+| Codex CLI | [codex-acp](https://github.com/agentclientprotocol/codex-acp) connects to [OpenAI Codex](https://github.com/openai/codex). The center runs App Server and the worker runs Exec Server. See the [design notes](docs/codex.md). |
+| Claude Code | [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) and the [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) handle sessions and tool dispatch. See the [upstream tracking notes](docs/upstream.md). |
+| Grok Build | Planned via the [official Grok Build ACP interface](https://github.com/xai-org/grok-build). Currently unavailable. |
+
+[MIT License](LICENSE)

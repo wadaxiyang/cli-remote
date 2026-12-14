@@ -1,0 +1,99 @@
+# 连接、会话与工具
+
+[返回快速开始](../README.md#快速开始) · [安装与更新](distribution.md) · [Codex 接入设计](codex.md)
+
+## 连接中心机
+
+工作机是启动 `cli-remote` 并持有项目的主机。若通过 [Paseo](https://github.com/getpaseo/paseo) 使用 ACP，工作机就是运行 Paseo Daemon 的主机。手机或桌面端可以只负责交互。专用 Paseo 插件尚未接入。
+
+建议在工作机的 `~/.ssh/config` 设置主机名、端口、用户、密钥与跳板机。下例将中心机命名为 `devbox`。
+
+```sshconfig
+Host devbox
+    HostName dev.example.com
+    User alice
+    Port 2222
+```
+
+```sh
+ssh -o BatchMode=yes devbox true
+cli-remote init worker --host devbox
+```
+
+两条命令均应成功退出。只想临时连接另一台中心机时，使用 `cli-remote cc --host otherbox doctor`。要更换默认绑定，重新运行 `init worker`。变更 SSH 别名也会改变本地会话的查找范围。
+
+主机按以下顺序选取，前面的设置优先。
+
+1. `--host`
+2. `CLI_REMOTE_HOST`，Claude 还会检查 `CC_REMOTE_HOST`
+3. `init worker` 保存的绑定
+4. `~/.config/cli-remote/host`，Claude 还会检查 `~/.config/cc-remote/host`
+
+使用 `CLI_REMOTE_SSH="ssh -p 2222"` 可自定义 SSH 命令。Claude 在该变量未设置时读取 `CC_REMOTE_SSH`。
+
+## 守护进程与断线重连
+
+中心机运行 `cli-remoted`，状态、套接字和回放缓存保存在 `~/.cli-remote/`。默认优先使用 systemd 用户服务。需要后台进程时可运行 `CLI_REMOTE_NO_SYSTEMD=1 cli-remote init center`。请保留安装时的 Lite 路径，守护进程入口会按绝对路径调用它。
+
+| 在中心机运行 | 作用 |
+| --- | --- |
+| `cli-remote daemon status` | 查看服务状态及实例 ID |
+| `cli-remote daemon kill <id>` | 终止一个实例 |
+| `cli-remote daemon stop` | 停止服务 |
+| `cli-remote daemon uninstall` | 卸载服务并清除中心机角色 |
+
+在工作机的项目目录中，用与 ACP 客户端一致的参数运行检查。守护模式下应显示 `transport: cli-remoted`。
+
+```sh
+cli-remote cc doctor
+cli-remote codex --daemon doctor
+```
+
+- **Claude Code** 默认由守护进程启动 ACP 会话、辅助命令和版本检查。服务不可用时会报错，`auto` 也不会回退到直连。
+- **Codex** 默认使用 SSH 反向转发，SSH 需要允许 `-R` 并保留端口分配提示。加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on` 即可启用守护模式，仅需 SSH 标准输入输出。
+
+重连要求两端进程仍在运行。中心机默认保留断开的实例 30 分钟，每个实例最多缓存 64 MiB 输出。超过期限、缺失回放数据、进程重启或直连模式中断时，请先检查工作区的实际更改，再加载历史会话。程序不会自动重发整轮提示词。
+
+### Claude 登录与排障
+
+以下命令在工作机运行。`cc --cli` 通过 SSH 直连中心机上的 `claude`，仅用于维护。它不能与 `--daemon` 或显式设置的 `CLI_REMOTE_DAEMON=on` 一起使用。
+
+```sh
+cli-remote cc --cli --version
+cli-remote cc --cli auth login
+```
+
+单独检查 SSH 和 Claude 时，可以对一次命令启用直连。此模式没有守护进程提供的进程隔离和断线重连。
+
+```sh
+CLI_REMOTE_DAEMON=off cli-remote cc doctor
+```
+
+`--daemon` 优先于 `CLI_REMOTE_DAEMON`，后者优先于 `CC_REMOTE_DAEMON`。守护模式下，SSH 负责传输，守护进程启动子进程时会移除 SSH 登录上下文和 SSH Agent 套接字，无法依赖登录时的 Agent 转发。
+
+进程隔离不会关闭 Claude Code 自身的遥测，也不保证外部服务无法识别远程使用。工作机的项目路径、平台、系统版本、Shell、Git 状态、近期提交和适用的 `CLAUDE.md` 会作为上下文发送给 Claude。详见 [Claude Code 数据使用说明](https://code.claude.com/docs/en/data-usage)。
+
+## 会话与数据
+
+工作机在 `${XDG_STATE_HOME:-~/.local/state}/cli-remote/` 下保存明文记录。每个后端按 SSH 目标、工作机主机名和项目真实路径计算子目录。恢复会话时请使用原工作机、原 SSH 目标和原项目。
+
+**Claude Code** 在 `cc/<范围哈希>/` 使用独立的 `CLAUDE_CONFIG_DIR`。会话镜像保留原生格式。恢复、分叉和删除需要本地记录。独立目录不会自动读取原有 Claude 用户目录中的会话、用户级 MCP 和审批设置。可通过 ACP 客户端传入 MCP 或使用项目配置。
+
+**Codex** 在 `codex/<范围哈希>/` 保存线程 ID 及已完成的用户和助手文本。继续对话依赖中心机的原生线程。目前仅提供 ACP 入口，暂不支持额外目录、会话分叉或删除。为减少额外请求，cli-remote 预设会话标题并关闭提示建议。自动审批仍可能发起模型请求，具体用量取决于任务和上游行为。
+
+## Codex 的 MCP 工具
+
+在 ACP 客户端的 `mcpServers` 中配置 stdio 或 Streamable HTTP 服务。新建和加载会话时都需要传入。下面是 stdio 示例，请替换为项目目录和受信任程序的绝对路径。
+
+```json
+{
+  "cwd": "/path/to/project",
+  "mcpServers": [
+    { "name": "project", "command": "/absolute/path/to/mcp-server", "args": [], "env": [] }
+  ]
+}
+```
+
+工作机在项目目录启动命令，也负责发出 HTTP 请求。原服务凭据保留在工作机。中心机通过临时回环地址和临时令牌访问桥接服务。工具定义、参数和结果会经过中心机，请避免在其中包含密钥。
+
+当前支持列出和调用工具，尚未实现 MCP 资源、提示模板、SSE 及 MCP-over-ACP。中心机自身配置的 MCP 和 hooks 可能在中心机执行，建议为远程使用准备可信的独立配置。
