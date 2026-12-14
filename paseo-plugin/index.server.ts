@@ -3,7 +3,7 @@ import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { isAbsolute } from "node:path";
 import { doctor, launch, status, sync } from "./server/launch";
-import { usageSource } from "./server/usage";
+import { dashboard } from "./server/dashboard";
 import {
   backends,
   connectionSettings,
@@ -60,6 +60,7 @@ export function provider(backend: Backend, read: () => Promise<Connection>): Pro
           if (!cwd || !isAbsolute(cwd)) throw new Error("Select a project directory on the worker.");
           const dispatch = pending.then(async () => {
             Object.assign(live, await plan());
+            live.env.CLI_REMOTE_TRACK = input.type === "session.open" ? "on" : "off";
             return connection.send(input);
           });
           pending = dispatch.catch(() => undefined);
@@ -80,7 +81,6 @@ export default function contribute(server: PluginServerContext) {
 
   for (const backend of backends) {
     server.registerProvider(provider(backend, read));
-    server.registerUsageSource(usageSource(backend, read));
   }
   server.handle(statusRpc, async ({ remote }) => status(await read(), remote));
   server.handle(operation, async ({ action }, { signal, push }) => {
@@ -88,5 +88,5 @@ export default function contribute(server: PluginServerContext) {
     const result = action === "sync" ? await sync(c, signal) : await doctor(c, action, signal);
     if (!signal.aborted) await push(result);
   });
-  return () => {};
+  return dashboard(server, read);
 }

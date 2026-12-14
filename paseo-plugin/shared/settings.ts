@@ -6,6 +6,7 @@ export type Backend = (typeof backends)[number];
 export const labels = { cc: "Claude Code (Remote)", codex: "Codex (Remote)", grok: "Grok Build (Remote)" };
 export const ids = { cc: "cli-remote-cc", codex: "cli-remote-codex", grok: "cli-remote-grok" };
 
+export const codexMode = z.enum(["upstream", "read-only", "workspace-write", "agent", "full-access"]);
 export const connectionSchema = z.object({
   host: z
     .string()
@@ -25,7 +26,10 @@ export const connectionSchema = z.object({
   cc: z.boolean().default(true),
   codex: z.boolean().default(true),
   grok: z.boolean().default(true),
+  alerts: z.boolean().default(false),
+  threshold: z.number().int().min(1).max(99).default(20),
   codexDaemon: z.boolean().default(true),
+  codexMode: codexMode.default("upstream"),
 });
 export type Connection = z.infer<typeof connectionSchema>;
 export const connectionSettings = defineSettings({
@@ -39,6 +43,13 @@ export const workerSchema = z.object({
   role: z.enum(["unconfigured", "center", "worker"]),
   host: z.string().optional(),
   version: z.string(),
+  hostname: z.string().optional(),
+  workerId: z.string().optional(),
+  centerId: z.string().optional(),
+  centerHostname: z.string().optional(),
+  centerDaemon: z.boolean().optional(),
+  binding: z.string().optional(),
+  features: z.array(z.string()).optional(),
   centerVersion: z.string().optional(),
 });
 export const resultSchema = z.object({ ok: z.boolean(), output: z.string() });

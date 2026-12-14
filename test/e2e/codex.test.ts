@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { daemonControl } from "./daemon";
-import { binary, client, entry } from "./client";
+import { binary, client, connections, entry } from "./client";
 import { target } from "../../src/distribution/files";
 import { codexBinary, codexPackage } from "../../src/distribution/runtime";
 import { symlinkSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
@@ -19,6 +19,7 @@ for (const reconnect of [false, true]) test(reconnect
   const host = join(dir, "host");
   for (const path of [work, home, host]) mkdirSync(path, { recursive: true });
   const env = {
+    PASEO_AGENT_ID: "codex-agent", PASEO_WORKSPACE_ID: "test-workspace",
     HOME: home, CODEX_HOME: home, SIDE: "worker", SHELL: "/bin/bash",
     PATH: binary ? "/usr/bin:/bin" : join(root, "node_modules/.bin") + ":" + process.env.PATH,
     CLI_REMOTE_HOST: process.env.CLI_REMOTE_TEST_SSH === "1" ? "127.0.0.1" : "fakehost",
@@ -26,6 +27,7 @@ for (const reconnect of [false, true]) test(reconnect
     FAKE_HOST_HOME: host, CLI_REMOTE_DAEMON: reconnect ? "on" : "off",
   };
   const pidFile = join(dir, "ssh.pid");
+  let interrupted: string | undefined;
   let dropped: number | undefined;
   const inputs: any[] = [];
   let onPrompt: (() => void) | undefined;
@@ -47,8 +49,12 @@ for (const reconnect of [false, true]) test(reconnect
         dropped = Number(readFileSync(pidFile, "utf8"));
         if (dropped > 1) process.kill(dropped, "SIGTERM");
         await Bun.sleep(120);
+        interrupted = connections(work, env)[0]?.state;
       }
-      const item = id === 2
+      const item = id === 6
+        ? { type: "function_call", name: "exec_command", id: "fc_6", call_id: "c6",
+          arguments: JSON.stringify({ cmd: "pwd > full-access-worker.txt" }) }
+        : id === 2
         ? { type: "function_call", namespace: "mcp__fixture", name: "identify", id: "fc_2", call_id: "c2", arguments: "{}" }
         : last.type === "function_call_output"
         ? { type: "message", role: "assistant", id: "msg_" + id, content: [{ type: "output_text", text: "done" }] }
@@ -92,6 +98,14 @@ wire_api="responses"
       env.CLI_REMOTE_SSH = ssh.ssh;
     }
     if (reconnect) {
+      if (!binary) {
+        // Use the real app-server for the relay, and a fixture for billing.
+        mkdirSync(join(host, ".local/bin"), { recursive: true });
+        writeFileSync(join(host, ".local/bin/codex"), `#!/bin/sh
+if [ "$CODEX_EXEC_SERVER_URL" = none ] || [ "$1" = --version ]; then exec "${codexBinary()}" "$@"; fi
+exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$@"
+`, { mode: 0o700 });
+      }
       const result = daemonControl(host, env.PATH, "install");
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       for (const path of [home, host]) mkdirSync(join(path, ".config/cli-remote"), { recursive: true });
@@ -115,6 +129,12 @@ wire_api="responses"
     expect(code, diagnostics).toBe(sandbox ? 0 : 1);
     if (!sandbox) expect(diagnostics).toContain("worker sandbox failed");
     else if (process.platform === "linux") expect(report).toContain("worker sandbox: ok");
+    expect(report).toContain("worker full access: ok");
+    expect(report).toContain("worker mode: upstream");
+    const unrestricted = Bun.spawnSync([...entry, ...args, "--full-access"], { cwd: work, env, timeout: 30_000 });
+    expect(unrestricted.success, unrestricted.stderr.toString()).toBeTrue();
+    expect(unrestricted.stdout.toString()).toContain("worker mode: full-access");
+    expect(unrestricted.stdout.toString()).toContain("worker sandbox: " + (sandbox ? "ok" : "failed"));
     expect(report).toContain("exec-server: authenticated, " + work);
     expect(report).toContain("account: custom provider");
     if (reconnect) expect(report).toContain("cli-remoted");
@@ -129,6 +149,18 @@ wire_api="responses"
       // source. Break the center archive and check it stays untouched.
       const packageFile = join(host, ".cli-remote/packages", codexPackage(target()).name);
       writeFileSync(packageFile, "not an archive");
+    }
+    if (reconnect && !binary) {
+      for (const full of [false, true]) {
+        const diagnosis = Bun.spawnSync([...entry, "doctor", "--backend", "codex", "--json", ...(full ? ["--full-access"] : [])],
+          { cwd: work, env, timeout: 30_000 });
+        const data = JSON.parse(diagnosis.stdout.toString());
+        expect(data.codexMode).toBe(full ? "full-access" : "upstream");
+        expect(data.checks).toContainEqual(expect.objectContaining({ name: "codex full access", result: "ok" }));
+        expect(data.checks).toContainEqual(expect.objectContaining({ name: "codex sandbox", result: sandbox ? "ok" : full ? "warn" : "fail" }));
+        expect(data.ok, JSON.stringify(data.checks)).toBe(sandbox || full);
+        expect(diagnosis.success).toBe(data.ok);
+      }
     }
     expect(inputs).toBeEmpty();
     let sessionId = "";
@@ -150,6 +182,12 @@ wire_api="responses"
         }
         await acp.call("session/set_mode", { sessionId, modeId: "workspace-write" });
         const r = await acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "make a patch" }] });
+        expect(connections(work, env)).toMatchObject([{
+          agentId: "codex-agent", workspaceId: "test-workspace", backend: "codex",
+          transport: reconnect ? "daemon" : "ssh", state: "connected", reconnects: approve && reconnect ? 1 : 0,
+        }]);
+        expect(connections(home, env)).toEqual([]);
+        expect(connections(work, env, "wrong-host")).toEqual([]);
         if (reconnect) {
           const status = Bun.spawnSync([...entry, "workers", "--json"], { cwd: host, env: { HOME: host, PATH: env.PATH } });
           const id = readFileSync(join(home, ".config/cli-remote/node-id"), "utf8").trim();
@@ -159,6 +197,7 @@ wire_api="responses"
         expect(r.stopReason).toBe(approve ? "end_turn" : "cancelled");
         if (approve && reconnect) {
           expect(dropped).toBeGreaterThan(1);
+          expect(interrupted).toBe("reconnecting");
           expect(Number(readFileSync(pidFile, "utf8"))).not.toBe(dropped);
         }
         if (!approve) {
@@ -178,6 +217,29 @@ wire_api="responses"
     expect(JSON.stringify(inputs[2])).toContain("worker/worker-only/");
     expect(readFileSync(join(work, "mcp-calls.txt"), "utf8")).toBe(`worker/worker-only/${work}\n`);
     expect(existsSync(join(work, "edit-4.txt"))).toBe(false);
+    onPrompt = undefined;
+    const full = client("codex", work, env, false, ["--full-access"]);
+    try {
+      await full.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      const session = await full.call("session/new", { cwd: work, mcpServers: [] });
+      expect(session.modes.currentModeId).toBe("agent-full-access");
+      const result = await full.call("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text: "record cwd" }] });
+      expect(result.stopReason).toBe("end_turn");
+      expect(inputs).toHaveLength(7);
+      expect(full.events).not.toContain("session/request_permission");
+      expect(readFileSync(join(work, "full-access-worker.txt"), "utf8").trim()).toBe(work);
+      expect(existsSync(join(host, "full-access-worker.txt"))).toBeFalse();
+    } finally { await full.close(); }
+    const limited = client("codex", work, { ...env, INITIAL_AGENT_MODE: "agent-full-access" }, false, ["--mode", "read-only"]);
+    try {
+      await limited.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      const loaded = await limited.call("session/load", { sessionId, cwd: work, mcpServers: [] });
+      expect(loaded.modes.currentModeId).toBe("read-only");
+      const before = inputs.length;
+      await limited.call("session/set_mode", { sessionId, modeId: "agent-full-access" });
+      await limited.call("session/set_mode", { sessionId, modeId: "workspace-write" });
+      expect(inputs).toHaveLength(before);
+    } finally { await limited.close(); }
     const files = [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: home, absolute: true, dot: true })];
     const transcript = files.find(f => f.endsWith(sessionId + ".jsonl"))!;
     expect(readFileSync(transcript, "utf8")).toContain("done");

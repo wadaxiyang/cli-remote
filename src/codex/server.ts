@@ -1,18 +1,21 @@
+import type { CodexMode } from "./permissions";
+import { linkState } from "../connections";
 import { category, logEvent } from "../logs";
 import pkg from "../../package.json";
 import { frames, type Frame } from "../wire";
 import { Bridge } from "./bridge";
 import { Sessions } from "../sessions";
-import { checkSandbox } from "./sandbox";
+import { checkPermissions } from "./sandbox";
 import { connect } from "./transport";
 
 // CODEX_PATH entry point. doctor exercises the same authenticated tunnel and
 // environment registration as a real session, without starting a model turn.
-export async function serve(host: string, doctor: boolean) {
+export async function serve(host: string, doctor: boolean, permission?: CodexMode) {
   const controller = new AbortController();
   const stop = (error?: Error) => {
     if (controller.signal.aborted) return;
     if (error) {
+      if (!doctor) linkState("failed");
       logEvent("codex", "failed", category(error));
       console.error("cli-remote:", error.message);
     }
@@ -30,10 +33,10 @@ export async function serve(host: string, doctor: boolean) {
     const bridge = new Bridge(sessions, channel,
       frame => channel.ssh.stdin.write(JSON.stringify(frame) + "\n"),
       doctor ? report : frame => process.stdout.write(JSON.stringify(frame) + "\n"),
-      stop, () => { if (!doctor) clearTimeout(timer); });
+      stop, () => { if (!doctor) { clearTimeout(timer); linkState("connected"); } });
     function report(frame: Frame) {
       if (frame.method) return;
-      if (frame.error) return stop(new Error("remote account check failed"));
+      if (frame.error && frame.id !== 3) return stop(new Error("remote account check failed"));
       if (frame.id === 1) {
         console.log(`remote: ${frame.result.userAgent?.split(" ")[0] ?? "unknown"} via ${host}`);
         console.log("transport:", process.env.CLI_REMOTE_DAEMON === "on" ? "cli-remoted" : "SSH forwarding");
@@ -42,7 +45,9 @@ export async function serve(host: string, doctor: boolean) {
       } else if (frame.id === 2) {
         if (!frame.result.account && frame.result.requiresOpenaiAuth) return stop(new Error("run codex login on the SSH host"));
         console.log("account:", frame.result.account?.type ?? "custom provider");
-        try { checkSandbox(); stop(); } catch (e) { stop(e as Error); }
+        bridge.fromClient({ id: 3, method: "configRequirements/read" });
+      } else if (frame.id === 3) {
+        try { checkPermissions(frame.error ? undefined : frame.result?.requirements, permission); stop(); } catch (e) { stop(e as Error); }
       }
     }
     frames(channel.ssh.stdout, bridge.fromServer, stop);

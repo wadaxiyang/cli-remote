@@ -36,6 +36,12 @@ B 上的 shell、工作区和工具链
 5. 在 `thread/start`、每次 `turn/start` 绑定当前 B 的执行环境和项目绝对路径。校验路径由 B 完成。恢复时根据本地索引查找路径，不能假定 `thread/resume` 已恢复执行环境。绑定失败时停止该轮。独立 `command/exec`、中心机预设的 MCP、hooks、子代理、文件预览等功能需要逐项验证执行位置，未确认的入口先限制使用。
 6. 由上游处理模型、工具调用和审批消息。保持原有权限设置，禁止为解决连接或沙箱问题自动提升权限。连接中断后保留线程 ID，重新建立两条连接再恢复，不能盲目重发上一轮指令。已完成会话的恢复和执行中断线续跑需要分别验收。
 
+## 权限与诊断
+
+复用 [codex-acp 的初始模式](https://github.com/agentclientprotocol/codex-acp/blob/v2.15.0/README.md)。工作机清除外部传入的 `INITIAL_AGENT_MODE`，只从显式参数设置它。完全访问映射到 `agent-full-access`。新建和恢复时验证返回的模式。上游负责随后的模式切换和每轮的审批、沙箱参数。升级时核对 `AgentMode.isAllowedBy`、`configRequirements/read` 和会话的 `configOptions`。
+
+`doctor` 不调用中心机的 `command/exec`，该接口没有工作机环境参数。完整执行另以模拟模型和真实 Codex 验证，覆盖 SSH 直连与守护模式下的 Shell 写入、只读恢复及切换权限不重放输入。回环测试共享文件系统，仍需独立双机验证完全访问模式。
+
 ## MCP 工具桥接
 
 `src/codex/client.ts` 只接受 ACP 的 stdio 和 HTTP MCP 声明。适配器将声明转换为 `config.mcp_servers`，`src/codex/bridge.ts` 在转发 `thread/start` 和 `thread/resume` 前替换这些配置。原命令、环境变量和 HTTP 请求头保留在 B，A 只得到指向临时网关的回环 URL 和随机请求头。工具定义、输入和结果会传给 A。网关令牌仅在该进程存活期间有效。

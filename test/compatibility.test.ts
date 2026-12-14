@@ -6,11 +6,19 @@ import { PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
 import baseline from "../compatibility.json";
 import pkg from "../package.json";
 import plugin from "../paseo-plugin/paseo-plugin.json";
+import pluginPackage from "../paseo-plugin/package.json";
+import pluginLock from "../paseo-plugin/package-lock.json";
 import { candidates } from "../scripts/upstreams";
 import { assess, parseVersion, versionService, workerCodex } from "../src/compatibility";
 import { requireGrok } from "../src/grok/capabilities";
 
 const { cli, bundled, sources, paseo } = baseline;
+
+test("Paseo plugin and lockfile use the CLI release version", () => {
+  expect(pluginPackage.version).toBe(pkg.version);
+  expect(pluginLock.version).toBe(pkg.version);
+  expect(pluginLock.packages[""].version).toBe(pkg.version);
+});
 
 test("release dependencies and Claude patch track the compatibility manifest", () => {
   const candidate = JSON.parse(process.env.CANDIDATE_VERSIONS || "{}");

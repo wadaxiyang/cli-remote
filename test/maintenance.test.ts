@@ -96,3 +96,92 @@ test("cleanup previews before deleting and skips live endpoints, symlinks and se
     expect(readFileSync(join(session, "history.jsonl"), "utf8")).toBe("keep");
   } finally { close(); }
 });
+
+test("connection stream follows the exact worker, center and project, and forgets an exited process", async () => {
+  const { home, run, close } = setup();
+  const env = { HOME: home, PATH: "/usr/bin:/bin", PASEO_AGENT_ID: "agent-test", PASEO_WORKSPACE_ID: "ws-test" };
+  const base = [process.execPath, "--no-env-file"];
+  const watcher = Bun.spawn([...base, "src/main.ts", "connections", "--json", "--host", "box", "--watch"], {
+    cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "ignore",
+  });
+  const rows: any[][] = [];
+  const reading = (async () => {
+    let pending = "";
+    for await (const chunk of watcher.stdout) {
+      const lines = (pending + Buffer.from(chunk).toString()).split("\n");
+      pending = lines.pop()!;
+      for (const line of lines) rows.push(JSON.parse(line).connections);
+    }
+  })();
+  const wait = async (predicate: () => boolean) => {
+    for (let i = 0; i < 100 && !predicate(); i++) await Bun.sleep(20);
+    expect(predicate()).toBeTrue();
+  };
+  let owner;
+  try {
+    await wait(() => rows.length === 1);
+    expect(rows[0]).toEqual([]);
+    owner = Bun.spawn([...base, "-e", `
+      import { beginConnection, linkState } from "./src/connections";
+      beginConnection("cc", "box", true);
+      linkState("connected");
+      for await (const input of console) {
+        if (input === "done") break;
+        linkState(input, input === "reconnecting" ? 2 : 0);
+      }
+    `], { cwd: root, env, stdin: "pipe", stdout: "ignore", stderr: "inherit" });
+    await wait(() => rows.at(-1)?.[0]?.state === "connected");
+    expect(rows.at(-1)?.[0]).toMatchObject({ agentId: "agent-test", workspaceId: "ws-test", host: "box" });
+    expect(JSON.stringify(rows)).not.toContain(root);
+    expect(JSON.parse(run("connections", "--host", "other", "--json").stdout.toString()).connections).toEqual([]);
+    const machine = join(home, ".config/cli-remote/node-id"), old = readFileSync(machine);
+    writeFileSync(machine, randomUUID());
+    expect(JSON.parse(run("connections", "--json").stdout.toString()).connections).toEqual([]);
+    writeFileSync(machine, old);
+    owner.stdin.write("reconnecting\n");
+    await wait(() => rows.at(-1)?.[0]?.attempts === 2);
+    owner.stdin.write("connected\n");
+    await wait(() => rows.at(-1)?.[0]?.reconnects === 1);
+    owner.stdin.write("done\n");
+    owner.stdin.end();
+    await owner.exited;
+    await wait(() => rows.at(-1)?.length === 0);
+  } finally {
+    owner?.kill();
+    watcher.kill();
+    await watcher.exited;
+    await reading;
+    close();
+  }
+}, 15000);
+
+test("failed transports stay visible briefly, with no record for catalog lookups or other projects", () => {
+  const { home, exec, run, close } = setup();
+  try {
+    const snapshot = () => JSON.parse(run("connections", "--json").stdout.toString()).connections;
+    const startup = 'import { beginConnection, linkState } from "./src/connections";';
+    expect(exec(["-e", startup + `
+      process.env.CLI_REMOTE_TRACK = "off";
+      beginConnection("grok", "box", true);
+      linkState("failed");
+    `]).success).toBeTrue();
+    expect(snapshot()).toEqual([]);
+    expect(exec(["-e", startup + `
+      beginConnection("grok", "box", true);
+      linkState("connected");
+      linkState("reconnecting", 3);
+      linkState("closed");
+    `]).success).toBeTrue();
+    const rows = snapshot();
+    expect(rows).toMatchObject([{ state: "failed", attempts: 3, backend: "grok" }]);
+    const outside = Bun.spawnSync([process.execPath, "--no-env-file", join(root, "src/main.ts"), "connections", "--json"],
+      { cwd: home, env: { HOME: home, PATH: "/usr/bin:/bin" } });
+    expect(JSON.parse(outside.stdout.toString()).connections).toEqual([]);
+    const path = join(home, ".local/state/cli-remote/connections", rows[0].id + ".json");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    const data = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...data, changed: Date.now() - 301_000 }));
+    expect(snapshot()).toEqual([]);
+    expect(existsSync(path)).toBeFalse();
+  } finally { close(); }
+});

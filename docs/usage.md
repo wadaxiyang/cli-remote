@@ -44,8 +44,63 @@ cli-remote init worker --host devbox
 | Worker executable | 默认从 PATH、`~/.local/bin` 和 `~/.bun/bin` 寻找 `cli-remote`，也可指定绝对路径。 |
 | Providers | 分别控制 Claude Code、Codex 和 [Grok Build](grok.md) 的新会话及额度展示。 |
 | Codex daemon mode | 默认开启。关闭后 Codex 改用 SSH 反向转发。Claude 和 Grok 始终通过守护进程运行。 |
-| Check | 中心机检查核对角色、协议和版本。各后端的检查在工作机用户主目录运行 `doctor`，项目目录仍需在实际会话中验证。 |
+| Default Codex permissions | 预设此工作机新会话的 [Codex 权限](#codex-权限)。默认沿用上游设置。选择完全访问后需点击“确认默认完全访问”才会保存。 |
+| Quota alerts | 默认关闭。开启后每 5 分钟检查已启用的后端，也会在查询额度时检查。剩余比例阈值默认为 20%，可设为 1 至 99 的整数。 |
+| Check | 设置页的单项检查在工作机用户主目录运行。要验证项目实际使用的环境，请从工作区打开控制面板。 |
 | Sync | 仅已绑定的工作机可用。按插件指定的主机通过 SSH 同步 cli-remote，保留原绑定。启动文件版本与会话实际使用的签名版本可能不同。 |
+
+### 工作区控制面板
+
+在工作区的 **Command Center** 搜索 `cli-remote`，打开 **控制面板**。界面跟随 Paseo 的中英文设置。工作区通过 Paseo Daemon 解析为工作机上的项目目录。
+
+- **连接** 显示工作机绑定、实际使用的中心机、两端 ID 和版本。每分钟检查一次 SSH 与中心机守护进程，也可手动检查。**从中心机同步** 显示发行版和执行包同步、验证、激活等阶段，按需安装的工作机跳过执行包同步。
+- **一键诊断项目** 依次检查启用的后端。核对已安装版本和测试版本、账号状态与执行环境，按照当前设置测试 Codex 的守护模式或 SSH 反向转发。单项失败时保留诊断信息并继续检查其他后端。
+- **订阅额度** 按厂商返回的窗口显示剩余额度、重置时间和查询时间。开启预警后，达到阈值时通过 Paseo 提醒，耗尽时再提醒一次。去重按工作机插件进程、后端和额度窗口生效，重载插件会重置记录。
+- **日志** 可按事件类型和失败结果筛选工作机最近 100 条事件。**清理** 先预览工作机上的候选项，60 秒内确认才会执行。过期、候选项变化或确认已用过时需重新预览。日志与清理的范围是整台工作机上运行 Paseo 的用户。
+
+### 会话连接
+
+选中 Agent 后，从 **Command Center** 打开 **cli-remote · 会话连接**。控制面板汇总本工作区内连接同一中心机的 Paseo 会话。这里显示的是工作机到中心机的实际传输状态。已连接的会话也可能正在等待用户输入。守护模式下，重连时显示尝试次数，恢复后保留成功重连次数。直接 SSH 会话断开后不会自动重连。
+
+也可在工作机项目目录查询，包括在其他 ACP 客户端中启动的连接。
+
+```sh
+cli-remote connections
+cli-remote connections --host devbox --json
+cli-remote connections --json --watch
+```
+
+`--watch` 先输出当前快照，再在变化时每行输出一个完整 JSON 对象。工作机按机器 ID、项目真实路径的摘要和可选的主机过滤记录。Paseo 额外核对工作区和 Agent ID。状态记录保存在 `~/.local/state/cli-remote/connections/`，不保存对话、凭据和厂商会话 ID。正常退出时移除记录。失败记录可见约 5 分钟，过期后在下次检查时清除。
+
+v0.1.3 及更早的工作机没有连接状态接口。升级工作机 CLI 后重新打开会话，正在运行的旧进程不会补报状态。旧版诊断按可用能力显示汇总检查或基本结果。
+
+### Codex 权限
+
+**只需切换一个会话时**，在 Paseo 中选中已连接的 Codex Agent，打开 **cli-remote · 会话连接**。面板自动检查当前工作区的沙箱和完全访问能力。也可以在控制面板运行 **一键诊断项目**，再找到对应的项目连接。
+
+沙箱失败且完全访问预检通过时，等会话空闲，点击 **切换到完全访问…**，阅读提示并点击 **确认仅切换此会话**。插件通过 Paseo 切换该 Agent 的模式。取消、策略拒绝或切换失败时不会尝试其他方式。之前失败的命令不会重跑。需要恢复限制时，通过 Paseo 自带的模式选择器切回只读或工作区可写。
+
+**需要更改新会话的默认值时**，打开 **Settings → Plugins → cli-remote → Codex 默认权限**。此设置由连接同一工作机的 Paseo 客户端共享。单个会话显式指定的模式优先。v0.1.3 及更早版本的工作机需要升级 CLI 才能使用新增参数和分项诊断。
+
+| 模式 | CLI 参数 | 行为 |
+| --- | --- | --- |
+| 沿用 Codex 默认值 | 省略 | 使用上游初始权限 |
+| 只读 | `--mode read-only` | 写入与联网需审批 |
+| 工作区可写 | `--mode workspace-write` | 允许项目内编辑，越界写入和联网需审批 |
+| 自动审查 | `--mode agent` | 在工作区沙箱中使用上游自动审查 |
+| 完全访问 | `--full-access` 或 `--mode full-access` | 关闭 Codex 沙箱与命令审批，允许访问工作机当前用户可用的文件和网络 |
+
+完全访问仅适合可信项目。工作目录仍由工作机绑定，项目目录外的文件也可能被读写。请同时考虑本机 SSH 密钥、其他项目和服务的访问权限。
+
+```sh
+cli-remote codex --daemon --full-access doctor
+cli-remote doctor --backend codex --full-access --json
+cli-remote codex --daemon --full-access
+```
+
+前两条命令只做检查，不保存权限。第三条是 ACP 客户端启动命令。要检查其他模式，汇总诊断使用 `--codex-mode <模式>`。诊断的 `codexMode` 表示本次检查所选的权限，`checks` 中的 `codex sandbox` 和 `codex full access` 分别报告两项能力。当前运行中的 Agent 可以使用不同的权限。
+
+### 插件维护
 
 插件更新与 cli-remote 更新分开进行。Git 安装用 `paseo plugin update cli-remote`，本地目录开发用 `paseo plugin reload cli-remote`。遇到问题时先检查以下命令的输出。
 
@@ -125,6 +180,8 @@ CLI_REMOTE_DAEMON=off cli-remote cc doctor
 ```sh
 cli-remote doctor
 cli-remote doctor --host devbox --json
+cli-remote doctor --backend cc --json
+cli-remote doctor --backend codex --codex-direct --json
 cli-remote logs --lines 100
 cli-remote cleanup
 cli-remote cleanup --apply
@@ -134,6 +191,7 @@ cli-remote cleanup --apply
 
 - **中心机**的 `doctor` 检查守护进程、三个官方 CLI 的版本、账号订阅接口和两种架构的 Codex 包校验。中心机不代替工作机测试沙箱。
 - **工作机**的 `doctor` 检查 SSH、中心机身份与守护进程，随后分别运行三家后端的守护模式诊断。可以用 `--host` 临时指定中心机。请在项目目录运行。首次检查可能从中心机同步程序和 Codex 执行包。Codex 实际测试工作机沙箱，Grok 会创建不发送提示词的诊断会话。账号检查会刷新额度，不会请求模型生成回答。
+- 工作机使用 `--backend cc|codex|grok` 可将版本、账号和执行检查限定到一个后端。`--codex-direct` 用于诊断 Codex SSH 反向转发，账号查询仍依赖中心机守护进程。
 - 有失败项时退出码为非零，其他可执行的检查仍会继续。订阅接口没有提供额度时显示警告。只安装了部分后端时，使用 `cli-remote cc doctor`、`cli-remote codex --daemon doctor` 或 `cli-remote grok doctor` 单独排查。
 - **日志**只读取当前用户在本机的 `~/.local/state/cli-remote/logs/`。默认显示最近 50 条，`--lines` 可选 1 到 1000。每条记录仅含 UTC 时间、版本、事件、结果和可选的错误类别。约 1 MiB 时轮换，保留上一份。不导入系统日志或厂商原始输出。
 - **清理**默认只预览。加 `--apply` 才会删除超过 7 天的废弃下载目录、轮换日志和可确认不再使用的签名版本及 Codex 缓存。保留当前版、上一版、运行中程序、会话、机器配置和凭据。旧清单未声明 Codex 版本时保留相关缓存。中心机有活动实例、等待重连的实例或守护进程状态不明时跳过版本缓存清理。

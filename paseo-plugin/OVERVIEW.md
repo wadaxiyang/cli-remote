@@ -35,11 +35,29 @@ Under **Settings → Plugins → cli-remote**, leave **Center host** empty to us
 
 For Grok Build, use `grok login` on the center. Run `cli-remote grok doctor` from a project on the worker. This checks the Grok ACP connection, blocking hooks and worker MCP discovery without sending a prompt. Approve project tool requests one at a time in Paseo.
 
+## Dashboard and session connection
+
+Search for `cli-remote` in the workspace **Command Center**. The dashboard follows Paseo's English or Chinese locale.
+
+- **Dashboard** shows the worker binding, effective center, versions, SSH and daemon status. **Diagnose project** checks enabled providers in the actual workspace directory. **Sync from center** shows progress as the worker verifies and activates the release.
+- **Session connection** shows the selected agent's transport, live status, retry count and successful reconnects. The workspace view lists connections for this workspace and center. Workers through v0.1.3 lack live status. Update the worker CLI and open a new session to start tracking.
+- **Logs** filters the last 100 worker events. **Cleanup** requires a preview and a separate confirmation within 60 seconds. These operations cover the worker user account across projects.
+
+In a worker project directory, run `cli-remote connections --json --watch` to follow changes for all local ACP clients. Each line contains a complete snapshot.
+
+## Codex permissions
+
+**Default Codex permissions** in settings controls new sessions on the worker. Leave it at **Codex default** or select read-only, workspace write, auto review or full access. Saving full access requires explicit confirmation. It disables the Codex sandbox and command approvals, allowing access to files and network available to the worker user.
+
+To change just one connected Codex agent, open **Session connection**. If the sandbox fails and the full access preflight succeeds, select **Switch to full access…** while idle and confirm. Paseo changes only this session. No command is replayed. Use the native mode picker to restore restricted access.
+
 ## Subscription usage
 
 Open **Usage** or run `paseo usage`. Each enabled provider shows the plan, percentage used, percentage remaining and reset times when available. The center may report a weekly limit alone, both a five-hour and a weekly limit, or additional model limits. Workers sharing the same center login see the same quota.
 
 Use Refresh in Paseo or run `paseo usage --refresh`. To bypass the center cache directly, run `cli-remote usage --refresh` on the worker, adding `--host <host>` for a plugin-specific center. Usage always requires the center daemon, including when Codex sessions use direct SSH. Check both cli-remote versions and the center login if reports are unavailable.
+
+Enable **Quota alerts** in settings to check usage every five minutes and receive Paseo notifications. The default threshold is 20% remaining. Each window can trigger a low quota notification and another on exhaustion. Alerts are off by default. Reloading the plugin clears its notification history.
 
 ## Development
 

@@ -1,3 +1,4 @@
+import { allowedMode, parseMode } from "../src/codex/permissions";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -48,4 +49,17 @@ test("sandbox diagnostics distinguish missing files and kernel denial", () => {
   expect(sandboxFailure("bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted", true)).toContain("AppArmor");
   expect(sandboxFailure("bwrap: setting up uid map: Permission denied", true)).toContain("namespaces");
   expect(sandboxFailure("unrelated failure", true)).not.toContain("AppArmor");
+});
+
+test("Codex modes reject conflicting flags, unconfirmed and restricted full access", () => {
+  expect(parseMode("full-access")).toBe("full-access");
+  expect(() => parseMode("unknown")).toThrow();
+  expect(() => parseMode("full-access", "read-only")).toThrow();
+  expect(allowedMode(null, "full-access")).toBeTrue();
+  for (const policy of [undefined, { allowedSandboxModes: ["read-only", "workspace-write"] },
+    { allowedApprovalPolicies: ["on-request"] }, { allowedApprovalsReviewers: ["auto_review"] },
+    { allowedPermissionProfiles: { company: true } }, { allowLocal: false }]) {
+    expect(allowedMode(policy, "full-access")).toBeFalse();
+  }
+  expect(allowedMode({ allowedApprovalPolicies: ["on-request"] }, "workspace-write")).toBeTrue();
 });

@@ -16,8 +16,10 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 `paseo-plugin/` 与上表采用同一 [cc-remote 源码基线](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2/paseo-plugin)。保留 MIT 声明、图标、Settings 界面、Command Center 入口、主机级配置和诊断逻辑。独立的 npm 锁文件固定开发依赖。部署不拉取 cc-remote 或其插件。
 
-- SDK 从 `@getpaseo/plugin@0.10.3` 升至 `0.21.3`。使用 [命令式 ACP Provider](https://github.com/getpaseo/paseo/blob/main/docs/plugins.md#contribute-a-provider) 分别注册两个后端，SDK 负责启动子进程和传递会话目录。移除原插件的手写 ACP 流转接。
-- 连接由 Paseo 复用。启动新项目进程前重新读取设置，现有会话保留原来的启动参数。升级 SDK 时验证启动参数是否仍按会话读取，保留两个后端的目录校验。
+- SDK 从 `@getpaseo/plugin@0.10.3` 升至 `0.21.3`。使用 [命令式 ACP Provider](https://github.com/getpaseo/paseo/blob/main/docs/plugins.md#contribute-a-provider) 分别注册三个后端，SDK 负责启动子进程和传递会话目录。移除原插件的手写 ACP 流转接。
+- 连接由 Paseo 复用。启动新项目进程前重新读取设置，现有会话保留原来的启动参数。升级 SDK 时验证启动参数是否仍按会话读取，保留三个后端的目录校验。
+- 控制面板和会话面板使用 SDK 的 `addWorkspacePanel` 与 `addAgentPanel`。项目诊断通过 `workspaces.ref(id).refresh()` 解析目录。升级时复核 `PASEO_AGENT_ID`、`PASEO_WORKSPACE_ID` 的传递以及订阅取消时子进程的退出。连接状态取自工作机传输层，不将厂商会话列表用作在线状态。
+- 在隔离的 Paseo 0.21.3 Daemon 上使用模拟中心机验证 Agent 连接匹配、三家模拟额度、同步阶段、诊断失败隔离、日志和清理预览。在同一环境切换到锁定的 Codex 0.177.4 后，执行器认证通过。官方沙箱在回环网络设置处报 `RTM_NEWADDR`，插件和直接运行官方二进制的结果一致。窄屏和桌面宽度的交互测试使用浏览器与模拟 SDK 数据。额度通知使用模拟发送接口，未验收真机推送。
 - 工作机通过 `status --json` 读取绑定，带 `--host` 时检查中心机身份。同步调用 `update --host`，只在工作机生效且不改写绑定。检查与同步使用可取消的 Paseo 订阅。
 - 在插件目录运行 `npm ci`、`npm run typecheck`、`npm test`。测试使用真实 SDK 和模拟 ACP 进程，覆盖双项目隔离、保存配置、禁用后端、检查与同步。另以 Paseo CLI 和 Daemon 0.21.3、Linux x64 独立版、OpenSSH 回环和模拟模型验证两个后端的真实会话启动、状态和同步。通过 Paseo Web 验证设置保存、切换 Codex 传输、版本显示、沙箱报错和同步。未做手机或跨设备 UI 验收。
 

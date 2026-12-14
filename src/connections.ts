@@ -1,0 +1,127 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, realpathSync, unlinkSync, watch } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import pkg from "../package.json";
+import { atomicWrite, mkdir } from "./distribution/files";
+import { home, nodeId } from "./platform";
+import type { Backend } from "./usage/report";
+import { validHost } from "./machine";
+
+// One record per ACP process. Only the local adapter and its transport children
+// share the key. Never store protocol frames, native session IDs or SSH argv.
+const record = z.object({
+  id: z.uuidv4(), backend: z.enum(["cc", "codex", "grok"]), host: z.string(),
+  workerId: z.uuidv4(), project: z.string(), version: z.string(),
+  agentId: z.string().max(160).optional(), workspaceId: z.string().max(256).optional(),
+  transport: z.enum(["daemon", "ssh"]), started: z.number(), changed: z.number(),
+  state: z.enum(["connecting", "connected", "reconnecting", "failed", "closed"]),
+  reconnects: z.number().int().nonnegative().default(0),
+  attempts: z.number().int().nonnegative(), pid: z.number().int().positive(), start: z.string(),
+});
+type RecordData = z.infer<typeof record>;
+const dir = join(home, ".local/state/cli-remote/connections");
+const file = (id: string) => join(dir, id + ".json");
+const read = (id: string) => record.parse(JSON.parse(readFileSync(file(id), "utf8")));
+const write = (row: RecordData) => atomicWrite(file(row.id), JSON.stringify(row));
+const project = () => createHash("sha256").update(realpathSync(process.cwd())).digest("hex");
+function processStart(pid: number) {
+  try {
+    const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return fields[0] === "Z" ? undefined : fields[19];
+  } catch { return; }
+}
+
+export function beginConnection(backend: Backend, host: string, daemon: boolean) {
+  delete process.env.CLI_REMOTE_LINK_ID;
+  if (process.env.CLI_REMOTE_TRACK === "off") return;
+  try {
+    const start = processStart(process.pid);
+    if (!start) return;
+    const id = randomUUID(), now = Date.now();
+    const row = record.parse({ id, backend, host, workerId: nodeId(), project: project(), version: pkg.version,
+      agentId: process.env.PASEO_AGENT_ID, workspaceId: process.env.PASEO_WORKSPACE_ID,
+      transport: daemon ? "daemon" : "ssh", state: "connecting", started: now, changed: now,
+      attempts: 0, pid: process.pid, start });
+    write(row);
+    process.env.CLI_REMOTE_LINK_ID = id;
+    process.once("exit", code => {
+      try {
+        const last = read(id);
+        if (last.state === "failed") return;
+        if (code) write({ ...last, changed: Date.now(), state: "failed" });
+        else unlinkSync(file(id));
+      } catch { /* Already removed */ }
+    });
+    listConnections();
+  } catch { /* Diagnostics must not interrupt an ACP session. */ }
+}
+
+export function linkState(state: RecordData["state"], attempts = 0) {
+  const id = process.env.CLI_REMOTE_LINK_ID;
+  if (!id || !z.uuidv4().safeParse(id).success) return;
+  try {
+    const row = read(id);
+    if (row.state === "failed" || processStart(row.pid) !== row.start) return;
+    if (state === "closed" && row.state === "reconnecting") state = "failed";
+    const reconnects = row.reconnects + Number(state === "connected" && row.state === "reconnecting");
+    write({ ...row, changed: Date.now(), state, reconnects, attempts: state === "failed" ? row.attempts : attempts });
+  } catch { /* Parent exited, or tracking unavailable */ }
+}
+
+export function listConnections(host?: string) {
+  if (!existsSync(dir)) return [];
+  const worker = nodeId(), scope = project();
+  return readdirSync(dir).flatMap(name => {
+    if (!name.endsWith(".json") || !z.uuidv4().safeParse(name.slice(0, -5)).success) return [];
+    try {
+      const row = read(name.slice(0, -5));
+      if (row.id + ".json" !== name || row.workerId !== worker || row.project !== scope || (host && host !== row.host)) return [];
+      if (processStart(row.pid) !== row.start) {
+        if (row.state !== "failed" || Date.now() - row.changed > 300_000) {
+          unlinkSync(file(row.id));
+          return [];
+        }
+      }
+      const { pid, start, project, ...safe } = row;
+      return [safe];
+    } catch { return []; }
+  }).sort((a, b) => b.started - a.started);
+}
+
+export function connections(args: string[]) {
+  let host: string | undefined, json = false, follow = false;
+  while (args.length) {
+    const arg = args.shift();
+    if (arg === "--watch") follow = true;
+    else if (arg === "--host" && !host && args.length) host = validHost(args.shift()!);
+    else if (arg === "--json") json = true;
+    else throw new Error("usage: cli-remote connections [--host <host>] [--json]");
+  }
+  if (follow) {
+    if (!json) throw new Error("--watch requires --json");
+    mkdir(dir);
+    let previous = "";
+    const snapshot = () => {
+      const next = JSON.stringify({ connections: listConnections(host) });
+      if (next !== previous) process.stdout.write(next + "\n");
+      previous = next;
+    };
+    // Atomic renames wake readers immediately. Periodically reap dead PIDs
+    // even when an agent was killed before it could emit a final transition.
+    const watcher = watch(dir, (_, name) => {
+      if (!name || name.endsWith(".json")) snapshot();
+    });
+    const timer = setInterval(snapshot, 15_000);
+    const stop = () => { clearInterval(timer); watcher.close(); };
+    process.once("SIGINT", stop).once("SIGTERM", stop);
+    process.stdout.once("error", stop);
+    snapshot();
+    return;
+  }
+  const rows = listConnections(host);
+  if (json) console.log(JSON.stringify({ connections: rows }));
+  else if (!rows.length) console.log("No connections for this project.");
+  else for (const row of rows) console.log(row.id, row.backend, row.host, row.transport, row.state, row.version);
+}

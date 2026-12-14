@@ -75,7 +75,7 @@ cli-remote init worker --host devbox
 | [Grok Build](docs/grok.md)，使用守护进程 | `cli-remote grok doctor` | `cli-remote grok` |
 | Codex，使用 SSH 反向转发 | `cli-remote codex doctor` | `cli-remote codex` |
 
-守护模式下，检查结果应包含 `transport: cli-remoted`。Codex 还会在工作机实际运行沙箱命令。若系统拒绝执行，请查看[沙箱诊断](docs/distribution.md#沙箱诊断)。
+守护模式下，检查结果应包含 `transport: cli-remoted`。Codex 还会在工作机实际运行沙箱命令。若系统拒绝执行，请查看[沙箱诊断](docs/distribution.md#沙箱诊断)。受信任项目可显式使用 `cli-remote codex --daemon --full-access`。这会关闭该会话的 Codex 沙箱和命令审批。[权限模式与会话切换](docs/usage.md#codex-权限)
 
 ### 查看机器与绑定
 
@@ -101,7 +101,9 @@ paseo plugin ls cli-remote
 
 本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)**、**Codex (Remote)** 或 **Grok Build (Remote)**。三个后端默认使用守护模式。
 
-在 **Settings → Plugins → cli-remote** 中可以分别启停后端、检查连接和同步更新。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)
+在工作区的 **Command Center** 搜索 `cli-remote`，打开 **控制面板** 查看两端版本和项目连接、诊断已启用的后端、同步更新或查看工作机日志。选中 Agent 后打开 **会话连接**，可以看到该会话的传输方式、重连状态和成功重连次数。
+
+在 **Settings → Plugins → cli-remote** 中可以分别启停后端和开启额度预警。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)
 
 打开 Paseo 的 **Usage** 面板，或运行 `paseo usage`，可查看已启用后端的中心机订阅额度。也可以直接运行 `cli-remote usage`。[额度查询与刷新](docs/usage.md#订阅额度)
 
@@ -139,6 +141,7 @@ paseo plugin ls cli-remote
 | 你想做什么 | 在哪里运行 | 命令 |
 | --- | --- | --- |
 | 诊断三家后端与当前机器环境 | 任一端 | `cli-remote doctor` |
+| 持续查看当前项目的连接变化 | 工作机 | `cli-remote connections --json --watch` |
 | 查看最近 50 条本机事件 | 任一端 | `cli-remote logs` |
 | 预览可清理的缓存和残留进程 | 任一端 | `cli-remote cleanup` |
 | 执行清理 | 任一端 | `cli-remote cleanup --apply` |

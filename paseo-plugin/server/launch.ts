@@ -37,6 +37,7 @@ export function launch(
     if (c.host) args.push("--host", c.host);
     if (backend !== "codex" || c.codexDaemon) args.push("--daemon");
     else childEnv.CLI_REMOTE_DAEMON = "off";
+    if (backend === "codex" && c.codexMode !== "upstream") args.push("--mode", c.codexMode);
   }
   return { command: executable(c.command, env.PATH ?? ""), args, env: childEnv };
 }
@@ -47,14 +48,16 @@ export function run(
   extra: string[],
   timeout: number,
   signal?: AbortSignal,
+  cwd = homedir(),
+  progress?: (stage: string) => void,
 ): Promise<{ ok: boolean; output: string }> {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       plan.command,
       [...plan.args, ...extra],
       {
         env: plan.env,
-        cwd: homedir(),
+        cwd,
         timeout,
         signal,
         maxBuffer: 64 * 1024,
@@ -65,7 +68,7 @@ export function run(
           .split("\n")
           .filter((line) => line.startsWith("cli-remote: "))
           .at(-1);
-        const output = [error && diagnostic, stdout.trim()].filter(Boolean).join("\n");
+        const output = extra.includes("--json") ? stdout.trim() : [error && diagnostic, stdout.trim()].filter(Boolean).join("\n");
         resolve({
           ok: !error,
           output: error?.killed
@@ -74,6 +77,17 @@ export function run(
         });
       },
     );
+    if (progress) {
+      let pending = "";
+      child.stderr?.on("data", chunk => {
+        const lines = (pending + chunk).split("\n");
+        pending = lines.pop() ?? "";
+        for (const line of lines) {
+          const stage = /^cli-remote: stage (release|runtime|verify|activate)$/.exec(line);
+          if (stage) progress(stage[1]);
+        }
+      });
+    }
   });
 }
 
@@ -83,19 +97,21 @@ export async function status(c: Connection, remote: boolean, env?: ProviderLaunc
   if (!result.ok) throw new Error("Cannot read worker status. Update the cli-remote executable.");
   const worker = workerSchema.parse(JSON.parse(result.output));
   const host = c.host || plan.env.CLI_REMOTE_HOST || worker.host;
-  if (!remote) return { ...worker, host };
+  if (!remote) return { ...worker, binding: worker.host, host };
   if (!host) throw new Error("Run cli-remote init worker --host <host> or set the center host.");
   const check = await run(plan, ["status", "--json", "--host", host], 25_000);
-  if (!check.ok) throw new Error(check.output);
-  return { ...workerSchema.parse(JSON.parse(check.output)), host };
+  if (!check.ok) throw new Error("Center unavailable. Check SSH and cli-remote on the center.");
+  return { ...workerSchema.parse(JSON.parse(check.output)), binding: worker.host, host };
 }
 
-export function doctor(c: Connection, backend: Backend, signal?: AbortSignal) {
-  return run(launch(c, backend), ["doctor"], 120_000, signal);
+export function doctor(c: Connection, backend: Backend, signal?: AbortSignal, cwd?: string) {
+  return run(launch(c, backend), ["doctor"], 120_000, signal, cwd);
 }
 
-export async function sync(c: Connection, signal?: AbortSignal) {
+export async function sync(c: Connection, signal?: AbortSignal, progress?: (stage: string) => void) {
   const { role, host } = await status(c, false);
   if (role !== "worker" || !host) throw new Error("Run cli-remote init worker --host <host> first.");
-  return run(launch(c), ["update", "--host", host], 900_000, signal);
+  const plan = launch(c);
+  if (progress) plan.env.CLI_REMOTE_PROGRESS = "1";
+  return run(plan, ["update", "--host", host], 900_000, signal, homedir(), progress);
 }

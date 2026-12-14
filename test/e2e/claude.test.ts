@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { quote } from "../../src/wire";
 import { loopback } from "./loopback";
 import { daemonControl } from "./daemon";
-import { binary, client, entry } from "./client";
+import { binary, client, connections, entry } from "./client";
 
 function stream(model: string, tool?: { name: string; input: object }) {
   const start = tool ? { type: "tool_use", id: "tool_" + crypto.randomUUID(), name: tool.name, input: {} } : { type: "text", text: "" };
@@ -94,6 +94,7 @@ exec ${quote(cli)} "$@"
       if (shared) expect(daemonControl(host, env.PATH!, "status").stdout.toString()).toContain("running");
       const result = await acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "write worker.txt" }] });
       expect(result.stopReason).toBe("end_turn");
+      expect(connections(work, env)).toMatchObject([{ backend: "cc", state: "connected", transport: shared ? "daemon" : "ssh" }]);
       expect(calls).toBe(3);
       expect(workerShell).toBeTrue();
       expect(acp.events).toContain("session/request_permission");

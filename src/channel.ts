@@ -1,3 +1,4 @@
+import { linkState } from "./connections";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -51,6 +52,7 @@ export function channel(opts: ChannelOptions): SpawnLike {
   const finish = (code: number | null, signal: NodeJS.Signals | null = null, err?: Error) => {
     if (finished) return;
     finished = true;
+    if (opts.workerHost) linkState((err && !killed) || code ? "failed" : "closed");
     ready = false;
     clearTimeout(reconnectTimer);
     opts.signal?.removeEventListener("abort", onAbort);
@@ -136,10 +138,12 @@ export function channel(opts: ChannelOptions): SpawnLike {
             const got = typeof m?.protocol === "number" ? `protocol ${m.protocol}` : "legacy response";
             return reject(`daemon protocol mismatch (expected protocol ${PROTOCOL}, got ${got})${installHint}`, 1);
           }
+          const resumed = connectedOnce;
           handshaked = connectedOnce = ready = true;
           attempt = 0;
           parser.setMaxBytes(dataMaxBytes);
           if (!ack(m.in)) return reject("invalid daemon input cursor", 1);
+          if (opts.workerHost && (resumed || opts.spawn.argv[0] === "claude")) linkState("connected");
           if (inQueue.length && proc.stdin!.writable) proc.stdin!.write(inQueue.map((q) => encodeMsg({ type: "in", seq: q.seq, line: q.line })).join(""));
           return;
         }
@@ -168,6 +172,7 @@ export function channel(opts: ChannelOptions): SpawnLike {
       detach();
       if (err && !connectedOnce && (err as NodeJS.ErrnoException).code === "ENOENT") return finish(null, null, err);
       const delay = Math.min(3000, 500 * 2 ** attempt++) * (0.75 + Math.random() / 2);
+      if (opts.workerHost) linkState(connectedOnce ? "reconnecting" : "connecting", attempt);
       reconnectTimer = setTimeout(connect, delay);
     };
     proc.stdout!.on("data", (c: Buffer) => { parser.push(c); sink.flush(); });

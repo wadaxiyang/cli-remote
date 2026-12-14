@@ -7,8 +7,8 @@ import type { Frame } from "../../src/wire";
 export const binary = process.env.CLI_REMOTE_TEST_BIN;
 export const entry = binary ? [binary] : [process.execPath, "--no-env-file", join(import.meta.dir, "../../src/main.ts")];
 
-export function client(backend: "cc" | "codex" | "grok", work: string, env: NodeJS.ProcessEnv, approve: boolean) {
-  const child = spawn(entry[0]!, [...entry.slice(1), backend], {
+export function client(backend: "cc" | "codex" | "grok", work: string, env: NodeJS.ProcessEnv, approve: boolean, args: string[] = []) {
+  const child = spawn(entry[0]!, [...entry.slice(1), backend, ...args], {
     cwd: work, env, stdio: ["pipe", "pipe", "pipe"],
   });
   let serial = 0;
@@ -49,4 +49,10 @@ export function client(backend: "cc" | "codex" | "grok", work: string, env: Node
     clearTimeout(timer);
     if (child.exitCode !== 0) throw new Error("bad exit: " + log);
   } };
+}
+
+export function connections(cwd: string, env: NodeJS.ProcessEnv, host?: string) {
+  const result = Bun.spawnSync([...entry, "connections", "--json", ...(host ? ["--host", host] : [])], { cwd, env });
+  if (!result.success) throw new Error("connections failed: " + result.stderr.toString());
+  return JSON.parse(result.stdout.toString()).connections;
 }

@@ -1,3 +1,4 @@
+import { linkState } from "../connections";
 import { requireGrok } from "./capabilities";
 import { category, logEvent } from "../logs";
 import { isDeepStrictEqual } from "node:util";
@@ -48,6 +49,7 @@ export async function serve(host: string, doctor: boolean) {
   function stop(error?: Error) {
     if (signal.aborted) return;
     if (error) {
+      if (!doctor) linkState("failed");
       logEvent("grok", "failed", category(error));
       console.error("cli-remote:", error.message);
       process.exitCode = 1;
@@ -101,7 +103,7 @@ export async function serve(host: string, doctor: boolean) {
     const init = await agent.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
     requireGrok(init, center);
     checkVersion("grok", parseVersion(init._meta?.agentVersion));
-    if (!doctor) clearTimeout(timer);
+    if (!doctor) { clearTimeout(timer); linkState("connected"); }
 
     function check(p: { cwd?: string | null; additionalDirectories?: string[] }) {
       if ((p.cwd != null && p.cwd !== cwd) || p.additionalDirectories?.length) invalid(unknown);

@@ -107,7 +107,7 @@ test -e "$CLI_REMOTE_SIGNING_KEY" || openssl genpkey -algorithm ED25519 -out "$C
 ### GitHub 发布
 
 1. 在仓库 **Settings → Secrets and variables → Actions → New repository secret** 中创建 `CLI_REMOTE_SIGNING_KEY`。值填正式私钥的完整 PEM **内容**，保留换行以及首尾的 `-----BEGIN PRIVATE KEY-----` 和 `-----END PRIVATE KEY-----`。不要填路径、公钥或测试密钥。
-2. 确认仓库允许工作流创建 Release，且版本标签与 `package.json` 匹配。例如 `0.1.0` 对应 `v0.1.0`。可在 `docs/releases/v0.1.0.md` 编写该版本的发布说明。
+2. 确认仓库允许工作流创建 Release，且版本标签与 `package.json` 匹配。发布前同步更新 `paseo-plugin/package.json` 和插件锁文件，发布测试会核对三处版本。例如 `0.1.0` 对应 `v0.1.0`。可在 `docs/releases/v0.1.0.md` 编写该版本的发布说明。
 3. 推送 `v*` 标签会触发[发布工作流](../.github/workflows/release.yml)。工作流检查版本、安装锁定依赖、运行类型检查和测试，签名构建并校验后创建 GitHub Release。缺少对应的发布说明时由 GitHub 自动生成。仓库公开且有正式 Release 后，匿名安装才能使用 `latest/download`。
 
 也可以在已登录 GitHub CLI 的发布机上用以下命令完成第 1 步。该命令会覆盖同名 Secret，首次配置前请确认仓库中尚未设置它。
@@ -138,7 +138,9 @@ B 执行 `cli-remote update`、启动新的 ACP 或 `doctor` 时通过 SSH 查�
 
 ## 沙箱诊断
 
-Linux 上的 `codex doctor` 先验证传输、执行器注册和账号，再用同一个原生程序运行 `codex sandbox -- /bin/echo cli-remote-ok`。不请求模型。系统缺少 `bwrap` 时 Codex 可以使用随包携带的版本。若系统拒绝用户命名空间或网络初始化，请管理员检查 AppArmor、内核或容器策略。诊断会区分缺失组件和疑似权限限制，返回非零状态。程序不会自动提权、修改系统策略或关闭沙箱。Claude 可独立使用。
+Linux 上的 `codex doctor` 先验证传输、执行器注册和账号，再用同一个原生程序运行 `codex sandbox -- /bin/echo cli-remote-ok`。不请求模型。系统缺少 `bwrap` 时 Codex 可以使用随包携带的版本。若系统拒绝用户命名空间或网络初始化，请管理员检查 AppArmor、内核或容器策略。诊断会区分缺失组件和疑似权限限制。默认情况下沙箱失败返回非零状态。
+
+完全访问预检通过 App Server 的 `configRequirements/read` 核对受管策略，并在工作机直接运行固定的 `/bin/echo`。预检不调用模型，也不执行项目命令。显式选择 [完全访问](usage.md#codex-权限) 后仍会测试沙箱，沙箱失败只产生警告。无法确认完全访问、执行器注册失败或其他必要检查失败时，诊断仍会返回非零状态。程序不会自动提权、修改系统策略或关闭沙箱。Claude 可独立使用。
 
 ## 验证
 

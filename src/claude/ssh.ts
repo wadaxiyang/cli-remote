@@ -1,3 +1,4 @@
+import { linkState } from "../connections";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -175,6 +176,8 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
       }), session, stash);
     }
     const child = spawn(base[0]!, [...base.slice(1), remoteCommand(options.args, mergedEnv, cwd)], { stdio: ["pipe", "pipe", "pipe"], signal: options.signal, windowsHide: true });
+    child.stdout!.once("data", () => linkState("connected"));
+    child.once("exit", code => linkState(code ? "failed" : "closed"));
     child.stderr!.on("data", (chunk) => process.stderr.write(chunk));
     return proxy(child, session, stash);
   };

@@ -1,4 +1,5 @@
 #!/usr/bin/env -S bun --no-env-file
+import { parseMode, type CodexMode } from "./codex/permissions";
 import { category, logEvent, logs } from "./logs";
 import { join } from "node:path";
 import pkg from "../package.json";
@@ -8,14 +9,15 @@ import { machine, validHost } from "./machine";
 const usage = `Usage: cli-remote init center
        cli-remote init worker --host <host> [--lazy]
        cli-remote status [--json [--host <host>]]
-       cli-remote doctor [--host <host>] [--json]
+       cli-remote doctor [--host <host>] [--backend cc|codex|grok] [--codex-direct] [--codex-mode <mode> | --full-access] [--json]
+       cli-remote connections [--host <host>] [--json [--watch]]
        cli-remote logs [--lines <1..1000>] [--json]
        cli-remote cleanup [--apply] [--json]
        cli-remote workers [--json | remove <id>]
        cli-remote unbind
        cli-remote usage [cc|codex|grok] [--host <host>] [--json] [--refresh]
        cli-remote grok [--host <host>] [--daemon] [doctor]
-       cli-remote codex [--host <host>] [--daemon] [doctor]
+       cli-remote codex [--host <host>] [--daemon] [--mode <mode> | --full-access] [doctor]
        cli-remote cc [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] --cli <claude arguments...>
        cli-remote update [--from <directory|https-url> | --rollback]
@@ -27,6 +29,8 @@ Run from the project directory. Default transport: ACP over stdio.
 "claude" is an alias for "cc". Claude ACP and doctor require cli-remoted by default.
 Set CLI_REMOTE_DAEMON=off for direct SSH diagnostics. cc --cli uses direct SSH.
 Grok requires cli-remoted. Codex defaults to SSH forwarding. Use --daemon or CLI_REMOTE_DAEMON=on to require cli-remoted.
+Codex modes: read-only, workspace-write, agent (auto review), full-access.
+--full-access disables the Codex sandbox and command approvals for this invocation.
 Host: --host, CLI_REMOTE_HOST, configured worker center, or ~/.config/cli-remote/host.
 Set CLI_REMOTE_SSH to override ssh (e.g. "ssh -p 2222").
 Claude also accepts CC_REMOTE_HOST, CC_REMOTE_SSH and ~/.config/cc-remote/host.`;
@@ -68,10 +72,11 @@ async function main(args: string[]) {
   if (backend === "prepare-center" && selected && machine()?.role !== "worker") {
     return (await import("./distribution/runtime")).prepareCenter();
   }
-  if (["doctor", "logs", "cleanup"].includes(backend!) && args.length === 1 && ["--help", "-h"].includes(args[0])) {
+  if (["doctor", "logs", "cleanup", "connections"].includes(backend!) && args.length === 1 && ["--help", "-h"].includes(args[0])) {
     return console.log(usage);
   }
   if (backend === "doctor") return (await import("./doctor")).doctor(args);
+  if (backend === "connections") return (await import("./connections")).connections(args);
   if (backend === "logs") return logs(args);
   if (backend === "cleanup") return (await import("./cleanup")).cleanup(args);
   if (backend === "init") return (await import("./distribution/setup")).init(args, selected);
@@ -115,13 +120,16 @@ async function main(args: string[]) {
   }
   if (!cc && backend !== "codex" && backend !== "grok") fail(usage);
 
-  let flag: string | undefined;
+  let flag: string | undefined, permission: CodexMode | undefined;
   let mode: "acp" | "doctor" | "shim" | "serve" = "acp";
   while (args.length) {
     const arg = args.shift()!;
     if (arg === "--host") flag = args.shift() || fail("--host requires a value");
     else if (arg.startsWith("--host=")) flag = arg.slice(7);
     else if (arg === "--daemon") process.env.CLI_REMOTE_DAEMON = "on";
+    else if (backend === "codex" && (arg === "--mode" || arg === "--full-access")) {
+      permission = parseMode(arg === "--full-access" ? "full-access" : args.shift(), permission);
+    }
     else if (arg === "doctor") mode = "doctor";
     else if (arg === "--help" || arg === "-h") return console.log(usage);
     else if (arg === "--version" || arg === "-v") return console.log(pkg.version);
@@ -147,6 +155,7 @@ async function main(args: string[]) {
   // have no persistent channel, so record a single contact at startup.
   const direct = cc ? !(await import("./claude/ssh")).daemonEnabled()
     : backend === "codex" && process.env.CLI_REMOTE_DAEMON !== "on";
+  if (mode === "acp") (await import("./connections")).beginConnection(cc ? "cc" : backend, target, !direct);
   if (mode === "doctor" || (mode === "acp" && direct)) {
     const m = machine();
     if (m?.role === "worker" && m.host === target) {
@@ -164,8 +173,8 @@ async function main(args: string[]) {
     if (mode === "serve") return (await import("./claude/server")).serve(target);
     return (await import("./claude/client")).runClaude(target);
   }
-  if (mode === "acp") (await import("./codex/client")).start(target);
-  else await (await import("./codex/server")).serve(target, mode === "doctor");
+  if (mode === "acp") (await import("./codex/client")).start(target, permission);
+  else await (await import("./codex/server")).serve(target, mode === "doctor", permission);
 }
 
 const args = process.argv.slice(2);

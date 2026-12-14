@@ -75,7 +75,7 @@ Run the check for your chosen backend from the project root on the worker.
 | Grok Build with the daemon | `cli-remote grok doctor` | `cli-remote grok` |
 | Codex with SSH reverse forwarding | `cli-remote codex doctor` | `cli-remote codex` |
 
-In daemon mode, look for `transport: cli-remoted`. Codex also runs a sandbox check on the worker. If the OS blocks it, `doctor` exits with an error and reports the [sandbox diagnostics](docs/distribution.md#沙箱诊断).
+In daemon mode, look for `transport: cli-remoted`. Codex also runs a sandbox check on the worker. If the OS blocks it, `doctor` fails by default. For a trusted project, `cli-remote codex --daemon --full-access` explicitly disables the Codex sandbox and command approvals. Run `cli-remote doctor --backend codex --full-access` to check that mode. [Sandbox diagnostics](docs/distribution.md#沙箱诊断)
 
 ### Check machines and bindings
 
@@ -101,7 +101,9 @@ paseo plugin ls cli-remote
 
 For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)**, **Codex (Remote)** or **Grok Build (Remote)**. All three default to daemon mode.
 
-Use **Settings → Plugins → cli-remote** to toggle providers, check connectivity, and sync updates. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).
+Search for `cli-remote` in the workspace **Command Center**. Open **Dashboard** to compare versions, inspect project connections, run diagnostics, sync updates or read worker logs. With an agent selected, open **Session connection** to see its transport, connection state and successful reconnect count.
+
+Use **Settings → Plugins → cli-remote** to toggle providers and opt into quota alerts. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).
 
 Open **Usage** in Paseo or run `paseo usage` to see the center's subscription limits for enabled providers. Each row reflects a window reported by the vendor, such as a weekly limit or a five-hour limit. Workers sharing a login see the same quota.
 
@@ -141,6 +143,7 @@ Choose **Codex (remote)**, **Claude Code (remote)** or **Grok Build (remote)** i
 | Show usage, remaining quota and reset times | Either | `cli-remote usage` or `cli-remote usage --json` |
 | Bypass the center’s 60-second cache | Either | `cli-remote usage grok --refresh` |
 | Check all three backends and the local environment | Either | `cli-remote doctor` |
+| Follow connections for this project | Worker | `cli-remote connections --json --watch` |
 | Read the last 50 local events | Either | `cli-remote logs` |
 | Preview stale caches and orphaned processes | Either | `cli-remote cleanup` |
 | Apply the cleanup | Either | `cli-remote cleanup --apply` |

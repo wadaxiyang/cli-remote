@@ -4,6 +4,7 @@ import {
   type UsageReport,
   type UsageSourceRegistration,
 } from "@getpaseo/plugin/server/usage";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { ids, labels, type Backend, type Connection } from "../shared/settings";
 import { launch, run, status } from "./launch";
@@ -25,9 +26,35 @@ const available = z.object({
 });
 const cacheTtlMs = 60_000;
 
-export function usageSource(backend: Backend, read: () => Promise<Connection>): UsageSourceRegistration {
+export function quotaAlerts(send: PluginServerContext["notifications"]["send"]) {
+  const seen = new Map<string, { reset?: string | null; level: number }>();
+  return async (c: Connection, backend: Backend, key: string, data: UsageReport) => {
+    if (!c.alerts || data.status !== "available") return;
+    for (const w of data.windows) {
+      if (w.remainingPct == null || (w.resetsAt && Date.parse(w.resetsAt) <= Date.now())) continue;
+      const id = key + "/" + w.id;
+      const level = w.remainingPct === 0 ? 2 : w.remainingPct <= c.threshold ? 1 : 0;
+      const last = seen.get(id);
+      if (!level) { seen.delete(id); continue; }
+      if (last && last.reset === w.resetsAt && last.level >= level) continue;
+      seen.set(id, { reset: w.resetsAt, level });
+      try {
+        const result = await send({
+          key: hashAccountKey(JSON.stringify([id, level, w.resetsAt])),
+          title: labels[backend] + (level === 2 ? " · 额度耗尽 / Exhausted" : " · 额度不足 / Low quota"),
+          body: w.label + " · 剩余 / Remaining " + w.remainingPct + "%" +
+            (w.resetsAt ? " · 重置 / Reset " + w.resetsAt : ""),
+        });
+        if (result.status === "rate_limited") seen.delete(id);
+      } catch { seen.delete(id); }
+    }
+  };
+}
+
+export function usageSource(backend: Backend, read: () => Promise<Connection>, alert?: ReturnType<typeof quotaAlerts>) {
   const id = ids[backend];
-  let fetched: { key: string; at: number } | undefined;
+  let cached: { key: string; at: number; report: UsageReport } | undefined;
+  const inflight = new Map<string, Promise<UsageReport>>();
 
   async function target() {
     const c = await read();
@@ -38,7 +65,65 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>): 
     return { c, host, key };
   }
 
-  return {
+  async function query(current: NonNullable<Awaited<ReturnType<typeof target>>>, refresh: boolean): Promise<UsageReport> {
+    const args = ["usage", backend, "--json", "--host", current.host];
+    if (refresh) args.push("--refresh");
+    const { output, ok } = await run(launch(current.c), args, 18_000);
+    const data = JSON.parse(output)?.[backend];
+    if (data?.status === "unavailable") {
+      const detail = data.reason === "login"
+        ? "Sign in with a subscription on the center."
+        : "No quota reported. Check the center's login and subscription.";
+      return { status: "unavailable", problem: { kind: "no_quota", detail } };
+    }
+    if (!ok || data?.status === "error") {
+      const error = data?.reason === "missing_cli" ? "Install the official CLI on the center."
+        : data?.reason === "timeout" ? "Usage request timed out."
+        : "Check the center's login, network and CLI version.";
+      return { status: "error", error };
+    }
+    const report = available.parse(data);
+    return {
+      status: "available",
+      observedAt: report.observedAt,
+      planLabel: report.plan,
+      windows: report.windows.map(w => ({
+        ...w,
+        shortLabel: w.label === "Weekly" ? "wk" : w.label,
+        tone: toneFromUsedPct(w.usedPct),
+      })),
+    };
+  }
+
+  async function get(refresh?: boolean, expected?: string): Promise<UsageReport> {
+    try {
+      const current = await target();
+      if (!current || (expected && current.key !== expected)) {
+        return { status: "error", error: "Connection changed. Refresh the usage list." };
+      }
+      const { key } = current;
+      const pending = inflight.get(key);
+      if (pending) return pending;
+      const hit = cached?.key === key && Date.now() - cached.at < cacheTtlMs &&
+        cached.report.status === "available" &&
+        !cached.report.windows.some(w => w.resetsAt && Date.parse(w.resetsAt) <= Date.now());
+      if (hit && refresh === false) return cached!.report;
+      // Native Usage invokes fetch on a cache hit only for an explicit refresh.
+      const request = query(current, refresh ?? hit).then(async report => {
+        if (report.status === "available") {
+          cached = { key, at: Date.now(), report };
+          if (alert) await alert(await read(), backend, key, report);
+        }
+        return report;
+      }).finally(() => inflight.delete(key));
+      inflight.set(key, request);
+      return await request;
+    } catch {
+      return { status: "error", error: "Cannot read usage. Check cli-remote versions, SSH and the center daemon." };
+    }
+  }
+
+  const source: UsageSourceRegistration = {
     id,
     label: labels[backend],
     icon: "icon.svg",
@@ -51,45 +136,10 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>): 
       if (!current) return [];
       return [{ key: current.key, provider: id, input: { key: current.key } }];
     },
-    async fetch(value): Promise<UsageReport> {
-      try {
-        const current = await target();
-        if (!current || current.key !== input.parse(value).key) {
-          return { status: "error", error: "Connection changed. Refresh the usage list." };
-        }
-        const args = ["usage", backend, "--json", "--host", current.host];
-        // Paseo normally serves a local hit for this period. A new fetch during
-        // it means the cache was bypassed (e.g. the user selected Refresh).
-        if (fetched?.key === current.key && Date.now() - fetched.at < cacheTtlMs) args.push("--refresh");
-        const { output, ok } = await run(launch(current.c), args, 18_000);
-        const data = JSON.parse(output)?.[backend];
-        if (data?.status === "unavailable") {
-          const detail = data.reason === "login"
-            ? "Sign in with a subscription on the center."
-            : "No quota reported. Check the center's login and subscription.";
-          return { status: "unavailable", problem: { kind: "no_quota", detail } };
-        }
-        if (!ok || data?.status === "error") {
-          const error = data?.reason === "missing_cli" ? "Install the official CLI on the center."
-            : data?.reason === "timeout" ? "Usage request timed out."
-            : "Check the center's login, network and CLI version.";
-          return { status: "error", error };
-        }
-        const report = available.parse(data);
-        fetched = { key: current.key, at: Date.now() };
-        return {
-          status: "available",
-          observedAt: report.observedAt,
-          planLabel: report.plan,
-          windows: report.windows.map(w => ({
-            ...w,
-            shortLabel: w.label === "Weekly" ? "wk" : w.label,
-            tone: toneFromUsedPct(w.usedPct),
-          })),
-        };
-      } catch {
-        return { status: "error", error: "Cannot read usage. Check cli-remote versions, SSH and the center daemon." };
-      }
+    async fetch(value) {
+      const parsed = input.safeParse(value);
+      return parsed.success ? get(undefined, parsed.data.key) : { status: "error", error: "Invalid account." };
     },
   };
+  return Object.assign(source, { current: (refresh = false) => get(refresh) });
 }

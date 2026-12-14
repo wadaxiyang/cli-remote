@@ -1,0 +1,57 @@
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+import { z } from "zod";
+import { backends, codexMode } from "./settings";
+
+const backend = z.enum(backends);
+const workspace = z.string().min(1).max(256);
+export const linkSchema = z.object({
+  id: z.string(), backend, host: z.string(), version: z.string(), workerId: z.string(),
+  workspaceId: z.string().optional(), agentId: z.string().optional(),
+  transport: z.enum(["daemon", "ssh"]), started: z.number(), changed: z.number(),
+  state: z.enum(["connecting", "connected", "reconnecting", "failed", "closed"]),
+  attempts: z.number(), reconnects: z.number().default(0),
+});
+export type Link = z.infer<typeof linkSchema>;
+export const links = defineSubscription({
+  name: "workspace.connections",
+  input: z.object({ workspaceId: workspace, agentId: z.string().optional() }).strict(),
+  event: z.object({ connections: z.array(linkSchema), unavailable: z.boolean() }),
+});
+export const reportSchema = z.object({
+  ok: z.boolean(), version: z.string(),
+  checks: z.array(z.object({ name: z.string(), detail: z.string(), result: z.enum(["ok", "warn", "fail"]) })),
+  upstreams: z.array(z.object({ backend, installed: z.string().optional(), tested: z.string(),
+    status: z.enum(["verified", "compatible", "untested", "incompatible"]), reason: z.string() })),
+});
+export type Report = z.infer<typeof reportSchema>;
+export const eventSchema = z.object({
+  time: z.iso.datetime(), version: z.string(), event: z.string(), result: z.string(), reason: z.string().optional(),
+});
+export type LogEntry = z.infer<typeof eventSchema>;
+export const recentLogs = defineRpc({
+  name: "worker.logs", input: z.object({}).strict(), output: z.array(eventSchema),
+});
+export const cleanupSchema = z.object({ busy: z.boolean(), items: z.array(z.string()), apply: z.boolean(), token: z.string().optional() });
+export type Cleanup = z.infer<typeof cleanupSchema>;
+export const cleanup = defineRpc({
+  name: "worker.cleanup", input: z.object({ token: z.uuid().optional() }).strict(), output: cleanupSchema,
+});
+export const work = defineSubscription({
+  name: "workspace.operation",
+  input: z.object({ workspaceId: workspace, action: z.enum(["sync", "doctor", "codex"]), sessionMode: codexMode.optional() }).strict(),
+  event: z.object({ stage: z.string(), report: reportSchema.optional(), backend: backend.optional(),
+    done: z.boolean().optional(), ok: z.boolean().optional() }),
+});
+export const quotaSchema = z.object({
+  backend, status: z.enum(["available", "unavailable", "error"]), planLabel: z.string().optional(),
+  observedAt: z.string().optional(),
+  windows: z.array(z.object({
+    id: z.string(), label: z.string(), remainingPct: z.number(), resetsAt: z.string().nullable().optional(),
+    summary: z.boolean().optional(),
+  })).default([]),
+});
+export type Quota = z.infer<typeof quotaSchema>;
+export const quotas = defineSubscription({
+  name: "worker.quotas", input: z.object({ refresh: z.boolean(), nonce: z.number() }).strict(),
+  event: quotaSchema,
+});

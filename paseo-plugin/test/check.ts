@@ -9,7 +9,11 @@ import {
   type ProviderConnection,
 } from "@getpaseo/plugin/server/provider";
 import { provider } from "../index.server";
-import { usageSource } from "../server/usage";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { dashboard, maintenance } from "../server/dashboard";
+import { work, links, type Report } from "../shared/dashboard";
+import { canOfferFullAccess, confirmFullAccess } from "../shared/permissions";
+import { quotaAlerts, usageSource } from "../server/usage";
 import { backends, connectionSchema, ids } from "../shared/settings";
 import { doctor, launch, status, sync } from "../server/launch";
 
@@ -22,7 +26,25 @@ function fixture() {
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "status") {
-  console.log(JSON.stringify({role:"worker",version:"1.2.0",host:"default",centerVersion:args[2] ? "1.3.0" : undefined}));
+  console.log(JSON.stringify({role:"worker",version:"1.2.0",host:"default",centerVersion:args[2] ? "1.3.0" : undefined,features:fs.existsSync(__filename+".legacy") ? undefined : ["backend-doctor","connections","codex-mode"]}));
+} else if (args[0] === "connections") {
+  if (args.join(" ") !== "connections --json --watch --host default" || process.cwd() !== require("node:path").dirname(__filename)) process.exit(1);
+  const base = {id:"one", agentId:"agent1", workspaceId:"p", workerId:"worker", host:"default", backend:"cc",
+    version:"1", transport:"daemon", state:"connected", started:1, changed:1, attempts:0};
+  console.log(JSON.stringify({ connections:[base, {...base,id:"two",agentId:"agent2"}, {...base,host:"other"},
+    {...base,workspaceId:"q"}, {...base,agentId:undefined}]}));
+  setInterval(()=>{}, 1000);
+} else if (args[0] === "doctor") {
+  const backend = args[args.indexOf("--backend")+1];
+  fs.appendFileSync(__filename+".trace",JSON.stringify({args,cwd:process.cwd()})+"\\n");
+  console.error("cli-remote: private diagnostic");
+  console.log(JSON.stringify({ok:false,version:"1.3.0",upstreams:[],checks:[{name:backend,result:"fail",detail:"sandbox"}]}));
+  process.exitCode = 1;
+} else if (args[0] === "cleanup") {
+  const apply = args.includes("--apply");
+  if (apply) fs.writeFileSync(__filename+".applied","yes");
+  const items=fs.existsSync(__filename+".changed") ? ["new cache"] : ["old cache"];
+  console.log(JSON.stringify({apply,items,busy:false}));
 } else if (args[0] === "usage") {
   const [_, backend, json, flag, host, refresh] = args;
   if (json !== "--json" || flag !== "--host" || process.env.CLI_REMOTE_SSH !== "test ssh") process.exit(2);
@@ -94,6 +116,8 @@ test("inspect versions, diagnose the sandbox and sync only the selected center",
   assert.deepEqual(await status(c, true), {
     role: "worker",
     host: "override",
+    binding: "default",
+    features: ["backend-doctor", "connections", "codex-mode"],
     version: "1.2.0",
     centerVersion: "1.3.0",
   });
@@ -207,3 +231,161 @@ for (const backend of backends) {
     assert.deepEqual(await discover(), []);
   });
 }
+
+test("quota warnings are opt-in, window-specific, deduplicated and reset with the subscription", async () => {
+  const c = connectionSchema.parse({});
+  assert.equal(c.alerts, false);
+  assert.equal(c.threshold, 20);
+  for (const threshold of [0, 100, 20.5]) assert.equal(connectionSchema.safeParse({ threshold }).success, false);
+  const sent: string[] = [];
+  const notify = quotaAlerts(async message => {
+    sent.push(message.title + message.body);
+    return { status: "sent", notificationId: String(sent.length) };
+  });
+  const check = (remainingPct: number, resetsAt = "2099-01-01T00:00:00Z", id = "week") =>
+    notify(c, "cc", "center", { status: "available", windows: [{ id, label: id, remainingPct, resetsAt }] });
+  await check(10);
+  c.alerts = true;
+  await check(22);
+  assert.equal(sent.length, 0);
+  await check(20);
+  await check(19);
+  await check(0);
+  await check(0);
+  await check(12, "2099-01-01T00:00:00Z", "5h");
+  await check(12, "2099-01-08T00:00:00Z");
+  assert.equal(sent.length, 4);
+  assert.match(sent[1], /Exhausted/);
+  assert.match(sent[2], /5h/);
+  assert.match(sent[3], /2099-01-08/);
+});
+
+test("the dashboard reuses an existing quota reading and can explicitly refresh", async t => {
+  const fixtureCli = fixture();
+  t.after(fixtureCli.cleanup);
+  const c = connectionSchema.parse({ command: fixtureCli.command, sshCommand: "test ssh", host: "center" });
+  const source = usageSource("cc", async () => c);
+  const [account] = await source.discover({ kind: "global" });
+  const report = await source.fetch(account.input);
+  assert.equal(await source.current(), report);
+  const fresh = await source.current(true);
+  assert.equal(fresh.status, "available");
+  assert.equal(fresh.windows.length, 2);
+  c.cc = false;
+  assert.equal((await source.current()).status, "error");
+});
+
+test("cleanup needs a fresh one-use confirmation matching the worker preview", async t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const clean = maintenance(async () => connectionSchema.parse({ command: f.command }));
+  await assert.rejects(clean("unknown"));
+  const preview = await clean();
+  assert.equal(preview.apply, false);
+  assert.ok(preview.token);
+  writeFileSync(f.command + ".changed", "");
+  await assert.rejects(clean(preview.token));
+  assert.throws(() => readFileSync(f.command + ".applied"));
+  const current = await clean();
+  assert.equal((await clean(current.token)).apply, true);
+  assert.equal(readFileSync(f.command + ".applied", "utf8"), "yes");
+  await assert.rejects(clean(current.token));
+});
+
+test("project diagnosis uses the host workspace, respects disabled providers and retains nonzero JSON", async t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const c = connectionSchema.parse({ command: f.command, cc: false, grok: false, codexDaemon: false });
+  const handlers = new Map<string, Function>();
+  const stop = dashboard({
+    registerUsageSource() {},
+    handle(contract: { name: string }, fn: Function) { handlers.set(contract.name, fn); },
+  } as unknown as PluginServerContext, async () => c);
+  t.after(stop);
+  const events: any[] = [];
+  const ctx = { signal: new AbortController().signal, push: async (e: unknown) => { events.push(e); },
+    paseo: { workspaces: { ref: () => ({ refresh: async () => ({ id: "project", workspaceDirectory: f.dir }) }) } } };
+  const action = handlers.get(work.name)!;
+  assert.equal(work.input.safeParse({ workspaceId: "project", action: "doctor", cwd: "/" }).success, false);
+  assert.equal(links.input.safeParse({ workspaceId: "project", command: "echo" }).success, false);
+  await assert.rejects(action({ workspaceId: "different", action: "doctor" }, ctx));
+  await action({ workspaceId: "project", action: "doctor" }, ctx);
+  const trace = JSON.parse(readFileSync(f.command + ".trace", "utf8"));
+  assert.equal(trace.cwd, f.dir);
+  assert.deepEqual(trace.args, ["doctor", "--host", "default", "--backend", "codex", "--json", "--codex-direct"]);
+  assert.equal(events.at(-1).ok, false);
+  assert.equal(events.find(e => e.report).report.checks[0].detail, "sandbox");
+  assert.ok(!JSON.stringify(events).includes("private"));
+  c.codexMode = "full-access";
+  c.cc = true;
+  await action({ workspaceId: "project", action: "codex" }, ctx);
+  const lines = readFileSync(f.command + ".trace", "utf8").trim().split("\n");
+  assert.equal(lines.length, 2);
+  assert.deepEqual(JSON.parse(lines[1]).args, [...trace.args, "--codex-mode", "full-access"]);
+  await action({ workspaceId: "project", action: "codex", sessionMode: "read-only" }, ctx);
+  const session = JSON.parse(readFileSync(f.command + ".trace", "utf8").trim().split("\n").at(-1)!);
+  assert.deepEqual(session.args, [...trace.args, "--codex-mode", "read-only"]);
+  assert.equal(c.codexMode, "full-access");
+  writeFileSync(f.command + ".legacy", "");
+  await assert.rejects(action({ workspaceId: "project", action: "codex" }, ctx), /Update/);
+});
+
+test("subscriptions isolate active agents by workspace and host and report legacy workers", { timeout: 5000 }, async t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const handlers = new Map<string, Function>();
+  const stop = dashboard({
+    registerUsageSource() {},
+    handle(contract: { name: string }, fn: Function) { handlers.set(contract.name, fn); },
+  } as unknown as PluginServerContext, async () => connectionSchema.parse({ command: f.command }));
+  t.after(stop);
+  const snapshot = async (agentId?: string) => {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const events: { unavailable: boolean; connections: { id: string }[] }[] = [];
+    await handlers.get(links.name)!({ workspaceId: "p", agentId }, {
+      signal: controller.signal,
+      push: async (e: typeof events[number]) => { events.push(e); controller.abort(); },
+      paseo: { workspaces: { ref: () => ({ refresh: async () => ({ id: "p", workspaceDirectory: f.dir }) }) } },
+    });
+    assert.equal(events.length, 1);
+    return events[0];
+  };
+  assert.deepEqual((await snapshot()).connections.map(row => row.id), ["one", "two"]);
+  assert.deepEqual((await snapshot("agent2")).connections.map(row => row.id), ["two"]);
+  assert.deepEqual(await snapshot("other"), { unavailable: false, connections: [] });
+  writeFileSync(f.command + ".legacy", "");
+  assert.deepEqual(await snapshot(), { unavailable: true, connections: [] });
+});
+
+test("Codex permission defaults are explicit and scoped to Codex launches", () => {
+  const c = connectionSchema.parse({ command: process.execPath });
+  assert.equal(c.codexMode, "upstream");
+  assert.equal(connectionSchema.safeParse({ codexMode: "bogus" }).success, false);
+  for (const codexMode of ["read-only", "workspace-write", "agent", "full-access"] as const) {
+    assert.deepEqual(launch({ ...c, codexMode }, "codex").args, ["codex", "--daemon", "--mode", codexMode]);
+    assert.deepEqual(launch({ ...c, codexMode }, "cc").args, ["cc", "--daemon"]);
+    assert.deepEqual(launch({ ...c, codexMode }, "grok").args, ["grok", "--daemon"]);
+  }
+});
+
+test("full access requires a matching session and successful capability check, never retries on refusal", async () => {
+  const report: Report = { ok: false, version: "1", upstreams: [], checks: [
+    { name: "ssh", result: "ok", detail: "" },
+    { name: "codex sandbox", result: "fail", detail: "" },
+    { name: "codex full access", result: "ok", detail: "" },
+  ] };
+  const calls: string[] = [];
+  const target = { agent: { provider: ids.codex, mode: "read-only" }, async setMode(mode: string) { calls.push(mode); } };
+  assert.equal(canOfferFullAccess(report), true);
+  assert.equal(canOfferFullAccess({ ...report, checks: [...report.checks, { name: "codex account", result: "fail", detail: "" }] }), false);
+  assert.equal(canOfferFullAccess({ ...report, checks: report.checks.slice(0, 2) }), false);
+  await assert.rejects(confirmFullAccess(target, report, "agent"));
+  await assert.rejects(confirmFullAccess({ ...target, agent: { ...target.agent, provider: ids.cc } }, report, "read-only"));
+  assert.equal(calls.length, 0);
+  await confirmFullAccess(target, report, "read-only");
+  assert.deepEqual(calls, ["agent-full-access"]);
+  const denied = { ...target, async setMode(mode: string) { calls.push(mode); throw new Error("denied"); } };
+  await assert.rejects(confirmFullAccess(denied, report, "read-only"), /denied/);
+  assert.equal(calls.length, 2);
+});

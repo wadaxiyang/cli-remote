@@ -1,3 +1,4 @@
+import { acpMode, type CodexMode } from "./permissions";
 import { adapterProcess } from "../adapter";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { selfCmd } from "../platform";
 import { quote, type Frame } from "../wire";
 
-export function start(target: string) {
+export function start(target: string, permission?: CodexMode) {
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-acp-"));
   const shim = join(dir, "codex");
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
@@ -18,11 +19,13 @@ export function start(target: string) {
   // Never offer worker credentials or custom provider overrides to the adapter.
   for (const name of ["CODEX_CONFIG", "MODEL_PROVIDER", "DEFAULT_AUTH_REQUEST", "APP_SERVER_LOGS",
     "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "INITIAL_AGENT_MODE"]) delete env[name];
+  if (permission) env.INITIAL_AGENT_MODE = acpMode(permission);
   const { toClient, toAgent, shutdown, fromClient, fromAgent } = adapterProcess(
     command!, [...args, "--codex-acp"],
     // A same-named MCP on the center must not silently replace a worker tool.
     { ...env, DISABLE_MCP_CONFIG_FILTERING: "true", CODEX_PATH: shim, CODEX_ACP_PROMPT_SUGGESTIONS: "false", NO_BROWSER: "1" },
   );
+  const opening = new Set<Frame["id"]>();
   const creating = new Set<Frame["id"]>();
   const naming = new Map<Frame["id"], Frame>();
   fromClient(frame => {
@@ -35,6 +38,7 @@ export function start(target: string) {
       if (id != null) toClient({ jsonrpc: "2.0", id, error: { code: -32602, message: "unsupported operation or wrong project directory" } });
       return;
     }
+    if (permission && (method === "session/new" || method === "session/load")) opening.add(id);
     toAgent(frame);
   });
   fromAgent(frame => {
@@ -54,6 +58,10 @@ export function start(target: string) {
             for (const key of ["fork", "delete", "additionalDirectories"]) delete session[key];
           }
         }
+      }
+      if (opening.delete(id) && permission && !frame.error) {
+        const actual = result?.configOptions?.find((o: any) => o.category === "mode")?.currentValue ?? result?.modes?.currentModeId;
+        if (actual !== acpMode(permission)) return shutdown(new Error("Codex did not accept the selected mode: " + permission));
       }
       const reply = naming.get(id);
       if (reply) {

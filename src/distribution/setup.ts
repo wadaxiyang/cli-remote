@@ -31,11 +31,17 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
   if (previous?.role === "center") {
     throw new Error("this user serves as a center. Run cli-remote daemon uninstall when idle before switching to worker");
   }
+  const progress = (step: string) => {
+    if (!bind && process.env.CLI_REMOTE_PROGRESS === "1") console.error("cli-remote: stage " + step);
+  };
+  if (!selected) progress("release");
   if (!selected && standalone) await selectWorker(m.host, false);
   if (!m.lazy) {
+    progress("runtime");
     await checkCenter(m.host);
     await installRuntime(m.host);
   }
+  progress("verify");
   const center = await contact(m.host, bind ? localWorker() : undefined);
   if (bind) {
     saveMachine(m);
@@ -45,6 +51,7 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
     if (!center.centerId) console.error("cli-remote: update the center to enable worker registration");
     await printStatus(false, undefined, center);
   } else console.log("synced", pkg.version, "from", m.host);
+  progress("activate");
   await commitWorker(m.host);
 }
 

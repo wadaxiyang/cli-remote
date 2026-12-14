@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
-import { client } from "./client";
+import { client, connections } from "./client";
 import { daemonControl } from "./daemon";
 import { loopback } from "./loopback";
 
@@ -41,6 +41,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/grok-agent.ts"
       args: ["--no-env-file", join(import.meta.dir, "worker-mcp.ts")], env: [{ name: "FIXTURE_ID", value: "only-on-worker" }] }] };
     const first = await open(work, true);
     const { sessionId } = await first.call("session/new", params);
+    expect(connections(work, env)).toMatchObject([{ backend: "grok", state: "connected", transport: "daemon" }]);
     const prompt = (text: string) => ({ sessionId, prompt: [{ type: "text", text }] });
     const running = first.call("session/prompt", prompt("run"));
     for (let i = 0; i < 200 && !existsSync(join(work, "cwd.txt")); i++) await Bun.sleep(20);
