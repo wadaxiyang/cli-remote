@@ -4,9 +4,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLineParser, readLine } from "../wire";
-import { tunnel } from "../ssh";
+import { mcpGateway } from "./mcp";
+import { codexSsh } from "../ssh";
 
-export type Channel = { ssh: ChildProcessWithoutNullStreams; url: string; token: string };
+export type Channel = { ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout">; url: string; token: string; publish: (servers: Record<string, any>) => object };
 
 export async function connect(host: string, signal: AbortSignal, fail: (e: Error) => void): Promise<Channel> {
   signal.throwIfAborted();
@@ -53,14 +54,28 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
     });
   });
   worker.stdout.resume();
+  const mcp = mcpGateway(signal);
+  if (process.env.CLI_REMOTE_DAEMON === "on") {
+    const { connectRelay } = await import("./relay");
+    const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port }, signal, fail);
+    return {
+      ssh, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,
+      publish: servers => mcp.publish(servers, ssh.ports.mcp),
+    };
+  }
   // Let sshd allocate the port atomically. Only accept OpenSSH's confirmation
   // for this worker; a channel with no confirmation must time out.
   return new Promise((resolve, reject) => {
     signal.addEventListener("abort", () => reject(new Error("SSH tunnel closed")), { once: true });
-    const ssh = launch("ssh/app-server", tunnel(host, port), line => {
+    const ports = new Map<number, number>();
+    const ssh = launch("ssh/app-server", codexSsh(host, [port, mcp.port]), line => {
       const match = line.match(/^Allocated port (\d+) for remote forward to 127\.0\.0\.1:(\d+)$/);
-      if (match && Number(match[2]) === port) {
-        resolve({ ssh, url: `ws://127.0.0.1:${match[1]}`, token });
+      if (match) {
+        ports.set(Number(match[2]), Number(match[1]));
+        if (ports.has(port) && ports.has(mcp.port)) resolve({
+          ssh, url: `ws://127.0.0.1:${ports.get(port)}`, token,
+          publish: servers => mcp.publish(servers, ports.get(mcp.port)!),
+        });
       } else process.stderr.write(line + "\n");
     });
   });

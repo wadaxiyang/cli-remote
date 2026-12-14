@@ -1,10 +1,8 @@
 # cli-remote 的 Codex 接入方案
 
-Codex CLI 实验版已可从源码启动，见 [README](../README.md)。保留 Claude Code 和 Grok Build 的接入位置，等第二个后端落地再提取公共接口。各工作机独立管理会话，不做跨机器列表、迁移和接管。
+Codex CLI 实验版已可从源码启动，见 [README](../README.md)。Claude Code 和 Codex 共用本项目的 SSH、进程管理、MCP 工具桥接和守护进程。源码来源与维护方法见 [源码跟进记录](upstream.md)。
 
 ## 上游与边界
-
-沿用 [cc-remote 95f5d79](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2) 的 Bun、TypeScript、ACP 入口、可执行文件包装和 SSH 传输。以当前仓库根目录为实现位置，保留 `cc-remote/` 供比较。移植代码时保留 MIT 版权声明和许可文本，记录基线提交。运行和构建不依赖这个参考目录。
 
 | 组件 | 首轮验证版本 | 负责的行为 |
 | --- | --- | --- |
@@ -15,7 +13,7 @@ Codex CLI 实验版已可从源码启动，见 [README](../README.md)。保留 C
 
 首版终端入口沿用 cc-remote 的 ACP 用法。从项目根目录运行 `bun --no-env-file /path/to/cli-remote/src/main.ts codex --host A`，具体客户端兼容性待验证。原生 Codex TUI 直连属于另一种入口，不能把 ACP 的审批和会话验证结论直接套用过去。B 需要可运行的 Codex 二进制，当前直接依赖 `@openai/codex`，无须在 B 登录。打包要验证原生可执行文件的分发，单独编译 Bun 入口不会自动包含它。
 
-## 两条连接
+## 默认直连模式
 
 ```text
 工作机 B                                         中心机 A
@@ -25,7 +23,8 @@ codex-acp
     ↕ CODEX_PATH 启动 cli-remote 包装程序
 包装程序 ─── SSH 标准输入输出 / JSON-RPC ───────► codex app-server
                                                        │
-codex exec-server ◄──── SSH 反向转发 / WebSocket ──────┘
+codex exec-server ◄──── SSH 反向转发 / WebSocket ──────┤
+MCP 工具桥接      ◄──── SSH 反向转发 / HTTP ──────────┘
     ↕
 B 上的 shell、工作区和工具链
 ```
@@ -33,21 +32,26 @@ B 上的 shell、工作区和工具链
 1. B 通过 `--host`、`CLI_REMOTE_HOST`、配置文件依次解析主机。沿用 SSH 参数解析和保活。每次启动使用独立连接，禁用 ControlMaster 复用。用 `doctor` 查看 A 的版本信息、账号状态和 B 端执行器注册结果。版本一致性需另行确认。
 2. 为每个 app-server 进程启动独立的 B 端 `codex exec-server`，只监听随机回环端口，使用 `--ws-auth capability-token` 和仅当前用户可读的临时令牌文件。通过 SSH 反向转发让 A 的回环地址可达 B。转发失败时终止启动。由 sshd 动态分配端口，读取 OpenSSH 的端口分配提示。进程退出时关闭本次连接和转发。
 3. 将适配器的 `CODEX_PATH` 指向包装程序。包装程序在 A 运行 `CODEX_EXEC_SERVER_URL=none codex app-server --stdio`，保留受支持的启动参数。该设置在[已验证版本的默认环境提供器](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/exec-server/src/environment_provider.rs)中关闭默认执行环境，防止漏绑时使用 A 的 shell。只允许受支持的启动方式，不能把任意参数、B 的凭据或客户端 MCP 配置直接转交给 A。
-4. 捕获初始化成功响应后，通过独立请求 ID 调用 `environment/add`，传入转发地址和 `authBearerToken`，再用 `environment/info` 验证环境。成功前阻止工作请求。适配器 2.14.1 实测未单独发出 `initialized`，不能依赖收到该通知才执行注册。重启时重新注册，令牌不写入日志、会话镜像或重放队列。
-5. 在 `thread/start`、每次 `turn/start` 绑定当前 B 的执行环境和项目绝对路径。校验路径由 B 完成。恢复时根据本地索引查找路径，不能假定 `thread/resume` 已恢复执行环境。绑定失败时停止该轮。独立 `command/exec`、MCP、hooks、子代理、文件预览等功能需要逐项验证执行位置，未确认的入口先限制使用。
+4. 捕获初始化成功响应后，通过独立请求 ID 调用 `environment/add`，传入转发地址和 `authBearerToken`，再用 `environment/info` 验证环境。成功前阻止工作请求。适配器 2.14.1 实测未单独发出 `initialized`，不能依赖收到该通知才执行注册。重启时重新注册，令牌不写入日志或会话镜像。
+5. 在 `thread/start`、每次 `turn/start` 绑定当前 B 的执行环境和项目绝对路径。校验路径由 B 完成。恢复时根据本地索引查找路径，不能假定 `thread/resume` 已恢复执行环境。绑定失败时停止该轮。独立 `command/exec`、中心机预设的 MCP、hooks、子代理、文件预览等功能需要逐项验证执行位置，未确认的入口先限制使用。
 6. 由上游处理模型、工具调用和审批消息。保持原有权限设置，禁止为解决连接或沙箱问题自动提升权限。连接中断后保留线程 ID，重新建立两条连接再恢复，不能盲目重发上一轮指令。已完成会话的恢复和执行中断线续跑需要分别验收。
 
-## 从 cc-remote 移植
+## MCP 工具桥接
 
-| 原文件 | 处理方式 |
-| --- | --- |
-| `src/main.ts`、`src/platform.ts` | 从已有入口改名并加入后端选择。沿用主机配置、诊断、包装程序和子进程清理。把 `CLAUDE_CODE_EXECUTABLE` 换成 `CODEX_PATH`，启动上游 ACP 进程。 |
-| `src/ssh.ts`、`src/wire.ts` | 复用 `splitArgs`、shell 引用和行解析。分离 Claude 工作目录和历史上传逻辑，加入反向转发的建立与清理。 |
-| `src/options.ts`、`src/proxy.ts` | 保留启动配置与双向流代理的职责。Codex 分支仅处理注册、路径和环境绑定、会话归属等必要字段，普通事件透传。按固定版本的协议核对所需字段。 |
-| `src/sessions.ts` | 保留本地镜像的职责。使用上游 `item/completed` 事件，按中心机、工作机标识和项目保存本机索引及记录，避免直接写入 Codex 私有数据库。 |
-| `src/tools.ts`、`src/names.ts`、`src/prompt.ts`、`src/bridge.ts`、`src/mcp.ts`、`src/oauth.ts` | 留作 Claude 接入参考。Codex 优先使用原生执行器，不移植 Claude 工具定义、提示词和权限匹配器。 |
-| `src/channel.ts`、`src/daemon*.ts`、`src/spool.ts` | 第二阶段复用。原有协议只恢复标准输入输出，需同时恢复执行通道并验证不会重复执行。 |
-| `test/e2e/fakessh`、`test/e2e/client.ts`、探测与协议测试 | 从已有测试改起，隔离两端 HOME 和 CODEX_HOME，改用本地模拟模型。反向转发必须另做真实 SSH 测试。 |
+`src/codex/client.ts` 只接受 ACP 的 stdio 和 HTTP MCP 声明。适配器将声明转换为 `config.mcp_servers`，`src/codex/bridge.ts` 在转发 `thread/start` 和 `thread/resume` 前替换这些配置。原命令、环境变量和 HTTP 请求头保留在 B，A 只得到指向临时网关的回环 URL 和随机请求头。工具定义、输入和结果会传给 A。网关令牌仅在该进程存活期间有效。
+
+`src/codex/mcp.ts` 用 MCP SDK 的 Streamable HTTP 服务端处理握手，将每个会话绑定到一个服务。实际工具发现与调用由 `src/mcp/bridge.ts` 完成。stdio 在 B 的项目目录启动，HTTP 从 B 发出。仅桥接工具，不搬运 A 的用户设置、资源和提示模板。建议两个主机上的服务使用不同名称，避免配置冲突。
+
+## 守护模式
+
+`cli-remote daemon install` 在 A 安装同一入口生成的 `cli-remoted` 包装脚本。B 使用 `codex --daemon` 或 `CLI_REMOTE_DAEMON=on`。守护模式无需 `ssh -R`。不能连接到守护进程时会报告失败，不会改在 A 执行项目命令。
+
+1. `src/channel.ts` 经 SSH 连接 `cli-remoted attach`。A 的守护进程通过用户专用 Unix 套接字接入，按实例启动 Codex 中继及其 App Server。B 继续持有执行器和 MCP 网关。
+2. `src/codex/relay.ts` 在 A 维持两个回环监听端口。App Server 的标准输入输出、执行器 WebSocket 和 MCP HTTP 连接分开编号，通过同一条通道发送。B 只允许连接到本实例的两个工作机端口。
+3. 每个实例用独立的随机密钥，在进入序号队列前对 Codex 数据使用 AES-256-GCM。密钥随初始启动请求经 SSH 传递，SQLite 中仅缓存加密后的 Codex 输出。守护进程按实例限制缓存大小。Claude 仍使用其原生逐行回放协议。
+4. SSH 断开后，两端的中继和已有工具连接继续存活。重连时使用原实例 ID 和已收到的输出序号，按 A 确认的输入序号补发缺失数据，不另发模型请求。实例消失、发生序号缺口或所需输出已被清除时停止。主动关闭 ACP 会结束对应实例。
+
+守护模式只能处理 SSH 暂时中断。工具、模型请求和上游连接有各自的超时。工作机进程退出、守护进程重启、长时间离线时不能保证继续当前轮次，应先在原项目加载历史、核对副作用。
 
 ## 会话与额度
 
@@ -60,7 +64,7 @@ A 保存 Codex 原生线程。B 仅索引自身创建的线程，按工作机主
 在 Linux x86_64 上运行实际发布的适配器和两个 Codex 进程，隔离 HOME 和 CODEX_HOME，使用本地模拟 Responses 服务。测试不使用真实订阅。
 
 - `bun test` 运行协议与隔离测试、SSH 失败测试以及模拟 SSH 的端到端测试。`CLI_REMOTE_TEST_SSH=1 bun test` 将端到端测试切换为临时 OpenSSH 服务。两种模式都通过了 `doctor`、新建、审批允许与拒绝、主动取消、文本记录、重启后列举和加载会话。握手期间的断线和转发失败由单独的模拟测试覆盖。
-- 测试使用 `workspace-write` 模式并通过 `exec_command` 调用 `apply_patch`。观察到 `thread/resume` 的 `environments` 为空，因此在每次 `turn/start` 重新指定工作机。批准补丁后完成回复共调用两次模拟模型，拒绝补丁和中途取消各一次。`doctor` 没有请求模型。上游自动审批可能产生额外请求。
+- 测试使用 `workspace-write` 模式并通过 `exec_command` 调用 `apply_patch`。观察到 `thread/resume` 的 `environments` 为空，因此在每次 `turn/start` 重新指定工作机。批准补丁、调用一次 MCP 并完成回复共请求模拟模型三次，拒绝补丁和中途取消各一次。模拟模型收到首个请求时中断 SSH，恢复后确认补丁和 MCP 工具完成，工具写入只有一次。两种连接模式的请求数一致。`doctor` 没有请求模型。上游自动审批可能产生额外请求。
 - 回环测试的两端共享同一文件系统，补丁落盘不足以证明异机执行位置。当前环境限制了 bubblewrap 的命名空间操作，受限 Shell 尚未通过。不要通过自动放宽沙箱来解决此问题。
 
-下一步用真实双机验证仅 B 存在的项目路径、受限 Shell 的主机身份、文件读写、审批、同路径不同工作机和执行中断线。暂不自动续跑。后续再验证可选守护进程和发布包。升级时用 `codex app-server generate-json-schema --experimental` 对比依赖的字段并重复上述测试。暂不维护上游 fork。
+下一步用真实双机验证仅 B 存在的项目路径、受限 Shell 的主机身份、文件读写、审批、同路径不同工作机和执行中断线。后续再验证长时间断线和发布包。升级时用 `codex app-server generate-json-schema --experimental` 对比依赖的字段并重复上述测试。暂不维护上游 fork。

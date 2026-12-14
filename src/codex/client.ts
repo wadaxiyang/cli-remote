@@ -1,0 +1,74 @@
+import { adapterProcess } from "../adapter";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, basename } from "node:path";
+import { randomUUID } from "node:crypto";
+import { selfCmd } from "../platform";
+import { quote, type Frame } from "../wire";
+
+export function start(target: string) {
+  const dir = mkdtempSync(join(tmpdir(), "cli-remote-acp-"));
+  const shim = join(dir, "codex");
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  const cmd = [...selfCmd(), "codex", "--host", target, "--app-server"];
+  writeFileSync(shim, `#!/bin/sh\nexec ${cmd.map(quote).join(" ")} "$@"\n`, { mode: 0o700 });
+
+  const env = { ...process.env };
+  // Never offer worker credentials or custom provider overrides to the adapter.
+  for (const name of ["CODEX_CONFIG", "MODEL_PROVIDER", "DEFAULT_AUTH_REQUEST", "APP_SERVER_LOGS",
+    "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "INITIAL_AGENT_MODE"]) delete env[name];
+  const { toClient, toAgent, shutdown, fromClient, fromAgent } = adapterProcess(
+    "node", [require.resolve("@agentclientprotocol/codex-acp")],
+    // A same-named MCP on the center must not silently replace a worker tool.
+    { ...env, DISABLE_MCP_CONFIG_FILTERING: "true", CODEX_PATH: shim, CODEX_ACP_PROMPT_SUGGESTIONS: "false", NO_BROWSER: "1" },
+  );
+  const creating = new Set<Frame["id"]>();
+  const naming = new Map<Frame["id"], Frame>();
+  fromClient(frame => {
+    const { method, id, params } = frame;
+    if (method === "session/new") creating.add(id);
+    if (method && (/^(authenticate|auth\/(login|logout)|authentication\/logout|logout|providers\/|_session\/(archive|unarchive|batch_get|list\/)|session\/(fork|delete))/.test(method) ||
+        params?.mcpServers?.some((server: any) => server.type && !["stdio", "http"].includes(server.type)) || params?.additionalDirectories?.length ||
+        (params?.cwd && params.cwd !== process.cwd()))) {
+      creating.delete(id);
+      if (id != null) toClient({ jsonrpc: "2.0", id, error: { code: -32602, message: "unsupported operation or wrong project directory" } });
+      return;
+    }
+    toAgent(frame);
+  });
+  fromAgent(frame => {
+    const { id, result } = frame;
+    if (id != null && !frame.method) {
+      // Advertise only supported ACP operations, keeping upstream extensions.
+      if (result?.protocolVersion) {
+        const caps = result.agentCapabilities ?? result.capabilities;
+        result.authMethods = [];
+        if (caps) {
+          if (caps.auth) delete caps.auth.logout;
+          delete caps.providers;
+          if (caps.mcpCapabilities) caps.mcpCapabilities.acp = false;
+          const session = caps.sessionCapabilities ?? caps.session;
+          if (session) {
+            if (session.mcp) delete session.mcp.acp;
+            for (const key of ["fork", "delete", "additionalDirectories"]) delete session[key];
+          }
+        }
+      }
+      const reply = naming.get(id);
+      if (reply) {
+        naming.delete(id);
+        if (frame.error) return shutdown(new Error("could not set local session title"));
+        return toClient(reply);
+      }
+      if (creating.delete(id) && result?.sessionId) {
+        // Set the title before the first prompt to avoid an auxiliary model turn.
+        const key = randomUUID();
+        naming.set(key, frame);
+        return toAgent({ jsonrpc: "2.0", id: key, method: "session/set_title", params: {
+          sessionId: result.sessionId, title: `${basename(process.cwd())} · ${new Date().toISOString()}`,
+        } });
+      }
+    }
+    toClient(frame);
+  });
+}

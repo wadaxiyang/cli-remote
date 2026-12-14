@@ -10,11 +10,10 @@ for (const forwarded of [false, true]) {
     writeFileSync(fake, `#!/bin/sh
 for arg in "$@"; do
   case "$arg" in
-    127.0.0.1:0:127.0.0.1:*) port=\${arg##*:} ;;
+    127.0.0.1:0:127.0.0.1:*) port=\${arg##*:}; if [ "${forwarded}" = true ]; then echo "Allocated port $port for remote forward to 127.0.0.1:$port" >&2; fi ;;
   esac
 done
-${forwarded ? `echo "Allocated port 34001 for remote forward to 127.0.0.1:$port" >&2
-read -r request || exit 42
+${forwarded ? `read -r request || exit 42
 echo received-initialize >&2` : ""}
 exit 255
 `, { mode: 0o700 });

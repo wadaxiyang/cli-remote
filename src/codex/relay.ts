@@ -1,0 +1,145 @@
+import { spawn } from "node:child_process";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createConnection, createServer, type Socket } from "node:net";
+import { PassThrough, type Readable, type Writable } from "node:stream";
+import { channel } from "../channel";
+import { createLineParser } from "../wire";
+
+type Service = "exec" | "mcp";
+type Ports = Record<Service, number>;
+type Packet =
+  | { type: "ready"; ports: Ports }
+  | { type: "open"; id: number; service: Service }
+  | { type: "data"; id: number; data: string }
+  | { type: "close"; id: number };
+
+// The daemon can spool traffic during a disconnect. Seal it before the
+// sequence queue so SQLite never receives plaintext RPC, WS headers or tokens.
+// The per-instance key travels only in the initial spawn over SSH.
+function link(input: Readable, output: Writable, key: Buffer, role: "center" | "worker",
+  rpc: Writable, signal: AbortSignal, control: (packet: Extract<Packet, { type: "ready" | "open" }>) => void,
+  fail: (error: Error) => void) {
+  const sockets = new Map<number, Socket>();
+  const outgoing = Buffer.from(role);
+  const incoming = Buffer.from(role === "center" ? "worker" : "center");
+
+  function send(packet: Packet) {
+    if (signal.aborted) return;
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(outgoing);
+    const data = cipher.update(JSON.stringify(packet));
+    output.write(Buffer.concat([iv, data, cipher.final(), cipher.getAuthTag()]).toString("base64") + "\n");
+  }
+  function forward(id: number, stream: Readable) {
+    stream.on("data", (data: Buffer) => {
+      for (let i = 0; i < data.length; i += 65536) {
+        send({ type: "data", id, data: data.subarray(i, i + 65536).toString("base64") });
+      }
+    });
+  }
+  function bind(id: number, socket: Socket) {
+    sockets.set(id, socket);
+    forward(id, socket);
+    socket.on("error", () => socket.destroy()).once("close", () => {
+      if (sockets.delete(id)) send({ type: "close", id });
+    });
+  }
+  const parser = createLineParser(line => {
+    if (signal.aborted) return;
+    try {
+      const frame = Buffer.from(line, "base64");
+      const cipher = createDecipheriv("aes-256-gcm", key, frame.subarray(0, 12))
+        .setAAD(incoming).setAuthTag(frame.subarray(-16));
+      const msg: Packet = JSON.parse(Buffer.concat([cipher.update(frame.subarray(12, -16)), cipher.final()]).toString());
+      if (msg.type === "data") {
+        const dest = msg.id === 0 ? rpc : sockets.get(msg.id);
+        dest?.write(Buffer.from(msg.data, "base64"));
+      } else if (msg.type === "close") {
+        sockets.get(msg.id)?.end();
+        sockets.delete(msg.id);
+      } else control(msg);
+    } catch { fail(new Error("invalid Codex relay packet")); }
+  }, fail, 256 * 1024);
+  input.on("data", parser.push).on("error", fail);
+  output.on("error", fail);
+  signal.addEventListener("abort", () => {
+    parser.stop();
+    for (const socket of sockets.values()) socket.destroy();
+    sockets.clear();
+  }, { once: true });
+  return { send, bind, forward };
+}
+
+// Center side. These two listening sockets and the app-server belong to the
+// daemon instance, so losing the SSH process doesn't tear down the WebSocket.
+export async function serveRelay() {
+  const key = Buffer.from(process.env.CLI_REMOTE_RELAY_KEY ?? "", "hex");
+  delete process.env.CLI_REMOTE_RELAY_KEY;
+  if (key.length !== 32) throw new Error("missing relay key");
+  const controller = new AbortController();
+  const app = spawn("codex", ["app-server", "--stdio"], {
+    env: { ...process.env, CODEX_EXEC_SERVER_URL: "none" }, stdio: ["pipe", "pipe", "inherit"],
+  });
+  function stop() {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    process.stdin.pause();
+    app.stdin.end();
+    app.kill();
+    setTimeout(() => app.kill("SIGKILL"), 1500).unref();
+  }
+  process.once("SIGTERM", stop).once("SIGINT", stop);
+  process.stdin.once("end", stop);
+  app.once("error", stop).once("close", stop);
+  app.stdin.on("error", stop);
+  const mux = link(process.stdin, process.stdout, key, "center", app.stdin, controller.signal, stop, stop);
+  mux.forward(0, app.stdout);
+  let index = 0;
+  function listen(service: Service) {
+    return new Promise<number>((resolve, reject) => {
+      const server = createServer(socket => {
+        const id = ++index;
+        mux.send({ type: "open", id, service });
+        mux.bind(id, socket);
+      });
+      server.maxConnections = 128;
+      controller.signal.addEventListener("abort", () => server.close(), { once: true });
+      server.once("error", reject).listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        if (address && typeof address !== "string") resolve(address.port);
+      });
+    });
+  }
+  try {
+    const [exec, mcp] = await Promise.all([listen("exec"), listen("mcp")]);
+    mux.send({ type: "ready", ports: { exec, mcp } });
+    await new Promise<void>(resolve => {
+      if (controller.signal.aborted) resolve();
+      else controller.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  } finally { stop(); }
+}
+
+export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, fail: (e: Error) => void) {
+  const key = randomBytes(32);
+  const remote = channel({
+    ssh, signal, steal: false,
+    spawn: { argv: ["cli-remoted", "codex-relay"], cwd: ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
+  });
+  const stdin = new PassThrough(), stdout = new PassThrough();
+  return new Promise<{ stdin: Writable; stdout: Readable; ports: Ports }>((resolve, reject) => {
+    function stop(error: Error) {
+      reject(error);
+      if (!signal.aborted) fail(error);
+    }
+    remote.on("error", stop);
+    remote.on("exit", () => stop(new Error("Codex daemon instance exited")));
+    const mux = link(remote.stdout!, remote.stdin!, key, "worker", stdout, signal, msg => {
+      if (msg.type === "ready") resolve({ stdin, stdout, ports: msg.ports });
+      else if (msg.type === "open" && (msg.service === "exec" || msg.service === "mcp")) {
+        mux.bind(msg.id, createConnection(local[msg.service], "127.0.0.1"));
+      } else stop(new Error("unexpected relay message"));
+    }, stop);
+    mux.forward(0, stdin);
+  });
+}

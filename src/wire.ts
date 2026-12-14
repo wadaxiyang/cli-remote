@@ -1,9 +1,30 @@
-// Adapted from AkaraChen/cc-remote@95f5d79, MIT (see LICENSE).
 import type { Readable } from "node:stream";
+
+export const PROTOCOL = 2;
 export const HANDSHAKE_MAX_BYTES = 64 * 1024;
 export const DEFAULT_SPOOL_BYTES = 64 * 1024 * 1024;
 export const REMOTE_PATH = `PATH="$HOME/.local/bin:$PATH"`;
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+export type SpawnSpec = { argv: string[]; cwd: string; env: Record<string, string> };
+export type ClientMsg =
+  | { type: "hello"; protocol: number; id: string; out: number; spawn?: SpawnSpec; steal?: boolean }
+  | { type: "in"; seq: number; line: string }
+  | { type: "close" };
+export type ServerMsg =
+  | { type: "ok"; protocol: number; in: number }
+  | { type: "error"; code: "gone" | "busy" | "refused"; message: string }
+  | { type: "out"; seq: number; line: string }
+  | { type: "ack_in"; seq: number }
+  | { type: "stderr"; text: string }
+  | { type: "exit"; code: number | null; signal: NodeJS.Signals | null };
+export type InstanceInfo = {
+  id: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
+  started: number; baseSeq: number; outSeq: number; inSeq: number; bytes: number;
+};
+export type Control = { version: true } | { status: true } | { kill: string } | { stop: true };
+export const encodeMsg = (msg: ClientMsg | ServerMsg): string => `${JSON.stringify(msg)}\n`;
+
 const stripCr = (b: Buffer, start: number, end: number) =>
   b.toString("utf8", start, end > start && b[end - 1] === 13 ? end - 1 : end);
 

@@ -1,0 +1,55 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pkg from "../package.json";
+import { quote } from "../src/wire";
+
+const root = join(import.meta.dir, "..");
+function run(args: string[], env: NodeJS.ProcessEnv = {}) {
+  return Bun.spawnSync([process.execPath, "--no-env-file", join(root, "src/main.ts"), ...args], {
+    env: { PATH: process.env.PATH, ...env }, stdin: "ignore",
+  });
+}
+
+test("both backends use the same CLI and daemon", () => {
+  expect(run(["cc", "--version"]).stdout.toString().trim()).toBe(pkg.version);
+  const shared = run(["daemon", "version"]).stdout.toString();
+  expect(run(["codex", "daemon", "version"]).stdout.toString()).toBe(shared);
+  expect(run(["claude", "daemon", "version"]).stdout.toString()).toContain("protocol 2");
+  expect(run(["codex", "--version"]).stdout.toString().trim()).toBe(pkg.version);
+});
+
+test("Claude resolves shared and legacy host settings and forwards --cli verbatim", () => {
+  const home = mkdtempSync(join(tmpdir(), "cli-remote-flags-"));
+  try {
+    const ssh = join(home, "mock ssh");
+    writeFileSync(ssh, `#!/bin/sh
+printf '%s\\n' "$2"
+exec sh -c "$3"
+`, { mode: 0o700 });
+    mkdirSync(join(home, ".local/bin"), { recursive: true });
+    writeFileSync(join(home, ".local/bin/claude"), '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 7\n', { mode: 0o700 });
+    const env = { HOME: home, CC_REMOTE_SSH: quote(ssh) };
+    const tail = ["--version", "--help", "--host", "ignored", "a b'c", "daemon"];
+    function check(host: string, extra = {}, flags: string[] = []) {
+      const result = run(["cc", ...flags, "--cli", ...tail], { ...env, ...extra });
+      expect(result.exitCode, result.stderr.toString()).toBe(7);
+      expect(result.stdout.toString().trim().split("\n")).toEqual([host, ...tail]);
+    }
+    for (const name of ["cc-remote", "cli-remote"]) {
+      mkdirSync(join(home, ".config", name), { recursive: true });
+      writeFileSync(join(home, ".config", name, "host"), name + "\n");
+      check(name);
+    }
+    check("legacy", { CC_REMOTE_HOST: "legacy" });
+    const shared = { CC_REMOTE_HOST: "legacy", CLI_REMOTE_HOST: "shared" };
+    check("shared", shared);
+    check("flag", shared, ["--host=flag"]);
+    expect(run(["cc", "--host=-bad", "doctor"], env).exitCode).toBe(1);
+    expect(run(["codex", "doctor"], { CC_REMOTE_HOST: "legacy", HOME: join(home, "empty") })
+      .stderr.toString()).toContain("missing SSH host");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

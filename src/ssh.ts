@@ -1,4 +1,5 @@
-// Adapted from AkaraChen/cc-remote@95f5d79, MIT (see LICENSE).
+import { userInfo } from "node:os";
+import { WINDOWS } from "./platform";
 import { REMOTE_PATH } from "./wire";
 
 /** Splits a shell-style command string into argv tokens, honoring quotes, escapes, and Windows paths. */
@@ -23,16 +24,44 @@ export function splitArgs(input: string): string[] {
 }
 
 const KEEPALIVE = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
+const SSH_VALUE_OPTS = new Set("BbcDEeFIiJLlmOopQRSWw");
+const muxFlags = () => ["-o", "ControlMaster=auto", "-o", `ControlPath=/tmp/cli-remote-${userInfo().uid}-%C`, "-o", "ControlPersist=10m"];
+
+function hasMuxFlag(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") break;
+    if (!a.startsWith("-") || a === "-") continue;
+    for (let j = 1; j < a.length; j++) {
+      const ch = a[j]!;
+      if (ch === "M" || ch === "S") return true;
+      if (ch === "o") {
+        if (/^control(master|path)[\s=]/i.test((j + 1 < a.length ? a.slice(j + 1) : args[++i] ?? "").trim())) return true;
+        break;
+      }
+      if (SSH_VALUE_OPTS.has(ch)) { if (j + 1 === a.length) i++; break; }
+    }
+  }
+  return false;
+}
+
+/** The ssh command, like rsync's RSYNC_RSH, plus keepalives and connection multiplexing when appropriate. */
+export const rsh = () => {
+  const command = Bun.env.CLI_REMOTE_SSH || Bun.env.CC_REMOTE_SSH;
+  const custom = command ? splitArgs(command) : undefined;
+  if (!custom?.length) return WINDOWS ? ["ssh", ...KEEPALIVE] : ["ssh", ...muxFlags(), ...KEEPALIVE];
+  if (!/^ssh(\.exe)?$/i.test(custom[0]!.split(/[\\/]/).pop()!)) return custom;
+  return [...custom, ...(!WINDOWS && !hasMuxFlag(custom.slice(1)) ? muxFlags() : []), ...KEEPALIVE];
+};
 
 // A private connection ties -R lifetime to this app-server, even with ControlPersist in ssh_config.
-export function tunnel(host: string, localPort: number) {
-  if (!host || /^-|[\s\x00-\x1f]/.test(host)) throw new Error("invalid SSH host");
+export function codexSsh(host: string, ports: number[] = []) {
   const command = splitArgs(process.env.CLI_REMOTE_SSH || "ssh");
   if (!command.length) throw new Error("empty CLI_REMOTE_SSH");
   return [
     ...command, "-T", "-S", "none", "-o", "ControlMaster=no", "-o", "BatchMode=yes",
     "-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=INFO", ...KEEPALIVE,
-    "-R", `127.0.0.1:0:127.0.0.1:${localPort}`, host,
-    `${REMOTE_PATH}; export PATH; exec env CODEX_EXEC_SERVER_URL=none codex app-server --stdio`,
+    ...ports.flatMap(port => ["-R", `127.0.0.1:0:127.0.0.1:${port}`]), host,
+    ...(ports.length ? [`${REMOTE_PATH}; export PATH; exec env CODEX_EXEC_SERVER_URL=none codex app-server --stdio`] : []),
   ];
 }

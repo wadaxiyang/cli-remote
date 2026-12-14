@@ -2,9 +2,9 @@
 
 **在中心机登录各家的官方编程 Agent，在项目所在的工作机上读写文件、执行命令。**
 
-cli-remote 基于 [cc-remote](https://github.com/AkaraChen/cc-remote) 扩展，计划让 Codex CLI、Claude Code 和 Grok Build 通过同一套 SSH 连接方式接入 [Agent Client Protocol（ACP）](https://github.com/agentclientprotocol/agent-client-protocol) 客户端。你可以从同一个界面选择不同的 Agent，让各家官方 CLI 负责账号认证、模型请求、工具调度和上下文管理。
+cli-remote 是一个独立的 CLI，通过 SSH 把 Codex CLI 和 Claude Code 接入 [Agent Client Protocol（ACP）](https://github.com/agentclientprotocol/agent-client-protocol) 客户端。把两个后端分别注册为 Agent，就可以在同一个项目中分别使用它们。各家官方 CLI 负责认证、模型请求、工具调度和上下文管理。
 
-> **当前进度**　Codex CLI 已有可从源码运行的实验版 ACP 入口。已用真实 OpenSSH 回环和模拟模型验证主要流程。异机文件系统、受限 Shell 和真实订阅仍待验收。Claude Code、Grok Build 和 Paseo 插件尚未接入。
+> **当前进度**　两个后端均可从源码启动，已用真实 OpenSSH 回环、真实 CLI 和模拟模型验证。异机文件系统、Codex 受限 Shell 和真实订阅仍待验收。Grok Build 和 Paseo 插件尚未接入。
 
 ## 工作方式
 
@@ -25,48 +25,109 @@ Paseo Daemon / acpc / Zed
 - **工作机**是项目实际所在的机器。使用 [Paseo](https://github.com/getpaseo/paseo) 时，它是运行 Paseo Daemon 的主机，手机或桌面端可以只负责交互。还计划支持 [acpc](https://github.com/AkaraChen/acpc) 和 Zed 等 ACP 客户端。
 - **数据与会话**按工作机和项目保存本地记录，支持从原工作机恢复。中心机仍可能保存原生会话，提示词、读取的代码片段和命令输出会经过中心机，并可能发给模型服务。项目无需整体复制到中心机。
 
-## 试用 Codex
+## 快速开始
 
-中心机 A 需要已登录的 Codex CLI 0.177.4。请直接在 A 上运行 `codex login`。确保非交互 SSH 能找到 `codex`，启动器会在远端 PATH 开头加入 `~/.local/bin`。工作机 B 需要 Node.js、Bun 和 OpenSSH 客户端，已测试 Linux x86_64、Node.js 22.23.4、Bun 1.4.5。工作机的 Codex 执行器由本仓库依赖提供，无需登录。
+工作机 B 需要 Bun、OpenSSH 客户端和非交互 SSH 访问权限。Codex 还需要 Node.js。已测试 Linux x86_64、Bun 1.4.5 和 Node.js 22.23.4。没有全局 Bun 时，可以把下方 Shell 命令中的 `bun` 换成 `npx --yes bun@1.4.5`。
 
-B 需要能以批处理方式连接 A，且 A 允许 SSH 反向端口转发。下方的 `devbox` 是 A 的 SSH 别名。请将项目路径替换成 B 上要操作的目录。若只有 Node.js 和 npm，可把下方 Shell 命令中的 `bun` 换成 `npx --yes bun@1.4.5`。
+在中心机 A 上安装并登录要用的 CLI，确保非交互 SSH 能找到它。两个后端都会在远端 PATH 开头加入 `~/.local/bin`。以下示例用 `devbox` 作为 A 的 SSH 别名。
+
+| 后端 | A 上的准备 | 连接要求 |
+| --- | --- | --- |
+| `codex` | Codex CLI 0.177.4，运行 `codex login` | 默认使用 SSH 反向转发，需保留端口分配提示。守护模式只需要 SSH 标准输入输出 |
+| `cc` 或 `claude` | Claude Code ≥ 2.1.248，运行 `claude auth login` | 普通 SSH 即可，可选用本项目的重连守护进程 |
 
 ```sh
-# 在 cli-remote 仓库根目录安装
+# 在 B 上的 cli-remote 仓库根目录安装两个后端
 bun install --frozen-lockfile
 entry="$PWD/src/main.ts"
 
-# 在工作项目中检查连接、执行目录和中心机账号，不向模型发送提示词
+# 切到实际工作项目，按需检查对应后端
 cd /path/to/project
 bun --no-env-file "$entry" codex --host devbox doctor
+bun --no-env-file "$entry" cc --host devbox doctor
 ```
 
-检查通过后，在 ACP 客户端中配置以下启动命令，工作目录设为 **B 上的项目根目录**。启动后通过标准输入输出收发 ACP 消息。当前入口不提供 Codex 交互式终端界面。
+在 ACP 客户端中分别添加以下两个命令，将启动目录设为 **B 上的项目根目录**。两个进程都通过标准输入输出收发 ACP 消息。每个进程服务一个项目，客户端传入的 `cwd` 须与启动目录一致。
+
+```sh
+bun --no-env-file /absolute/path/to/cli-remote/src/main.ts codex --host devbox
+bun --no-env-file /absolute/path/to/cli-remote/src/main.ts cc --host devbox
+```
+
+主机按 `--host`、`CLI_REMOTE_HOST`、`~/.config/cli-remote/host` 的顺序读取。Claude 还在通用环境变量之后读取 `CC_REMOTE_HOST`，在通用配置文件之后读取 `~/.config/cc-remote/host`。可用 `CLI_REMOTE_SSH="ssh -p 2222"` 自定义命令。Claude 在未设置该变量时沿用 `CC_REMOTE_SSH`。
+
+### Claude Code
+
+`cc` 的实现来自 [cc-remote 0.2.1](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2)，现由本项目独立维护。只需安装 cli-remote。后续按 [源码跟进记录](docs/upstream.md) 选择性合并上游改动。
+
+```sh
+# --cli 之后的参数交给中心机上的 claude，命令在 A 上执行
+bun --no-env-file "$entry" cc --host devbox --cli --version
+bun --no-env-file "$entry" cc --host devbox --cli auth login
+
+```
+
+常规 ACP 模式支持工作机文件与 Shell 工具、MCP 桥接、审批和会话镜像。
+
+**工作机会话**　ACP 模式使用独立的工作机 `CLAUDE_CONFIG_DIR`，位于 `${XDG_STATE_HOME:-~/.local/state}/cli-remote/cc/<范围哈希>/`。哈希由 SSH 目标、工作机主机名和项目真实路径生成。会话镜像保留原生格式。恢复、分叉和删除要求本地存在对应记录。独立目录不会自动读取原有 Claude 用户目录中的会话、用户级 MCP 和审批设置。可通过 ACP 客户端传入 MCP，或使用上游支持的项目配置。
+
+### Codex CLI
+
+工作机的 Codex 执行器由本仓库依赖提供，无需登录。当前只提供 ACP 入口。暂不支持额外目录、会话分叉或删除。中心机已有的 MCP 和 hooks 可能在中心机运行，试用时请使用可信的独立配置。
+
+工作机将线程 ID 和已完成的用户、助手文本保存到 `${XDG_STATE_HOME:-~/.local/state}/cli-remote/codex/`，隔离方式与 Claude 相同。继续对话依赖中心机的原生线程。默认直连模式断开后，请先检查上一轮执行结果，再重新连接并加载会话。
+
+两个后端的本地记录均为明文，可能包含代码和敏感内容。
+
+### Codex 的 MCP 工具
+
+把 stdio 或 Streamable HTTP 服务放进 ACP 客户端的 `mcpServers`，新建和加载会话时都传入。以下是工作机上的 stdio 示例，替换为你信任的程序绝对路径。
 
 ```json
 {
-  "command": "bun",
-  "args": ["--no-env-file", "/absolute/path/to/cli-remote/src/main.ts", "codex", "--host", "devbox"]
+  "cwd": "/path/to/project",
+  "mcpServers": [
+    { "name": "project", "command": "/absolute/path/to/mcp-server", "args": [], "env": [] }
+  ]
 }
 ```
 
-- 主机配置按 `--host`、`CLI_REMOTE_HOST`、`~/.config/cli-remote/host` 的顺序读取。可用 `CLI_REMOTE_SSH="ssh -p 2222"` 自定义命令。请保留 OpenSSH 的端口分配提示，避免使用 `-q`。
-- 每个进程只处理一个项目，客户端传入的 `cwd` 须与启动目录一致。暂不支持额外目录、客户端 MCP、会话分叉或删除。中心机已有的 MCP 和 hooks 可能在中心机运行，试用时请使用可信的独立配置。
-- 工作机将线程 ID 和已完成的用户、助手文本保存到 `${XDG_STATE_HOME:-~/.local/state}/cli-remote/codex/`，按 SSH 目标、工作机主机名和项目真实路径隔离。记录为明文，可能包含代码和敏感内容。继续对话依赖中心机的原生线程。断线后重新连接并加载会话，请先检查上一轮执行结果。
+命令在工作机项目目录启动。HTTP 请求也由工作机发出。中心机只收到临时回环地址和该服务的临时访问令牌。工具定义、调用参数和返回结果会经过中心机，请勿让工具返回密钥。当前桥接工具列表和调用，尚未实现 MCP 资源、提示模板、SSE 及 MCP-over-ACP。
+
+### 可选的 SSH 断线重连
+
+在中心机 A 的 cli-remote 源码目录安装同一版本的依赖和守护进程。请保留该目录，包装脚本需要它。普通直连无需在 A 安装 cli-remote。
+
+```sh
+# 在 A 运行
+bun install --frozen-lockfile
+bun --no-env-file src/main.ts daemon install
+bun --no-env-file src/main.ts daemon status
+
+# 在 B 的工作项目中运行
+bun --no-env-file "$entry" codex --host devbox --daemon doctor
+bun --no-env-file "$entry" codex --host devbox --daemon
+```
+
+Codex 可在 ACP 启动参数中加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on`。Claude 默认探测 `cli-remoted`，设置 `CLI_REMOTE_DAEMON=off` 关闭。两者共用同一个服务。早期的 `cc-remoted` 与本项目独立。
+
+Linux 优先使用 systemd 用户服务，也可在安装时设置 `CLI_REMOTE_NO_SYSTEMD=1` 运行后台进程。管理命令在 A 上运行，支持 `daemon status`、`daemon kill <id>`、`daemon stop` 和 `daemon uninstall`。状态、套接字和回放缓存位于 `~/.cli-remote/`。
+
+重连只覆盖工作机进程和中心机进程仍存活时的 SSH 中断。默认保留断开的实例 30 分钟，每个实例的输出缓存上限为 64 MiB。超过期限、所需输出已被清除或守护进程重启时，重新加载历史会话并核实执行结果。程序不会自动重发整轮提示词。
 
 ## 后端与上游
 
 | 后端 | 复用的上游 | 接入方式与进度 |
 | --- | --- | --- |
 | **Codex CLI** | [codex-acp](https://github.com/agentclientprotocol/codex-acp) · [OpenAI Codex](https://github.com/openai/codex) | 工作机运行 ACP 适配器和官方 [Exec Server](https://github.com/openai/codex/tree/rust-v0.177.4/codex-rs/exec-server)，中心机运行 [App Server](https://learn.chatgpt.com/docs/app-server)。已用同机双进程和模拟模型验证部分流程，真实双机 SSH 与受限 Shell 待验收。 |
-| **Claude Code** | [cc-remote](https://github.com/AkaraChen/cc-remote) · [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) · [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) | 以 cc-remote 的行为为兼容基线，沿用其远端启动、工作机工具与 MCP 桥接、审批和会话镜像。待移植。 |
+| **Claude Code** | [cc-remote](https://github.com/AkaraChen/cc-remote) · [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) · [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) | 在 `src/claude/` 维护移植源码和配套 ACP 补丁。已验证 Shell 使用工作机环境、写入审批、拒绝、镜像与恢复。 |
 | **Grok Build** | [xai-org/grok-build](https://github.com/xai-org/grok-build) 的[官方 ACP 模式](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) | 复用 `grok agent stdio`。ACP 解决客户端通信，文件和命令能否在工作机执行仍需单独验证。 |
 
 公共部分沿用 cc-remote 的 TypeScript、Bun、SSH 传输和进程管理。协议以 ACP 官方规范与 Schema 为准，通用收发和类型优先使用 [ACP TypeScript SDK](https://github.com/agentclientprotocol/typescript-sdk)。Paseo 集成从 [cc-remote 的插件](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2/paseo-plugin) 起步，各后端分别注册为 Provider，界面和任务编排交给客户端。
 
 ## 范围
 
-- 预设会话标题并关闭提示建议，减少额外模型请求。保留上游审批策略，自动审批仍可能发起额外模型请求。具体额度消耗需要实测。
+- Codex 预设会话标题并关闭提示建议，减少额外模型请求。保留上游审批策略，自动审批仍可能发起额外模型请求。具体额度消耗需要实测。
 - 各后端独立维护原生会话。项目不做跨机器统一会话列表、迁移或接管，也不承诺在同一原生会话里跨厂商切换模型。
 - 项目不提供模型 API 网关、订阅池或跨厂商协议转换，不自建通用 Agent 循环和多端界面。
 

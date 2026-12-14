@@ -21,7 +21,7 @@ export class Bridge {
 
   constructor(
     private sessions: Sessions,
-    private channel: { url: string; token: string },
+    private channel: { url: string; token: string; publish?: (servers: Record<string, any>) => object },
     private remote: Send,
     private client: Send,
     private fail: (e: Error) => void,
@@ -58,7 +58,11 @@ export class Bridge {
     if (method === "thread/start" || method === "thread/resume") {
       if (p.path || p.history || p.ephemeral) return reject("unsupported thread source");
       if (method === "thread/resume" && !this.sessions.owns(p.threadId)) return reject("unknown workspace thread");
-      if (p.config?.mcp_servers && Object.keys(p.config.mcp_servers).length) return reject("client MCP unsupported");
+      if (p.config?.mcp_servers && Object.keys(p.config.mcp_servers).length) {
+        if (!this.channel.publish) return reject("worker MCP unavailable");
+        try { p.config.mcp_servers = this.channel.publish(p.config.mcp_servers); }
+        catch { return reject("unsupported MCP configuration"); }
+      }
       // The adapter trusts the selected directory locally. Don't transfer that
       // trust decision to a path with the same spelling on the SSH host.
       if (p.config) delete p.config.projects;

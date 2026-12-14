@@ -30,6 +30,7 @@ export async function serve(host: string, doctor: boolean) {
       if (frame.error) return stop(new Error("remote account check failed"));
       if (frame.id === 1) {
         console.log(`remote: ${frame.result.userAgent.split(" ")[0]} via ${host}`);
+        console.log("transport:", process.env.CLI_REMOTE_DAEMON === "on" ? "cli-remoted" : "SSH forwarding");
         console.log(`exec-server: authenticated, ${sessions.cwd}`);
         bridge.fromClient({ id: 2, method: "account/read", params: { refreshToken: false } });
       } else if (frame.id === 2) {

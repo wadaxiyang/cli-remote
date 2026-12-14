@@ -1,19 +1,13 @@
-import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { hostname } from "node:os";
-import { isAbsolute, join } from "node:path";
-import { home } from "../platform";
+import { appendFileSync, existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { workspaceState } from "../platform";
 
 // Only a thread created in this workspace can be resumed. The remote Codex
 // thread is authoritative; never import arbitrary IDs from the server list.
 export class Sessions {
   private readonly dir: string;
-  constructor(host: string, readonly cwd: string, machine = hostname(),
-    state = process.env.XDG_STATE_HOME || join(home, ".local/state")) {
-    if (!isAbsolute(cwd) || !statSync(cwd).isDirectory()) throw new Error("invalid project directory");
-    const scope = createHash("sha256").update(JSON.stringify([host, machine, realpathSync(cwd)])).digest("hex");
-    this.dir = join(state, "cli-remote", "codex", scope);
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+  constructor(host: string, readonly cwd: string, machine?: string, state?: string) {
+    this.dir = workspaceState("codex", host, cwd, machine, state);
   }
 
   ids() {
