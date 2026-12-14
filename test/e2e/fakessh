@@ -1,0 +1,25 @@
+#!/usr/bin/env node
+// Adapted from cc-remote/test/e2e/fakessh (MIT). A separate HOME plus a real
+// loopback TCP forward. No shell on the user's machine or external SSH target.
+import { spawn } from "node:child_process";
+import { createServer, connect } from "node:net";
+const args = process.argv.slice(2);
+const spec = args[args.indexOf("-R") + 1];
+const [, remotePort, , localPort] = spec.split(":");
+const home = process.env.FAKE_HOST_HOME;
+if (!home || args.at(-2) !== "fakehost" || remotePort !== "0" || !localPort) process.exit(42);
+const forward = createServer(remote => {
+  const local = connect(+localPort, "127.0.0.1");
+  local.on("error", () => remote.destroy());
+  remote.on("error", () => local.destroy());
+  remote.pipe(local).pipe(remote);
+});
+forward.listen(+remotePort, "127.0.0.1", () => {
+  console.error(`Allocated port ${forward.address().port} for remote forward to 127.0.0.1:${localPort}`);
+  const proc = spawn("sh", ["-c", args.at(-1)], {
+    cwd: home, stdio: "inherit",
+    env: { PATH: process.env.PATH, SHELL: "/bin/bash", HOME: home, CODEX_HOME: home, SIDE: "host" },
+  });
+  process.on("SIGTERM", () => proc.kill());
+  proc.on("exit", code => process.exit(code ?? 1));
+});

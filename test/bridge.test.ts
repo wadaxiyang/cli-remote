@@ -1,0 +1,102 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+import { Bridge } from "../src/codex/bridge";
+import { Sessions } from "../src/codex/sessions";
+import type { Frame } from "../src/wire";
+
+let dir: string;
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+function setup() {
+  dir = mkdtempSync(join(tmpdir(), "cli-remote-unit-"));
+  const sessions = new Sessions("center", dir, "worker", dir);
+  const remote: Frame[] = [], client: Frame[] = [], failures: string[] = [];
+  const bridge = new Bridge(sessions, { token: "test-secret", url: "ws://127.0.0.1:4321" },
+    f => remote.push(f), f => client.push(f), e => failures.push(e.message), () => {});
+  const send = bridge.fromClient, receive = bridge.fromServer;
+  send({ id: 0, method: "initialize", params: { capabilities: { other: true } } });
+  expect(remote[0]?.params?.capabilities).toEqual({ other: true, experimentalApi: true });
+  receive({ id: 0, result: {} });
+  expect(remote.at(-1)?.method).toBe("environment/add");
+  function register(path = dir) {
+    receive({ id: remote.at(-1)!.id, result: {} });
+    expect(remote.at(-1)?.method).toBe("environment/info");
+    receive({ id: remote.at(-1)!.id, result: { cwd: pathToFileURL(path).href } });
+  }
+  return { sessions, remote, client, failures, send, receive, register };
+}
+
+test("registration gates work and fails without leaking the channel token", () => {
+  const { send, receive, remote, client, failures } = setup();
+  expect(client).toBeEmpty();
+  send({ id: 1, method: "thread/start", params: {} });
+  expect(client[0]?.error).toBeDefined();
+  receive({ id: remote.at(-1)!.id, error: { message: "test-secret" } });
+  expect(failures).toEqual(["exec-server registration failed"]);
+  expect(JSON.stringify(client)).not.toContain("test-secret");
+});
+
+test("wrong execution directory never releases initialize", () => {
+  const { register, client, failures } = setup();
+  register(tmpdir());
+  expect(client).toBeEmpty();
+  expect(failures).toEqual(["work environment verification failed"]);
+});
+
+test("wrong thread environment cannot create a resumable session", () => {
+  const { register, send, receive, remote, failures, sessions } = setup();
+  register();
+  send({ id: 1, method: "thread/start", params: { cwd: dir, config: { projects: { x: {} } } } });
+  expect(remote.at(-1)?.params?.environments).toEqual([{ environmentId: "work", cwd: dir }]);
+  expect(remote.at(-1)?.params?.config).toEqual({});
+  receive({ id: 1, result: { thread: { id: "unbound", environments: [] } } });
+  expect(failures).toEqual(["wrong thread environment"]);
+  expect(sessions.ids()).toBeEmpty();
+});
+
+test("resume requires the requested thread and binds every turn", () => {
+  const { register, send, receive, remote, failures, sessions, client } = setup();
+  register();
+  for (const id of ["a", "b"]) sessions.record(id, { id });
+  send({ id: 1, method: "thread/resume", params: { threadId: "a" } });
+  receive({ id: 1, result: { thread: { id: "a", environments: [] } } });
+  for (const id of [2, 3]) {
+    send({ id, method: "turn/start", params: { threadId: "a", environments: [{ environmentId: "local" }] } });
+    expect(remote.at(-1)?.params?.environments).toEqual([{ environmentId: "work", cwd: dir }]);
+  }
+  send({ id: 4, method: "turn/start", params: { threadId: "a", cwd: tmpdir() } });
+  expect(client.at(-1)?.error).toBeDefined();
+  send({ id: 5, method: "thread/resume", params: { threadId: "a" } });
+  receive({ id: 5, result: { thread: { id: "b" } } });
+  expect(failures).toEqual(["wrong resumed thread"]);
+});
+
+test("scope includes host, machine and project, filtering both requests and events", () => {
+  const { register, send, receive, remote, client, sessions } = setup();
+  register();
+  send({ id: 1, method: "thread/list", params: {} });
+  expect(client.at(-1)?.result.data).toBeEmpty();
+  expect(remote.at(-1)?.method).toBe("environment/info");
+  sessions.record("mine", {});
+  expect(() => sessions.record("../other", {})).toThrow();
+  for (const other of [
+    new Sessions("center", dir, "another", dir),
+    new Sessions("center", tmpdir(), "worker", dir),
+    new Sessions("another", dir, "worker", dir),
+  ]) expect(other.owns("mine")).toBeFalse();
+  send({ id: 2, method: "thread/list", params: {} });
+  expect(remote.at(-1)?.params?.includedThreadIds).toEqual(["mine"]);
+  receive({ id: 2, result: { data: [{ id: "mine" }, { id: "foreign" }] } });
+  expect(client.at(-1)?.result.data).toEqual([{ id: "mine" }]);
+  const count = client.length;
+  receive({ method: "item/completed", params: { threadId: "foreign" } });
+  expect(client.length).toBe(count);
+  for (const method of ["thread/resume", "turn/start", "command/exec", "fs/readFile", "account/login/start"]) {
+    send({ id: 3, method, params: { threadId: "foreign" } });
+    expect(client.at(-1)?.error).toBeDefined();
+  }
+  expect(remote.at(-1)?.id).toBe(2);
+});

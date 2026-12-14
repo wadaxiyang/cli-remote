@@ -1,0 +1,67 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createLineParser, readLine } from "../wire";
+import { tunnel } from "../ssh";
+
+export type Channel = { ssh: ChildProcessWithoutNullStreams; url: string; token: string };
+
+export async function connect(host: string, signal: AbortSignal, fail: (e: Error) => void): Promise<Channel> {
+  signal.throwIfAborted();
+  const dir = mkdtempSync(join(tmpdir(), "cli-remote-exec-"));
+  const token = randomBytes(32).toString("hex");
+  const file = join(dir, "token");
+  const children = new Set<ChildProcessWithoutNullStreams>();
+  signal.addEventListener("abort", () => {
+    for (const child of children) {
+      child.stdin.end();
+      child.kill();
+      setTimeout(() => { if (children.has(child)) child.kill("SIGKILL"); }, 2000).unref();
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }, { once: true });
+
+  function launch(label: string, argv: string[], diagnostic?: (line: string) => void) {
+    signal.throwIfAborted();
+    const child = spawn(argv[0]!, argv.slice(1), { stdio: "pipe" });
+    children.add(child);
+    if (diagnostic) {
+      const lines = createLineParser(diagnostic, fail);
+      child.stderr.on("data", lines.push).on("end", lines.flush);
+    } else child.stderr.pipe(process.stderr, { end: false });
+    child.on("error", fail);
+    child.stdin.on("error", fail);
+    child.on("close", (code, sig) => {
+      children.delete(child);
+      if (!signal.aborted) fail(new Error(`${label} exited (${sig ?? code})`));
+    });
+    return child;
+  }
+
+  writeFileSync(file, token, { mode: 0o600 });
+  const worker = launch("exec-server", [
+    require.resolve("@openai/codex/bin/codex.js"), "exec-server",
+    "--listen", "ws://127.0.0.1:0", "--ws-auth", "capability-token", "--ws-token-file", file,
+  ]);
+  const port = await new Promise<number>((resolve, reject) => {
+    readLine(worker.stdout, (line) => {
+      const match = line?.match(/^ws:\/\/127\.0\.0\.1:(\d+)\/?$/);
+      if (!match) return reject(new Error("no loopback address from exec-server"));
+      resolve(Number(match[1]));
+    });
+  });
+  worker.stdout.resume();
+  // Let sshd allocate the port atomically. Only accept OpenSSH's confirmation
+  // for this worker; a channel with no confirmation must time out.
+  return new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("SSH tunnel closed")), { once: true });
+    const ssh = launch("ssh/app-server", tunnel(host, port), line => {
+      const match = line.match(/^Allocated port (\d+) for remote forward to 127\.0\.0\.1:(\d+)$/);
+      if (match && Number(match[2]) === port) {
+        resolve({ ssh, url: `ws://127.0.0.1:${match[1]}`, token });
+      } else process.stderr.write(line + "\n");
+    });
+  });
+}

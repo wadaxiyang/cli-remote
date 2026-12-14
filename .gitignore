@@ -1,1 +1,3 @@
 cc-remotte/*
+/node_modules/
+/dist/

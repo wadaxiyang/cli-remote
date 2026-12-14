@@ -1,0 +1,21 @@
+{
+  "name": "cli-remote",
+  "version": "0.1.0-dev",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "bin": { "cli-remote": "src/main.ts" },
+  "scripts": {
+    "start": "bun --no-env-file src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.14.1",
+    "@openai/codex": "0.177.4"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "typescript": "7.0.2"
+  }
+}
