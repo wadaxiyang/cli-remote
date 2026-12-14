@@ -12,7 +12,7 @@ export default function contribute(client: PluginClientContext) {
     id: "open-settings",
     title: "cli-remote: connection settings",
     icon: "Server",
-    keywords: ["codex", "claude", "remote", "ssh", "host"],
+    keywords: ["codex", "claude", "grok", "remote", "ssh", "host"],
     context: "global",
     onSelect({ openSettings }) {
       openSettings("connection");

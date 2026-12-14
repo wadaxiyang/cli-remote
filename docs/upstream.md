@@ -8,7 +8,7 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 | `src/ssh.ts`、`wire.ts` | 公共参数解析和协议在 `src/ssh.ts`、`wire.ts`。Claude 的探测、工作目录与会话上传在 `src/claude/ssh.ts`。Claude ACP 和 `doctor` 默认要求 `cli-remoted`，不自动回退到直连。 |
 | `src/options.ts`、`proxy.ts`、`tools.ts`、`names.ts`、`sessions.ts`、`prompt.ts`、`mcp.ts` | `src/claude/`。保留原生工具、会话和审批行为。 |
 | `src/bridge.ts`、`oauth.ts` | `src/mcp/`。两个后端共享本地 MCP 客户端和工具桥接。 |
-| `src/channel.ts`、`daemon*.ts`、`spool.ts` | 同名公共模块。程序、控制套接字、服务单元、工作目录使用 cli-remote 名称。Codex 另外使用 `src/codex/relay.ts`。 |
+| `src/channel.ts`、`daemon*.ts`、`spool.ts` | 同名公共模块。程序、控制套接字、服务单元、工作目录使用 cli-remote 名称。Codex 和 Grok 复用 `src/relay.ts`。 |
 | `patches/` | 根目录保留查询转换补丁，Bun 按锁定版本应用。 |
 | `test/*.test.ts`、`test/e2e/` | `test/claude/` 和 `test/e2e/`，适配本项目路径和命令，两个后端共享模拟 ACP 客户端和 SSH 回环环境。 |
 
@@ -25,7 +25,11 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 `src/usage/` 和 `paseo-plugin/server/usage.ts` 由本仓库维护。Claude Agent SDK 0.3.341 的用量方法仍为实验接口。升级时核对 `get_usage` 的 `skip_behaviors`、`rate_limits` 与模型周额度。Codex CLI 0.177.4 使用 App Server 的 `account/rateLimits/read`，按 `windowDurationMins` 识别周期。Paseo SDK 0.21.3 的 `registerUsageSource` 支持按后端注册，`fetch` 没有显式刷新参数。插件在成功读取后的缓存期内再次收到获取请求时，会要求中心机刷新。
 
-`test/e2e/usage.test.ts` 使用模拟厂商 CLI，验证守护进程、缓存、失败隔离、只返回周额度和同时返回两个周期。另以隔离的未登录环境检查 Claude Code 2.1.340 和 Codex CLI 0.177.4 的返回，以真实 Paseo Daemon 和模拟额度验证 `paseo usage` 和刷新。未使用真实订阅验收。
+`test/e2e/usage.test.ts` 使用模拟厂商 CLI，验证守护进程、缓存、失败隔离、只返回周额度和同时返回两个周期。另以隔离的未登录环境检查 Claude Code 2.1.340 和 Codex CLI 0.177.4 的返回，以真实 Paseo Daemon 和模拟额度验证 `paseo usage` 和刷新。另以真实 Claude 和 Codex 订阅验证双周期及单周额度，并使用 Paseo Daemon 验证三家用量展示。
+
+## Grok Build
+
+`src/grok/server.ts` 使用 `@agentclientprotocol/sdk@2.14.0` 的 AgentApp 和 ClientApp 对接官方 ACP。复用 `src/relay.ts`、`src/mcp/gateway.ts`、`src/sessions.ts` 和 `src/claude/tools.ts`。Paseo 复用命令式 Provider 和用量接口，Grok 额度来自 `grok usage --json`。支持范围及测试见 [Grok Build](grok.md#会话与升级)。
 
 ## 比对上游
 

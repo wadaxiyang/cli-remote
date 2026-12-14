@@ -40,14 +40,14 @@ B 上的 shell、工作区和工具链
 
 `src/codex/client.ts` 只接受 ACP 的 stdio 和 HTTP MCP 声明。适配器将声明转换为 `config.mcp_servers`，`src/codex/bridge.ts` 在转发 `thread/start` 和 `thread/resume` 前替换这些配置。原命令、环境变量和 HTTP 请求头保留在 B，A 只得到指向临时网关的回环 URL 和随机请求头。工具定义、输入和结果会传给 A。网关令牌仅在该进程存活期间有效。
 
-`src/codex/mcp.ts` 用 MCP SDK 的 Streamable HTTP 服务端处理握手，将每个会话绑定到一个服务。实际工具发现与调用由 `src/mcp/bridge.ts` 完成。stdio 在 B 的项目目录启动，HTTP 从 B 发出。仅桥接工具，不搬运 A 的用户设置、资源和提示模板。建议两个主机上的服务使用不同名称，避免配置冲突。
+`src/mcp/gateway.ts` 用 MCP SDK 的 Streamable HTTP 服务端处理握手，将每个会话绑定到一个服务。实际工具发现与调用由 `src/mcp/bridge.ts` 完成。stdio 在 B 的项目目录启动，HTTP 从 B 发出。仅桥接工具，不搬运 A 的用户设置、资源和提示模板。建议两个主机上的服务使用不同名称，避免配置冲突。
 
 ## 守护模式
 
 `cli-remote init center` 在 A 预取两个 Linux 架构的执行包，并安装由同一入口生成的 `cli-remoted` 包装脚本。B 使用 `codex --daemon` 或 `CLI_REMOTE_DAEMON=on`。守护模式无需 `ssh -R`。不能连接到守护进程时会报告失败，不会改在 A 执行项目命令。
 
 1. `src/channel.ts` 经 SSH 连接 `cli-remoted attach`。A 的守护进程通过用户专用 Unix 套接字接入，按实例启动 Codex 中继及其 App Server。B 继续持有执行器和 MCP 网关。
-2. `src/codex/relay.ts` 在 A 维持两个回环监听端口。App Server 的标准输入输出、执行器 WebSocket 和 MCP HTTP 连接分开编号，通过同一条通道发送。B 只允许连接到本实例的两个工作机端口。
+2. `src/relay.ts` 在 A 维持两个回环监听端口。App Server 的标准输入输出、执行器 WebSocket 和 MCP HTTP 连接分开编号，通过同一条通道发送。B 只允许连接到本实例的两个工作机端口。
 3. 每个实例用独立的随机密钥，在进入序号队列前对 Codex 数据使用 AES-256-GCM。密钥随初始启动请求经 SSH 传递，SQLite 中仅缓存加密后的 Codex 输出。守护进程按实例限制缓存大小。Claude 仍使用其原生逐行回放协议。
 4. SSH 断开后，两端的中继和已有工具连接继续存活。重连时使用原实例 ID 和已收到的输出序号，按 A 确认的输入序号补发缺失数据，不另发模型请求。实例消失、发生序号缺口或所需输出已被清除时停止。主动关闭 ACP 会结束对应实例。
 

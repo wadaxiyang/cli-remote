@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { Bridge } from "../src/codex/bridge";
-import { Sessions } from "../src/codex/sessions";
+import { Sessions } from "../src/sessions";
 import type { Frame } from "../src/wire";
 
 let dir: string;
@@ -12,7 +12,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 function setup() {
   dir = mkdtempSync(join(tmpdir(), "cli-remote-unit-"));
-  const sessions = new Sessions("center", dir, "worker", dir);
+  const sessions = new Sessions("codex", "center", dir, "worker", dir);
   const remote: Frame[] = [], client: Frame[] = [], failures: string[] = [];
   const bridge = new Bridge(sessions, { token: "test-secret", url: "ws://127.0.0.1:4321" },
     f => remote.push(f), f => client.push(f), e => failures.push(e.message), () => {});
@@ -83,9 +83,9 @@ test("scope includes host, machine and project, filtering both requests and even
   sessions.record("mine", {});
   expect(() => sessions.record("../other", {})).toThrow();
   for (const other of [
-    new Sessions("center", dir, "another", dir),
-    new Sessions("center", tmpdir(), "worker", dir),
-    new Sessions("another", dir, "worker", dir),
+    new Sessions("codex", "center", dir, "another", dir),
+    new Sessions("codex", "center", tmpdir(), "worker", dir),
+    new Sessions("codex", "another", dir, "worker", dir),
   ]) expect(other.owns("mine")).toBeFalse();
   send({ id: 2, method: "thread/list", params: {} });
   expect(remote.at(-1)?.params?.includedThreadIds).toEqual(["mine"]);

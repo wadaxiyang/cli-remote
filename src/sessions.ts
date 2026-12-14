@@ -1,13 +1,13 @@
 import { appendFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { workspaceState } from "../platform";
+import { workspaceState } from "./platform";
 
-// Only a thread created in this workspace can be resumed. The remote Codex
+// Only a thread created in this workspace can be resumed. The remote
 // thread is authoritative; never import arbitrary IDs from the server list.
 export class Sessions {
-  private readonly dir: string;
-  constructor(host: string, readonly cwd: string, machine?: string, state?: string) {
-    this.dir = workspaceState("codex", host, cwd, machine, state);
+  readonly dir: string;
+  constructor(backend: "codex" | "grok", host: string, readonly cwd: string, machine?: string, state?: string) {
+    this.dir = workspaceState(backend, host, cwd, machine, state);
   }
 
   ids() {

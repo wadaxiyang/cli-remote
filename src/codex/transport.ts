@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLineParser, readLine } from "../wire";
-import { mcpGateway } from "./mcp";
+import { mcpGateway } from "../mcp/gateway";
 import { codexBinary, codexEnv } from "../distribution/runtime";
 import { codexSsh } from "../ssh";
 
@@ -57,7 +57,7 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
   worker.stdout.resume();
   const mcp = mcpGateway(signal);
   if (process.env.CLI_REMOTE_DAEMON === "on") {
-    const { connectRelay } = await import("./relay");
+    const { connectRelay } = await import("../relay");
     const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port }, signal, fail);
     return {
       ssh, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,

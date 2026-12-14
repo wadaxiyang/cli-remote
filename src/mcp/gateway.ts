@@ -1,9 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { WebStandardStreamableHTTPServerTransport as Http } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { bridge, type Remote } from "../mcp/bridge";
+import { bridge, type Remote } from "./bridge";
 
 type Config = { command?: string; args?: string[]; env?: Record<string, string>; url?: string; http_headers?: Record<string, string> };
-type Route = { name: string; config: Remote; secret: string };
+type Factory = (signal: AbortSignal) => { connect(transport: Http): Promise<void> };
+type Guard = (method: string, params: Record<string, unknown>) => Promise<boolean>;
+type Route = { create: Factory; secret: string; guard?: Guard };
 type Session = { route: Route; transport: Http; controller: AbortController };
 
 // Codex ACP normalizes stdio and HTTP into config.mcp_servers. Keep the
@@ -20,17 +22,25 @@ export function mcpGateway(signal: AbortSignal) {
       if (id) {
         const session = sessions.get(id);
         if (session?.route !== route) return new Response(null, { status: 404 });
+        if (route.guard && request.method === "POST") {
+          const message = await request.clone().json() as { method: string; params?: Record<string, unknown> };
+          if (!message.method || !(await route.guard(message.method, message.params ?? {}))) {
+            return new Response(null, { status: 403 });
+          }
+        }
         return session.transport.handleRequest(request);
       }
       if (request.method !== "POST") return new Response(null, { status: 405 });
+      if (route.guard && (await request.clone().json() as { method: string }).method !== "initialize") {
+        return new Response(null, { status: 403 });
+      }
       const controller = new AbortController();
       const transport = new Http({
         sessionIdGenerator: randomUUID, enableJsonResponse: true,
         onsessioninitialized(id) { sessions.set(id, { route, controller, transport }); },
         onsessionclosed(id) { sessions.delete(id); controller.abort(); },
       });
-      const local = bridge(route.name, route.config, process.cwd(), controller.signal);
-      await local.instance.connect(transport);
+      await route.create(controller.signal).connect(transport);
       try {
         return await transport.handleRequest(request);
       } finally {
@@ -52,16 +62,20 @@ export function mcpGateway(signal: AbortSignal) {
     server.stop(true);
   }, { once: true });
 
+  function expose(remotePort: number, create: Factory, guard?: Guard) {
+    const path = "/" + randomUUID(), secret = randomBytes(32).toString("hex");
+    routes.set(path, { create, secret, guard });
+    return { url: `http://127.0.0.1:${remotePort}${path}`, http_headers: { "x-cli-remote-token": secret } };
+  }
+
   function publish(servers: Record<string, Config>, remotePort: number) {
     return Object.fromEntries(Object.entries(servers).map(([name, spec]) => {
       let config: Remote;
       if (spec.command && !spec.url) config = { type: "stdio", command: spec.command, args: spec.args, env: spec.env };
       else if (spec.url && !spec.command && /^https?:\/\//.test(spec.url)) config = { type: "http", url: spec.url, headers: spec.http_headers };
       else throw new Error("unsupported MCP transport");
-      const path = "/" + randomUUID(), secret = randomBytes(32).toString("hex");
-      routes.set(path, { name, config, secret });
-      return [name, { url: `http://127.0.0.1:${remotePort}${path}`, http_headers: { "x-cli-remote-token": secret } }];
+      return [name, expose(remotePort, signal => bridge(name, config, process.cwd(), signal).instance)];
     }));
   }
-  return { port: server.port!, publish };
+  return { port: server.port!, publish, expose };
 }

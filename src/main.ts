@@ -7,7 +7,8 @@ import { machine, validHost } from "./machine";
 const usage = `Usage: cli-remote init center
        cli-remote init worker --host <host> [--lazy]
        cli-remote status [--json [--host <host>]]
-       cli-remote usage [cc|codex] [--host <host>] [--json] [--refresh]
+       cli-remote usage [cc|codex|grok] [--host <host>] [--json] [--refresh]
+       cli-remote grok [--host <host>] [--daemon] [doctor]
        cli-remote codex [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] --cli <claude arguments...>
@@ -19,7 +20,7 @@ const usage = `Usage: cli-remote init center
 Run from the project directory. Default transport: ACP over stdio.
 "claude" is an alias for "cc". Claude ACP and doctor require cli-remoted by default.
 Set CLI_REMOTE_DAEMON=off for direct SSH diagnostics. cc --cli uses direct SSH.
-Codex defaults to SSH forwarding. Use --daemon or CLI_REMOTE_DAEMON=on to require cli-remoted.
+Grok requires cli-remoted. Codex defaults to SSH forwarding. Use --daemon or CLI_REMOTE_DAEMON=on to require cli-remoted.
 Host: --host, CLI_REMOTE_HOST, configured worker center, or ~/.config/cli-remote/host.
 Set CLI_REMOTE_SSH to override ssh (e.g. "ssh -p 2222").
 Claude also accepts CC_REMOTE_HOST, CC_REMOTE_SSH and ~/.config/cc-remote/host.`;
@@ -87,14 +88,14 @@ async function main(args: string[]) {
   if (backend === "--version" || backend === "-v") return console.log(pkg.version);
   if (backend === "prefetch") return (await import("./distribution/runtime")).serveRuntime(args, true);
   const cc = backend === "cc" || backend === "claude";
-  if (backend === "daemon" || ((cc || backend === "codex") && args[0] === "daemon")) {
+  if (backend === "daemon" || ((cc || backend === "codex" || backend === "grok") && args[0] === "daemon")) {
     if (backend !== "daemon") args.shift();
     if (["install", "runtime"].includes(args[0]) && machine()?.role === "worker") fail("run cli-remote init center first");
     if (args[0] === "release") return (await import("./distribution/release")).serveRelease(args.slice(1));
     if (standalone && !selected && args[0] !== "install") await (await import("./distribution/release")).selectCenter();
     process.exit(await (await import("./daemon-cli")).runDaemonCli(args));
   }
-  if (!cc && backend !== "codex") fail(usage);
+  if (!cc && backend !== "codex" && backend !== "grok") fail(usage);
 
   let flag: string | undefined;
   let mode: "acp" | "doctor" | "shim" | "serve" = "acp";
@@ -115,7 +116,7 @@ async function main(args: string[]) {
       } else if (ssh.daemonExplicitlyRequested()) fail("--cli uses direct SSH and cannot be combined with required daemon mode");
       process.exit(await ssh.runRemote(target, args, process.cwd()));
     } else if (cc && arg === "--serve") mode = "serve";
-    else if (!cc && arg === "--app-server" && args.length === 1 && args.shift() === "app-server") mode = "shim";
+    else if (backend === "codex" && arg === "--app-server" && args.length === 1 && args.shift() === "app-server") mode = "shim";
     else fail("unsupported arguments. See --help");
   }
 
@@ -124,6 +125,7 @@ async function main(args: string[]) {
       (!cc || (await import("./claude/ssh")).daemonEnabled())) {
     await (await import("./distribution/release")).selectWorker(target, cc);
   }
+  if (backend === "grok") return (await import("./grok/server")).serve(target, mode === "doctor");
   if (cc) {
     if (mode === "doctor") return (await import("./claude/server")).doctor(target);
     if (mode === "serve") return (await import("./claude/server")).serve(target);

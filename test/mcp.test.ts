@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { mcpGateway } from "../src/codex/mcp";
+import { mcpGateway } from "../src/mcp/gateway";
 
 test("Codex MCP proxy keeps worker secrets local and checks each session's endpoint", async () => {
   const signal = new AbortController();

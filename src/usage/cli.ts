@@ -42,7 +42,7 @@ const reasons = {
 };
 
 function display(backend: Backend, report: Report) {
-  const title = backend === "cc" ? "Claude Code" : "Codex";
+  const title = ({ cc: "Claude Code", codex: "Codex", grok: "Grok Build" })[backend];
   if (report.status !== "available") return title + " · " + reasons[report.reason];
   return [
     [title, report.plan, report.observedAt].filter(Boolean).join(" · "),
@@ -61,11 +61,11 @@ export async function printUsage(args: string[], resolveHost: (flag: string | un
     const arg = args.shift()!;
     if (arg === "--json") json = true;
     else if (arg === "--refresh") refresh = true;
-    else if (name === "all" && (arg === "cc" || arg === "codex" || arg === "claude")) name = arg === "claude" ? "cc" : arg;
+    else if (name === "all" && (arg === "cc" || arg === "codex" || arg === "grok" || arg === "claude")) name = arg === "claude" ? "cc" : arg;
     else if (flag === undefined && (arg === "--host" || arg.startsWith("--host="))) {
       flag = arg === "--host" ? args.shift() : arg.slice(7);
       if (!flag) throw new Error("--host requires a value");
-    } else throw new Error("usage: cli-remote usage [cc|codex] [--host <host>] [--json] [--refresh]");
+    } else throw new Error("usage: cli-remote usage [cc|codex|grok] [--host <host>] [--json] [--refresh]");
   }
   const data = !flag && machine()?.role === "center"
     ? await localUsage(name, refresh)

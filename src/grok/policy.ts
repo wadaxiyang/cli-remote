@@ -1,0 +1,25 @@
+import type { ChildProcessByStdio } from "node:child_process";
+import { PassThrough, type Readable, type Writable } from "node:stream";
+import { frames } from "../wire";
+
+// Answer Grok's blocking PreToolUse callback on the center, before the SSH
+// channel. An interrupted worker connection must never delay a denial.
+export function guardedOutput(app: ChildProcessByStdio<Writable, Readable, null>, stop: () => void) {
+  const output = new PassThrough();
+  frames(app.stdout, frame => {
+    if (frame.method !== "_x.ai/hooks/run") {
+      output.write(JSON.stringify(frame) + "\n");
+      return;
+    }
+    const p = frame.params;
+    const name = p?.toolName;
+    const allow = p?.hookCallbackId === "cli-remote" && p.hookEventName === "pre_tool_use" &&
+      typeof name === "string" && (/^(?:mcp__)?worker(?:_[a-zA-Z0-9-]+)?__/.test(name) ||
+        name === "GetDynamicTools" || name === "search_tool");
+    const result = allow ? { decision: "continue" } : {
+      decision: "deny", systemMessage: "Use MCP worker tools only. Local tools cannot access this project.",
+    };
+    app.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\n");
+  }, stop);
+  return output;
+}

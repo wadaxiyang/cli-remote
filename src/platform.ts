@@ -25,7 +25,7 @@ export function ancestors(cwd: string): string[] {
   return dirs;
 }
 
-export function workspaceState(backend: "codex" | "cc", host: string, cwd: string, machine = hostname(),
+export function workspaceState(backend: "codex" | "cc" | "grok", host: string, cwd: string, machine = hostname(),
   state = process.env.XDG_STATE_HOME || join(home, ".local/state")) {
   if (!isAbsolute(cwd) || !statSync(cwd).isDirectory()) throw new Error("invalid project directory");
   const scope = createHash("sha256").update(JSON.stringify([host, machine, realpathSync(cwd)])).digest("hex");

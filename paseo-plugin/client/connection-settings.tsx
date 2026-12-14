@@ -136,17 +136,10 @@ function Form({ theme, saved, saving, saveError, save }: FormProps) {
             />
           ))}
           <SettingsSwitch
-            label="Grok Build (Remote)"
-            hint="Not available yet"
-            disabled
-            value={false}
-            onValueChange={() => {}}
-          />
-          <SettingsSwitch
             label="Codex daemon mode"
             value={draft.codexDaemon}
             disabled={!draft.codex}
-            hint="Reconnect after SSH interruptions. Turning this off uses SSH reverse forwarding. Claude always uses the daemon."
+            hint="Reconnect after SSH interruptions. Turning this off uses SSH reverse forwarding. Claude and Grok always use the daemon."
             onValueChange={(codexDaemon) => setDraft((d) => ({ ...d, codexDaemon }))}
           />
           <SettingsAction
@@ -189,6 +182,7 @@ function Form({ theme, saved, saving, saveError, save }: FormProps) {
                   hint={
                     backend === "cc"
                       ? "Check Claude via cli-remoted."
+                      : backend === "grok" ? "Check Grok ACP and the worker MCP connection."
                       : "Check the account, executor and worker sandbox."
                   }
                   action={backend}

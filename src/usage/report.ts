@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { SDKControlGetUsageResponse } from "@anthropic-ai/claude-agent-sdk";
 
-export const backends = ["cc", "codex"] as const;
+export const backends = ["cc", "codex", "grok"] as const;
 export type Backend = typeof backends[number];
 export type Selection = Backend | "all";
 export const selected = (name: Selection): readonly Backend[] => name === "all" ? backends : [name];
@@ -112,4 +112,20 @@ export function codexReport(result: unknown): Report {
     }
   }
   return report(windows, rateLimits.planType ?? buckets.get("codex")?.planType);
+}
+
+const grokResponse = z.object({
+  status: z.string(), period: z.string().nullish(), plan: z.string().nullish(),
+  usedPercent: z.number().nullish(), resetsAt: z.string().nullish(),
+});
+
+export function grokReport(result: unknown): Report {
+  const data = grokResponse.parse(result);
+  const windows: Window[] = [];
+  if (data.status === "ok" && data.usedPercent != null) {
+    const weekly = data.period === "weekly";
+    add(windows, slug(data.period || "limit"), weekly ? "Weekly" : data.period || "Limit",
+      Number(data.usedPercent.toFixed(2)), data.resetsAt, weekly ? 604800 : undefined);
+  }
+  return report(windows, data.plan);
 }

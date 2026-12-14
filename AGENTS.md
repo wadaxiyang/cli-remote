@@ -4,7 +4,7 @@
 
 在工作机上通过 ACP 使用中心机已登录的官方编程 Agent。中心机运行厂商 CLI，工作机持有项目并执行项目工具。cli-remote 维护两端的连接、进程生命周期、执行环境绑定、审批传递和会话隔离。模型请求、认证刷新、上下文管理和 Agent 循环交给官方上游。
 
-先读 [README](README.md) 确认用户可见的行为和当前进度。Codex CLI 和 Claude Code 已接入，按 [Codex 接入方案](docs/codex.md) 验证双机执行。Claude Code 和公共传输层在本仓库独立维护。Grok Build 先验证执行位置。多个后端出现实际重复后再提取公共接口。
+先读 [README](README.md) 确认用户可见的行为和当前进度。Codex CLI、Claude Code 和 Grok Build 已接入，按 [Codex 接入方案](docs/codex.md) 验证双机执行。Claude Code 和公共传输层在本仓库独立维护。Grok Build 见[接入与验证](docs/grok.md)。多个后端出现实际重复后再提取公共接口。
 
 ## 上游基线
 
@@ -16,16 +16,16 @@
 | ACP 公共协议 | [agentclientprotocol/agent-client-protocol](https://github.com/agentclientprotocol/agent-client-protocol) · [agentclientprotocol/typescript-sdk](https://github.com/agentclientprotocol/typescript-sdk) | 前者提供协议与版本化 Schema。需要直接处理 ACP 时复用官方 `@agentclientprotocol/sdk`，cc-remote 锁定版本为 `2.14.0`。保留上游能力协商和扩展字段。 |
 | Claude Code | [agentclientprotocol/claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) · [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) | 对齐 cc-remote 的 `@agentclientprotocol/claude-agent-acp@0.117.1`、`@anthropic-ai/claude-agent-sdk@0.3.341` 及配套补丁。 |
 | Codex CLI | [agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp) · [openai/codex](https://github.com/openai/codex) | 原型组合为 `@agentclientprotocol/codex-acp@2.14.1` 与两端 `codex-cli 0.177.4`。复用 [App Server](https://learn.chatgpt.com/docs/app-server) 和实验性的 [Exec Server](https://github.com/openai/codex/tree/rust-v0.177.4/codex-rs/exec-server)。 |
-| Grok Build | [xai-org/grok-build](https://github.com/xai-org/grok-build) · [ACP 源码文档快照](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) | 首选官方 `grok agent stdio`。快照仅作接口参考，尚无双机验证版本。 |
+| Grok Build | [xai-org/grok-build](https://github.com/xai-org/grok-build) · [ACP 源码文档快照](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) | 官方 `grok agent --no-leader stdio`，Linux x64 双机验证版本为 2.0.21。以实际 ACP 能力协商为准。 |
 | 客户端集成 | [getpaseo/paseo](https://github.com/getpaseo/paseo) · [cc-remote/paseo-plugin](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2/paseo-plugin) | 保持标准 ACP 客户端可用。`paseo-plugin/` 独立维护，基于 `@getpaseo/plugin@0.21.3` 使用命令式 ACP Provider，保留项目目录隔离，不把 Paseo 设为核心运行依赖。 |
 
 ## 修改路径
 
 1. 只维护本项目源码。保留 MIT 版权声明。按 `docs/upstream.md` 比较新旧上游提交，记录采纳的改动和测试。不要将 cc-remote 恢复为依赖、子模块、嵌套检出或外部程序。
-2. 入口在 `src/main.ts`。共享代码在 `src/adapter.ts`、`platform.ts`、`wire.ts`、`ssh.ts`、`mcp/`、`channel.ts`、`daemon*.ts` 和 `spool.ts`。修改重连逻辑时同时验证两个后端。不得在重连时重新创建已确认的实例、跳过消息序号或重发已确认的输入。
+2. 入口在 `src/main.ts`。共享代码在 `src/adapter.ts`、`platform.ts`、`wire.ts`、`ssh.ts`、`mcp/`、`channel.ts`、`daemon*.ts` 和 `spool.ts`。修改重连逻辑时同时验证三个后端。不得在重连时重新创建已确认的实例、跳过消息序号或重发已确认的输入。
 3. Claude 由 `src/claude/server.ts` 通过 `setQueryOptionsTransform` 注册 `options.ts` 的 `remote`。保留文件与 Shell 工具替换、路径映射、权限、MCP 和会话镜像行为。根目录 `patches/` 中对 `claude-agent-acp@0.117.1` 的补丁由 Bun 应用。待上游提供等价的查询转换和权限语义后再移除。升级时核对 `test/claude/probe.test.ts` 和端到端审批。
-4. Codex 通过 `CODEX_PATH` 包装启动，在中心机运行 `codex app-server`，工作机运行 `codex exec-server`。区分客户端 ACP、App Server JSON-RPC 和执行通道。`codex exec` 是非交互任务入口。注册并检查执行环境后再开始任务，恢复后也要验证每一轮的目标环境。MCP 命令、环境变量和原服务凭据留在工作机。守护模式通过 `src/codex/relay.ts` 同时保持 RPC、执行和 MCP 连接。
-5. Grok 先验证新建、审批、取消与恢复，再验证读写、命令和工具的实际执行主机。仅通过 SSH 转发 ACP 标准输入输出不能证明执行已迁至工作机。
+4. Codex 通过 `CODEX_PATH` 包装启动，在中心机运行 `codex app-server`，工作机运行 `codex exec-server`。区分客户端 ACP、App Server JSON-RPC 和执行通道。`codex exec` 是非交互任务入口。注册并检查执行环境后再开始任务，恢复后也要验证每一轮的目标环境。MCP 命令、环境变量和原服务凭据留在工作机。守护模式通过 `src/relay.ts` 同时保持 RPC、执行和 MCP 连接。
+5. Grok 由 `src/grok/server.ts` 使用官方 ACP SDK 和工作机 MCP，`src/grok/policy.ts` 在中心机处理 PreToolUse。先验证新建、审批、取消与恢复，再验证读写、命令和工具的实际执行主机。仅通过 SSH 转发 ACP 标准输入输出不能证明执行已迁至工作机。
 
 ## 构建与分发
 

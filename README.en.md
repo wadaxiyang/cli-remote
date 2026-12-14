@@ -2,16 +2,16 @@
 
 [简体中文](README.md) | English
 
-**Sign in on one machine. Use Codex and Claude Code across your Linux servers.**
+**Sign in on one machine. Use Codex, Claude Code and Grok Build across your Linux servers.**
 
 cli-remote connects two machines over SSH. The **center** runs the official CLI, handles model requests, and maintains native sessions. The **worker** holds your project. Edits, tests, and Git commands run there with the project's own dependencies and toolchain.
 
-Multiple workers can share one center. Provider credentials stay on the center. Add Codex and Claude Code as separate agents in an editor or terminal client that supports the [Agent Client Protocol (ACP)](https://agentclientprotocol.com/).
+Multiple workers can share one center. Provider credentials stay on the center. Add Codex, Claude Code and Grok Build as separate agents in an editor or terminal client that supports the [Agent Client Protocol (ACP)](https://agentclientprotocol.com/).
 
 ```text
   Workstation                               Center
   ┌──────────────────────────┐              ┌──────────────────────────┐
-  │ ACP client               │              │ Codex CLI / Claude Code  │
+  │ ACP client               │              │ Codex / Claude / Grok    │
   │          ↕               │     SSH      │          ↕               │
   │ cli-remote               │ ◀──────────▶ │ cli-remote               │
   │          ↕               │              │          ↕               │
@@ -44,6 +44,7 @@ Install only the official CLIs you intend to use. Make sure the user service and
 | --- | --- | --- |
 | Codex CLI | `0.177.4` | `codex login` |
 | Claude Code | `2.1.248` or later | `claude auth login` |
+| Grok Build | `2.0.21` (tested) | `grok login` |
 
 ```sh
 cli-remote init center
@@ -61,7 +62,7 @@ ssh -o BatchMode=yes devbox true
 cli-remote init worker --host devbox
 ```
 
-The worker remembers its center and fetches the Codex execution package for its own architecture over SSH. If you only use Claude Code, append `--lazy` to the second command to defer the download until you first use Codex.
+The worker remembers its center and fetches the Codex execution package for its own architecture over SSH. If you only use Claude Code or Grok Build, append `--lazy` to the second command to defer the download until you first use Codex.
 
 ### 4. Check the connection from your project
 
@@ -71,6 +72,7 @@ Run the check for your chosen backend from the project root on the worker.
 | --- | --- | --- |
 | Codex with reconnect | `cli-remote codex --daemon doctor` | `cli-remote codex --daemon` |
 | Claude Code with reconnect by default | `cli-remote cc doctor` | `cli-remote cc` |
+| Grok Build with the daemon | `cli-remote grok doctor` | `cli-remote grok` |
 | Codex with SSH reverse forwarding | `cli-remote codex doctor` | `cli-remote codex` |
 
 In daemon mode, look for `transport: cli-remoted`. Codex also runs a sandbox check on the worker. If the OS blocks it, `doctor` exits with an error and reports the [sandbox diagnostics](docs/distribution.md#沙箱诊断).
@@ -85,7 +87,7 @@ paseo plugin install github:wadaxiyang/cli-remote:paseo-plugin
 paseo plugin ls cli-remote
 ```
 
-For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)** or **Codex (Remote)**. Both default to daemon mode.
+For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)**, **Codex (Remote)** or **Grok Build (Remote)**. All three default to daemon mode.
 
 Use **Settings → Plugins → cli-remote** to toggle providers, check connectivity, and sync updates. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).
 
@@ -109,19 +111,23 @@ For [custom agents in Zed](https://zed.dev/docs/ai/external-agents), merge the f
       "type": "custom",
       "command": "cli-remote",
       "args": ["cc"]
+    },
+    "Grok Build (remote)": {
+      "command": "cli-remote",
+      "args": ["grok"]
     }
   }
 }
 ```
 
-Choose **Codex (remote)** or **Claude Code (remote)** in the Agent panel to start a session. Each process serves one project. The client's `cwd` must match the directory where it starts the process.
+Choose **Codex (remote)**, **Claude Code (remote)** or **Grok Build (remote)** in the Agent panel to start a session. Each process serves one project. The client's `cwd` must match the directory where it starts the process.
 
 ## Common commands
 
 | Task | Where | Command |
 | --- | --- | --- |
 | Show usage, remaining quota and reset times | Either | `cli-remote usage` or `cli-remote usage --json` |
-| Bypass the center’s 60-second cache | Either | `cli-remote usage cc --refresh` or `cli-remote usage codex --refresh` |
+| Bypass the center’s 60-second cache | Either | `cli-remote usage grok --refresh` |
 | Show the role and saved center | Either | `cli-remote status` |
 | Use another center for one session | Worker | `cli-remote cc --host otherbox` |
 | List active instances | Center | `cli-remote daemon status` |
@@ -160,6 +166,6 @@ cli-remote maintains its own copy of the SSH transport, process management, and 
 | --- | --- |
 | Codex CLI | [codex-acp](https://github.com/agentclientprotocol/codex-acp) connects to [OpenAI Codex](https://github.com/openai/codex). The center runs App Server and the worker runs Exec Server. See the [design notes](docs/codex.md). |
 | Claude Code | [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) and the [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) handle sessions and tool dispatch. See the [upstream tracking notes](docs/upstream.md). |
-| Grok Build | Planned via the [official Grok Build ACP interface](https://github.com/xai-org/grok-build). Currently unavailable. |
+| Grok Build | [Grok Build](https://github.com/xai-org/grok-build) runs its official ACP agent on the center. The worker serves MCP tools through the encrypted daemon channel. [Integration notes (中文)](docs/grok.md). |
 
 [MIT License](LICENSE)

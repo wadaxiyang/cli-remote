@@ -2,13 +2,13 @@ import { spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { createConnection, createServer, type Socket } from "node:net";
 import { PassThrough, type Readable, type Writable } from "node:stream";
-import { channel } from "../channel";
-import { createLineParser } from "../wire";
+import { channel } from "./channel";
+import { createLineParser } from "./wire";
 
 type Service = "exec" | "mcp";
-type Ports = Record<Service, number>;
+type Ports = { exec?: number; mcp: number };
 type Packet =
-  | { type: "ready"; ports: Ports }
+  | { type: "ready"; ports: Ports; cwd?: string }
   | { type: "open"; id: number; service: Service }
   | { type: "data"; id: number; data: string }
   | { type: "close"; id: number };
@@ -58,7 +58,7 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
         sockets.get(msg.id)?.end();
         sockets.delete(msg.id);
       } else control(msg);
-    } catch { fail(new Error("invalid Codex relay packet")); }
+    } catch { fail(new Error("invalid relay packet")); }
   }, fail, 256 * 1024);
   input.on("data", parser.push).on("error", fail);
   output.on("error", fail);
@@ -70,14 +70,16 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
   return { send, bind, forward };
 }
 
-// Center side. These two listening sockets and the app-server belong to the
-// daemon instance, so losing the SSH process doesn't tear down the WebSocket.
-export async function serveRelay() {
+// The vendor process and loopback listeners belong to the daemon instance.
+// Grok needs only worker MCP. Codex also opens an execution channel.
+export async function serveRelay(grok = false) {
   const key = Buffer.from(process.env.CLI_REMOTE_RELAY_KEY ?? "", "hex");
   delete process.env.CLI_REMOTE_RELAY_KEY;
   if (key.length !== 32) throw new Error("missing relay key");
   const controller = new AbortController();
-  const app = spawn("codex", ["app-server", "--stdio"], {
+  const app = grok ? spawn("grok", ["agent", "--no-leader", "stdio"], {
+    stdio: ["pipe", "pipe", "ignore"],
+  }) : spawn("codex", ["app-server", "--stdio"], {
     env: { ...process.env, CODEX_EXEC_SERVER_URL: "none" }, stdio: ["pipe", "pipe", "inherit"],
   });
   function stop() {
@@ -93,7 +95,10 @@ export async function serveRelay() {
   app.once("error", stop).once("close", stop);
   app.stdin.on("error", stop);
   const mux = link(process.stdin, process.stdout, key, "center", app.stdin, controller.signal, stop, stop);
-  mux.forward(0, app.stdout);
+  if (grok) {
+    const { guardedOutput } = await import("./grok/policy");
+    mux.forward(0, guardedOutput(app, stop));
+  } else mux.forward(0, app.stdout);
   let index = 0;
   function listen(service: Service) {
     return new Promise<number>((resolve, reject) => {
@@ -111,8 +116,8 @@ export async function serveRelay() {
     });
   }
   try {
-    const [exec, mcp] = await Promise.all([listen("exec"), listen("mcp")]);
-    mux.send({ type: "ready", ports: { exec, mcp } });
+    const [exec, mcp] = await Promise.all([grok ? undefined : listen("exec"), listen("mcp")]);
+    mux.send({ type: "ready", ports: { exec, mcp }, cwd: grok ? process.cwd() : undefined });
     await new Promise<void>(resolve => {
       if (controller.signal.aborted) resolve();
       else controller.signal.addEventListener("abort", () => resolve(), { once: true });
@@ -120,24 +125,27 @@ export async function serveRelay() {
   } finally { stop(); }
 }
 
-export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, fail: (e: Error) => void) {
+export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, fail: (e: Error) => void, grokDir?: string) {
   const key = randomBytes(32);
   const remote = channel({
     ssh, signal, steal: false,
-    spawn: { argv: ["cli-remoted", "codex-relay"], cwd: ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
+    spawn: { argv: ["cli-remoted", grokDir ? "grok-relay" : "codex-relay"], cwd: grokDir ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
   });
   const stdin = new PassThrough(), stdout = new PassThrough();
-  return new Promise<{ stdin: Writable; stdout: Readable; ports: Ports }>((resolve, reject) => {
+  return new Promise<{ stdin: Writable; stdout: Readable; ports: Ports; cwd?: string }>((resolve, reject) => {
     function stop(error: Error) {
       reject(error);
       if (!signal.aborted) fail(error);
     }
     remote.on("error", stop);
-    remote.on("exit", () => stop(new Error("Codex daemon instance exited")));
+    remote.on("exit", () => stop(new Error(grokDir ? "Grok relay exited. Check the center cli-remoted version and grok login." : "Codex daemon instance exited")));
     const mux = link(remote.stdout!, remote.stdin!, key, "worker", stdout, signal, msg => {
-      if (msg.type === "ready") resolve({ stdin, stdout, ports: msg.ports });
-      else if (msg.type === "open" && (msg.service === "exec" || msg.service === "mcp")) {
-        mux.bind(msg.id, createConnection(local[msg.service], "127.0.0.1"));
+      if (msg.type === "ready") {
+        if (!msg.ports?.mcp || (local.exec && !msg.ports.exec)) return stop(new Error("missing relay port"));
+        resolve({ stdin, stdout, ports: msg.ports, cwd: msg.cwd });
+      }
+      else if (msg.type === "open" && ((msg.service === "exec" && local.exec) || msg.service === "mcp")) {
+        mux.bind(msg.id, createConnection(local[msg.service]!, "127.0.0.1"));
       } else stop(new Error("unexpected relay message"));
     }, stop);
     mux.forward(0, stdin);

@@ -42,8 +42,8 @@ cli-remote init worker --host devbox
 | Center host | 临时指定本插件使用的中心机。留空时沿用工作机配置。 |
 | SSH command | 可选，设置 `CLI_REMOTE_SSH`。端口和密钥建议放进 SSH 配置文件。 |
 | Worker executable | 默认从 PATH、`~/.local/bin` 和 `~/.bun/bin` 寻找 `cli-remote`，也可指定绝对路径。 |
-| Providers | 分别控制 Claude Code 和 Codex 的新会话。Grok Build 暂未接入。 |
-| Codex daemon mode | 默认开启。关闭后 Codex 改用 SSH 反向转发。Claude 始终通过守护进程运行。 |
+| Providers | 分别控制 Claude Code、Codex 和 [Grok Build](grok.md) 的新会话及额度展示。 |
+| Codex daemon mode | 默认开启。关闭后 Codex 改用 SSH 反向转发。Claude 和 Grok 始终通过守护进程运行。 |
 | Check | 中心机检查核对角色、协议和版本。各后端的检查在工作机用户主目录运行 `doctor`，项目目录仍需在实际会话中验证。 |
 | Sync | 仅已绑定的工作机可用。按插件指定的主机通过 SSH 同步 cli-remote，保留原绑定。启动文件版本与会话实际使用的签名版本可能不同。 |
 
@@ -54,6 +54,7 @@ paseo plugin ls cli-remote
 paseo plugin logs cli-remote
 paseo provider diagnostic cli-remote-cc
 paseo provider diagnostic cli-remote-codex
+paseo provider diagnostic cli-remote-grok
 ```
 
 若插件显示 `disabled`，请确认 Paseo 已启用第三方插件。若出现 `ACP connection closed`，请用运行 Paseo Daemon 的用户检查 `cli-remote status`、SSH 和相应后端的 `doctor`。诊断与同步需要本次插件配套的 cli-remote 版本。
@@ -65,15 +66,16 @@ paseo provider diagnostic cli-remote-codex
 ```sh
 cli-remote usage
 cli-remote usage cc
+cli-remote usage grok
 cli-remote usage codex --host devbox
 cli-remote usage --json
 cli-remote usage --refresh
 ```
 
 - 每个后端显示套餐名、读取时间、已用与剩余百分比，以及上游提供的重置时间。终端按本地时区显示重置时间。仅有周额度时只显示周额度，同时有 5 小时和一周两个周期时分别显示。模型或功能单独计量时可能还有额外的行。不同周期、模型和工作机之间的百分比不能相加。
-- 数据来自中心机登录账号。Claude 使用 Agent SDK 的实验性 `get_usage` 接口并跳过历史扫描，Codex 使用 App Server 的 `account/rateLimits/read`。查询不发送提示词，不创建项目任务。API Key、未登录、旧版 CLI 或不返回额度的订阅可能无法提供数据。
+- 数据来自中心机登录账号。Claude 使用 Agent SDK 的实验性 `get_usage` 接口并跳过历史扫描，Codex 使用 App Server 的 `account/rateLimits/read`，Grok Build 使用官方 `grok usage --json`。查询不发送提示词，不创建项目任务。API Key、未登录、旧版 CLI 或不返回额度的订阅可能无法提供数据。
 - 中心机按后端合并并发请求，成功结果在内存中最多缓存 60 秒，到达重置时间提前失效。切换账号后可用 `--refresh` 立即重查。Paseo 的 **Usage** 面板或 `paseo usage` 只列出插件已启用的远程后端，使用插件配置的主机和 SSH 设置。可在面板刷新或运行 `paseo usage --refresh`。
-- `--json` 按请求返回 `cc` 和/或 `codex`。当 `status` 为 `available` 时，`windows` 中包含 `usedPct`、`remainingPct` 和 `resetsAt`（UTC 或 `null`）。`observedAt` 是中心机读取时间。无法获取额度时返回 `unavailable` 或 `error` 和 `reason`。只要一个后端可用就退出 0，全部不可用时退出 1。连接失败时检查标准错误和 `cli-remote daemon status`。
+- `--json` 按请求返回 `cc`、`codex`、`grok` 中指定的后端，默认返回全部。当 `status` 为 `available` 时，`windows` 中包含 `usedPct`、`remainingPct` 和 `resetsAt`（UTC 或 `null`）。`observedAt` 是中心机读取时间。无法获取额度时返回 `unavailable` 或 `error` 和 `reason`。只要一个后端可用就退出 0，全部不可用时退出 1。连接失败时检查标准错误和 `cli-remote daemon status`。
 
 ## 守护进程与断线重连
 
@@ -94,6 +96,7 @@ cli-remote codex --daemon doctor
 ```
 
 - **Claude Code** 默认由守护进程启动 ACP 会话、辅助命令和版本检查。服务不可用时会报错，`auto` 也不会回退到直连。
+- **Grok Build** 始终通过守护模式运行，模型和历史由官方 CLI 管理，文件与命令通过 MCP 在工作机执行。详见 [Grok Build](grok.md)。
 - **Codex** 默认使用 SSH 反向转发，SSH 需要允许 `-R` 并保留端口分配提示。加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on` 即可启用守护模式，仅需 SSH 标准输入输出。
 
 重连要求两端进程仍在运行。中心机默认保留断开的实例 30 分钟，每个实例最多缓存 64 MiB 输出。超过期限、缺失回放数据、进程重启或直连模式中断时，请先检查工作区的实际更改，再加载历史会话。程序不会自动重发整轮提示词。
@@ -124,6 +127,8 @@ CLI_REMOTE_DAEMON=off cli-remote cc doctor
 **Claude Code** 在 `cc/<范围哈希>/` 使用独立的 `CLAUDE_CONFIG_DIR`。会话镜像保留原生格式。恢复、分叉和删除需要本地记录。独立目录不会自动读取原有 Claude 用户目录中的会话、用户级 MCP 和审批设置。可通过 ACP 客户端传入 MCP 或使用项目配置。
 
 **Codex** 在 `codex/<范围哈希>/` 保存线程 ID 及已完成的用户和助手文本。继续对话依赖中心机的原生线程。目前仅提供 ACP 入口，暂不支持额外目录、会话分叉或删除。为减少额外请求，cli-remote 预设会话标题并关闭提示建议。自动审批仍可能发起模型请求，具体用量取决于任务和上游行为。
+
+**Grok Build** 在 `grok/<范围哈希>/` 记录会话 ID 和创建时间。历史由中心机 Grok 保存并在加载时回放。
 
 ## Codex 的 MCP 工具
 

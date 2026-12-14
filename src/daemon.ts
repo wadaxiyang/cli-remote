@@ -252,7 +252,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
         return void send(socket, { type: "ack_in", seq: msg.seq });
       }
 
-      if (req.usage === "all" || req.usage === "cc" || req.usage === "codex") {
+      if (req.usage === "all" || req.usage === "cc" || req.usage === "codex" || req.usage === "grok") {
         parser.stop();
         querying = true;
         queries++;

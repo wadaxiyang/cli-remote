@@ -17,11 +17,12 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@agentclientprotocol/codex-acp": "2.14.1",
-    "@openai/codex": "0.177.4",
     "@agentclientprotocol/claude-agent-acp": "0.117.1",
+    "@agentclientprotocol/codex-acp": "2.14.1",
+    "@agentclientprotocol/sdk": "2.14.0",
     "@anthropic-ai/claude-agent-sdk": "0.3.341",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@openai/codex": "0.177.4",
     "diff": "9.0.0",
     "image-size": "2.3.0",
     "stable-hash": "0.0.6",

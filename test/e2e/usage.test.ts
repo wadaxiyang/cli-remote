@@ -28,6 +28,10 @@ test("worker and center share daemon quota readings, never prompts, credentials 
       writeFileSync(join(host, ".local/bin", name),
         `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$@"\n`, { mode: 0o700 });
     }
+    writeFileSync(join(host, ".local/bin/grok"), `#!/bin/sh
+[ "$1 $2" = "usage --json" ] || exit 1
+echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"resetsAt":null,"account":"private-account"}'
+`, { mode: 0o700 });
     if (real) ssh = await loopback(dir, host, path);
     const run = async (home: string, ...args: string[]) => {
       const child = Bun.spawn([...entry, "usage", ...args], {
@@ -47,6 +51,7 @@ test("worker and center share daemon quota readings, never prompts, credentials 
     expect(result.err).toBe("");
     expect(result.code).toBe(0);
     const { cc, codex } = JSON.parse(result.out);
+    expect(JSON.parse(result.out).grok.windows[0]).toMatchObject({ label: "Weekly", remainingPct: 56.63 });
     expect(cc.plan).toBe("max");
     expect(cc.windows.map((w: any) => w.remainingPct)).toEqual([79.8, 20, 0]);
     expect(codex.windows.map((w: any) => w.remainingPct)).toEqual([65, 0, 100]);

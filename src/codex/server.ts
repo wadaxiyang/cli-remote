@@ -1,6 +1,6 @@
 import { frames, type Frame } from "../wire";
 import { Bridge } from "./bridge";
-import { Sessions } from "./sessions";
+import { Sessions } from "../sessions";
 import { checkSandbox } from "./sandbox";
 import { connect } from "./transport";
 
@@ -20,7 +20,7 @@ export async function serve(host: string, doctor: boolean) {
   process.once("SIGTERM", () => stop()).once("SIGINT", () => stop());
   if (!doctor) process.stdin.once("end", () => stop());
   try {
-    const sessions = new Sessions(host, process.cwd());
+    const sessions = new Sessions("codex", host, process.cwd());
     const channel = await connect(host, controller.signal, stop);
     const bridge = new Bridge(sessions, channel,
       frame => channel.ssh.stdin.write(JSON.stringify(frame) + "\n"),

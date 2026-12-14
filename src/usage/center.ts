@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { spawn, execFile } from "node:child_process";
 import { join } from "node:path";
 import { home } from "../platform";
 import { createLineParser } from "../wire";
 import { serviceEnv } from "../daemon";
-import { claudeReport, codexReport, selected, type Backend, type Report, type Selection } from "./report";
+import { claudeReport, codexReport, grokReport, selected, type Backend, type Report, type Selection } from "./report";
 
 type Options = { binary: string; cwd: string; env: NodeJS.ProcessEnv; controller: AbortController };
 
@@ -60,7 +61,7 @@ function codex({ binary, cwd, env, controller }: Options): Promise<Report> {
 
 async function read(backend: Backend, cwd: string, controller: AbortController): Promise<Report> {
   const env = serviceEnv({ PATH: `${join(home, ".local/bin")}:${process.env.PATH ?? ""}` });
-  const binary = Bun.which(backend === "cc" ? "claude" : "codex", { PATH: env.PATH });
+  const binary = Bun.which(backend === "cc" ? "claude" : backend, { PATH: env.PATH });
   if (!binary) return { status: "error", reason: "missing_cli" };
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -68,6 +69,12 @@ async function read(backend: Backend, cwd: string, controller: AbortController):
     controller.abort();
   }, 12_000);
   try {
+    if (backend === "grok") {
+      const { stdout } = await promisify(execFile)(binary, ["usage", "--json"], {
+        cwd, env, signal: controller.signal, maxBuffer: 64 * 1024,
+      });
+      return grokReport(JSON.parse(stdout));
+    }
     return await (backend === "cc" ? claude : codex)({ binary, cwd, env, controller });
   } catch {
     // SDK errors and raw server frames may contain account data.

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Frame } from "../wire";
-import { Sessions } from "./sessions";
+import { Sessions } from "../sessions";
 
 type Send = (message: Frame) => void;
 type Id = NonNullable<Frame["id"]>;

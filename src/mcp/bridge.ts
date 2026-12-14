@@ -18,7 +18,7 @@ function transport(config: Remote, cwd: string, authProvider?: LocalOAuth) {
   return new StdioClientTransport({ command: config.command, args: config.args, env: { ...(process.env as Record<string, string>), ...config.env }, cwd, stderr: "inherit" });
 }
 
-export function bridge(name: string, config: Remote, cwd: string, signal?: AbortSignal) {
+export function bridge(name: string, config: Remote, cwd: string, signal?: AbortSignal, turn?: () => AbortSignal) {
   const auth = config.type === "http" || config.type === "sse"
     ? logins.get(config.url) ?? logins.set(config.url, new LocalOAuth(config.url, (config as { oauth?: OAuthOptions }).oauth)).get(config.url)
     : undefined;
@@ -66,7 +66,9 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
       login.done.then(() => connect()).then(() => server.server.sendToolListChanged(), (e) => console.error(`cli-remote: authorizing ${name} failed: ${(e as Error).message}`));
       return text(`Opened ${login.url.href} in the user's browser. If it did not open, ask the user to open that URL. Once they approve, the tools of ${name} become available; wait for the user to say they are done before using them.`);
     }
-    try { return await (await connect()).callTool(req.params); } catch (e) {
+    const current = turn?.();
+    current?.throwIfAborted();
+    try { return await (await connect()).callTool(req.params, undefined, { signal: current }); } catch (e) {
       if (!(e instanceof UnauthorizedError)) throw e;
       client?.then((c) => c.close()).catch(() => {});
       client = undefined;

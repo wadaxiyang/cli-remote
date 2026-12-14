@@ -130,7 +130,7 @@ function defineTool<Schema extends Record<string, z.ZodType>>(
   handler: (args: z.infer<z.ZodObject<Schema>>, ws: Workspace, ctx: ToolContext) => Promise<CallToolResult>,
   annotations?: ToolAnnotations,
 ) {
-  return (ws: Workspace, stash?: ToolStash) =>
+  return (ws: Workspace, stash?: ToolStash, turn?: () => AbortSignal) =>
     tool(
       name,
       description,
@@ -140,7 +140,9 @@ function defineTool<Schema extends Record<string, z.ZodType>>(
         const stashResult = (result: StashedResult) => {
           if (stash && extra?.requestId !== undefined) stash.set(String(extra.requestId), result);
         };
-        return handler(args as z.infer<z.ZodObject<Schema>>, ws, { signal: extra?.signal, stashResult });
+        const signal = turn ? AbortSignal.any([turn(), ...(extra?.signal ? [extra.signal] : [])]) : extra?.signal;
+        signal?.throwIfAborted();
+        return handler(args as z.infer<z.ZodObject<Schema>>, ws, { signal, stashResult });
       },
       annotations ? { annotations } : undefined,
     );
@@ -632,10 +634,10 @@ export const powershell = shellTool({
 });
 
 /** Local file and shell tools exposed to the remote claude over the SDK's MCP control channel. */
-export function localTools(root: string, stash?: ToolStash) {
+export function localTools(root: string, stash?: ToolStash, turn?: () => AbortSignal) {
   const ws = workspace(root);
   return createSdkMcpServer({
     name: "cc", version: "1.0.0", alwaysLoad: true, timeout: 660_000,
-    tools: [read, write, edit, WINDOWS ? powershell : bash, glob, grep, notebookEdit].map((t) => t(ws, stash)),
+    tools: [read, write, edit, WINDOWS ? powershell : bash, glob, grep, notebookEdit].map((t) => t(ws, stash, turn)),
   });
 }

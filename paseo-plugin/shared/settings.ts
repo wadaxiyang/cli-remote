@@ -1,10 +1,10 @@
 import { defineRpc, defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const backends = ["cc", "codex"] as const;
+export const backends = ["cc", "codex", "grok"] as const;
 export type Backend = (typeof backends)[number];
-export const labels = { cc: "Claude Code (Remote)", codex: "Codex (Remote)" };
-export const ids = { cc: "cli-remote-cc", codex: "cli-remote-codex" };
+export const labels = { cc: "Claude Code (Remote)", codex: "Codex (Remote)", grok: "Grok Build (Remote)" };
+export const ids = { cc: "cli-remote-cc", codex: "cli-remote-codex", grok: "cli-remote-grok" };
 
 export const connectionSchema = z.object({
   host: z
@@ -24,6 +24,7 @@ export const connectionSchema = z.object({
     .default(""),
   cc: z.boolean().default(true),
   codex: z.boolean().default(true),
+  grok: z.boolean().default(true),
   codexDaemon: z.boolean().default(true),
 });
 export type Connection = z.infer<typeof connectionSchema>;

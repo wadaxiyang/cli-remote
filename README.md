@@ -2,16 +2,16 @@
 
 简体中文 | [English](README.en.md)
 
-**在一台机器上登录，在多台服务器上使用 Codex 和 Claude Code。**
+**在一台机器上登录，在多台服务器上使用 Codex、Claude Code 和 Grok Build。**
 
 cli-remote 通过 SSH 连接两台机器。**中心机**运行已登录的官方 CLI，负责模型请求和会话。**工作机**保存项目，用自己的依赖和工具链改代码、跑测试、查看 Git 差异。
 
-多台工作机可以共用一台中心机，登录凭据始终留在中心机。你可以在支持 [Agent Client Protocol（ACP）](https://agentclientprotocol.com/) 的编辑器或终端客户端里分别添加 Codex 和 Claude Code。
+多台工作机可以共用一台中心机，登录凭据始终留在中心机。你可以在支持 [Agent Client Protocol（ACP）](https://agentclientprotocol.com/) 的编辑器或终端客户端里分别添加 Codex、Claude Code 和 Grok Build。
 
 ```text
   Workstation                               Center
   ┌──────────────────────────┐              ┌──────────────────────────┐
-  │ ACP client               │              │ Codex CLI / Claude Code  │
+  │ ACP client               │              │ Codex / Claude / Grok    │
   │          ↕               │     SSH      │          ↕               │
   │ cli-remote               │ ◀──────────▶ │ cli-remote               │
   │          ↕               │              │          ↕               │
@@ -44,6 +44,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | --- | --- | --- |
 | Codex CLI | `0.177.4` | `codex login` |
 | Claude Code | `2.1.248` 或更高 | `claude auth login` |
+| Grok Build | `2.0.21`（已验证） | `grok login` |
 
 ```sh
 cli-remote init center
@@ -61,7 +62,7 @@ ssh -o BatchMode=yes devbox true
 cli-remote init worker --host devbox
 ```
 
-工作机会记住中心机，并通过 SSH 获取本机架构的 Codex 执行包。只用 Claude Code 时，在第二条命令末尾加 `--lazy`，即可推迟这次下载。
+工作机会记住中心机，并通过 SSH 获取本机架构的 Codex 执行包。只用 Claude Code 或 Grok Build 时，在第二条命令末尾加 `--lazy`，即可推迟这次下载。
 
 ### 4. 在项目目录检查连接
 
@@ -71,6 +72,7 @@ cli-remote init worker --host devbox
 | --- | --- | --- |
 | Codex，支持断线重连 | `cli-remote codex --daemon doctor` | `cli-remote codex --daemon` |
 | Claude Code，默认支持重连 | `cli-remote cc doctor` | `cli-remote cc` |
+| [Grok Build](docs/grok.md)，使用守护进程 | `cli-remote grok doctor` | `cli-remote grok` |
 | Codex，使用 SSH 反向转发 | `cli-remote codex doctor` | `cli-remote codex` |
 
 守护模式下，检查结果应包含 `transport: cli-remoted`。Codex 还会在工作机实际运行沙箱命令。若系统拒绝执行，请查看[沙箱诊断](docs/distribution.md#沙箱诊断)。
@@ -85,7 +87,7 @@ paseo plugin install github:wadaxiyang/cli-remote:paseo-plugin
 paseo plugin ls cli-remote
 ```
 
-本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)** 或 **Codex (Remote)**。两个后端默认使用守护模式。
+本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)**、**Codex (Remote)** 或 **Grok Build (Remote)**。三个后端默认使用守护模式。
 
 在 **Settings → Plugins → cli-remote** 中可以分别启停后端、检查连接和同步更新。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)
 
@@ -109,19 +111,23 @@ paseo plugin ls cli-remote
       "type": "custom",
       "command": "cli-remote",
       "args": ["cc"]
+    },
+    "Grok Build (remote)": {
+      "command": "cli-remote",
+      "args": ["grok"]
     }
   }
 }
 ```
 
-在 Agent 面板选择 **Codex (remote)** 或 **Claude Code (remote)** 新建会话。每个进程服务一个项目，客户端传入的 `cwd` 必须与进程启动目录一致。
+在 Agent 面板选择 **Codex (remote)**、**Claude Code (remote)** 或 **Grok Build (remote)** 新建会话。每个进程服务一个项目，客户端传入的 `cwd` 必须与进程启动目录一致。
 
 ## 日常使用
 
 | 你想做什么 | 在哪里运行 | 命令 |
 | --- | --- | --- |
 | 查看订阅额度和重置时间 | 任一端 | `cli-remote usage` |
-| 单独刷新一个后端 | 任一端 | `cli-remote usage cc --refresh` 或 `cli-remote usage codex --refresh` |
+| 单独刷新一个后端 | 任一端 | `cli-remote usage grok --refresh` |
 | 查看角色和绑定 | 任一端 | `cli-remote status` |
 | 临时使用另一台中心机 | 工作机 | `cli-remote cc --host otherbox` |
 | 查看正在运行的实例 | 中心机 | `cli-remote daemon status` |
@@ -160,6 +166,6 @@ cli-remote 基于 [cc-remote](https://github.com/AkaraChen/cc-remote) 的 SSH �
 | --- | --- |
 | Codex CLI | [codex-acp](https://github.com/agentclientprotocol/codex-acp) 对接 [OpenAI Codex](https://github.com/openai/codex)。中心机运行 App Server，工作机运行 Exec Server。详见[接入设计](docs/codex.md)。 |
 | Claude Code | [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) 与 [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) 负责会话和工具调度。详见[源码跟进记录](docs/upstream.md)。 |
-| Grok Build | 计划使用 [Grok Build 官方 ACP 接口](https://github.com/xai-org/grok-build)。尚未接入。 |
+| Grok Build | [Grok Build](https://github.com/xai-org/grok-build) 通过 `grok agent --no-leader stdio` 运行，复用工作机 MCP 工具和加密通道。详见[接入与验证](docs/grok.md)。 |
 
 [MIT License](LICENSE)

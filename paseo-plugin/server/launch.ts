@@ -35,7 +35,7 @@ export function launch(
     if (!c[backend]) throw new Error("Disabled in Settings → Plugins → cli-remote.");
     args.push(backend);
     if (c.host) args.push("--host", c.host);
-    if (backend === "cc" || c.codexDaemon) args.push("--daemon");
+    if (backend !== "codex" || c.codexDaemon) args.push("--daemon");
     else childEnv.CLI_REMOTE_DAEMON = "off";
   }
   return { command: executable(c.command, env.PATH ?? ""), args, env: childEnv };

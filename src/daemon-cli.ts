@@ -38,12 +38,12 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
   }
   if (sub === "usage") {
     if (machine()?.role !== "center") throw new Error("run cli-remote init center first");
-    if (arg !== "cc" && arg !== "codex" && arg !== "all") return 1;
+    if (arg !== "cc" && arg !== "codex" && arg !== "grok" && arg !== "all") return 1;
     console.log(JSON.stringify(await (await import("./usage/cli")).localUsage(arg, argv[2] === "refresh")));
     return 0;
   }
   if (sub === "runtime") { await (await import("./distribution/runtime")).serveRuntime(argv.slice(1)); return 0; }
-  if (sub === "codex-relay") { await (await import("./codex/relay")).serveRelay(); return 0; }
+  if (sub === "codex-relay" || sub === "grok-relay") { await (await import("./relay")).serveRelay(sub === "grok-relay"); return 0; }
 
   const { ask, door, serve, startDaemon, waitDaemon } = await import("./daemon");
   const stopDaemon = async (): Promise<boolean> => {

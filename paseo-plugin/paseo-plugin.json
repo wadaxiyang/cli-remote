@@ -1,7 +1,7 @@
 {
   "id": "cli-remote",
   "name": "cli-remote",
-  "description": "Codex and Claude Code over SSH with tools on this worker.",
+  "description": "Codex, Claude Code and Grok Build over SSH with tools on this worker.",
   "icon": "icon.png",
   "requirements": {
     "paseo": ">=0.21.3"
