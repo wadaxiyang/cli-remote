@@ -138,6 +138,10 @@ paseo plugin ls cli-remote
 
 | 你想做什么 | 在哪里运行 | 命令 |
 | --- | --- | --- |
+| 诊断三家后端与当前机器环境 | 任一端 | `cli-remote doctor` |
+| 查看最近 50 条本机事件 | 任一端 | `cli-remote logs` |
+| 预览可清理的缓存和残留进程 | 任一端 | `cli-remote cleanup` |
+| 执行清理 | 任一端 | `cli-remote cleanup --apply` |
 | 查看订阅额度和重置时间 | 任一端 | `cli-remote usage` |
 | 单独刷新一个后端 | 任一端 | `cli-remote usage grok --refresh` |
 | 查看角色和绑定 | 任一端 | `cli-remote status` |
@@ -145,6 +149,8 @@ paseo plugin ls cli-remote
 | 查看正在运行的实例 | 中心机 | `cli-remote daemon status` |
 | 统一更新签名发行版 | 中心机 | `cli-remote update` |
 | 立即同步中心机的版本 | 工作机 | `cli-remote update` |
+
+诊断、事件和清理命令均支持 `--json`。[诊断与维护](docs/usage.md#诊断与维护)
 
 工作机也会在下次启动 ACP 或运行 `doctor` 时自动检查更新。守护进程会等现有实例结束后再切换版本。详见[版本管理与回滚](docs/distribution.md#更新)。
 

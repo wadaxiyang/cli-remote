@@ -13,7 +13,7 @@ if (release && !privatePath) throw new Error("set CLI_REMOTE_SIGNING_KEY to an E
 const privateKey = release ? createPrivateKey(readFileSync(privatePath!)) : undefined;
 if (privateKey && privateKey.asymmetricKeyType !== "ed25519") throw new Error("expected Ed25519 key");
 const publicKey = privateKey ? createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString() : "";
-const manifest: Manifest = { id: randomUUID(), version: pkg.version, files: {}, gzip: {} };
+const manifest: Manifest = { id: randomUUID(), version: pkg.version, codex: pkg.dependencies["@openai/codex"], files: {}, gzip: {} };
 const requested = args.filter(arg => arg !== "--release" && arg !== "--all");
 if (requested.length > 1 || (requested.length && args.includes("--all"))) throw new Error("choose one Linux target or --all");
 const platforms = requested.length ? [target(requested[0])] : release || args.includes("--all") ? Object.keys(targets) : [target()];

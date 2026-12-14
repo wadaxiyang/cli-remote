@@ -1,4 +1,5 @@
 #!/usr/bin/env -S bun --no-env-file
+import { category, logEvent, logs } from "./logs";
 import { join } from "node:path";
 import pkg from "../package.json";
 import { home, standalone } from "./platform";
@@ -7,6 +8,9 @@ import { machine, validHost } from "./machine";
 const usage = `Usage: cli-remote init center
        cli-remote init worker --host <host> [--lazy]
        cli-remote status [--json [--host <host>]]
+       cli-remote doctor [--host <host>] [--json]
+       cli-remote logs [--lines <1..1000>] [--json]
+       cli-remote cleanup [--apply] [--json]
        cli-remote workers [--json | remove <id>]
        cli-remote unbind
        cli-remote usage [cc|codex|grok] [--host <host>] [--json] [--refresh]
@@ -52,13 +56,25 @@ async function main(args: string[]) {
   if (selected) args.shift();
   const backend = args.shift();
   if (backend === "--build-id") return console.log((await import("./distribution/release")).buildId);
+  if (standalone) {
+    const release = await import("./distribution/release");
+    if (selected) {
+      release.takeSelection();
+      if (backend === "daemon" && args[0] === "serve") {
+        await release.upgradeCenterLauncher().catch(() => logEvent("update", "failed"));
+      }
+    } else await release.dispatchLocal(process.argv.slice(2));
+  }
   if (backend === "prepare-center" && selected && machine()?.role !== "worker") {
     return (await import("./distribution/runtime")).prepareCenter();
   }
-  if (backend === "init") return (await import("./distribution/setup")).init(args, selected);
-  if (["status", "workers"].includes(backend!) && standalone && !selected && machine()?.role === "center") {
-    await (await import("./distribution/release")).selectCenter();
+  if (["doctor", "logs", "cleanup"].includes(backend!) && args.length === 1 && ["--help", "-h"].includes(args[0])) {
+    return console.log(usage);
   }
+  if (backend === "doctor") return (await import("./doctor")).doctor(args);
+  if (backend === "logs") return logs(args);
+  if (backend === "cleanup") return (await import("./cleanup")).cleanup(args);
+  if (backend === "init") return (await import("./distribution/setup")).init(args, selected);
   if (backend === "workers") return (await import("./workers")).workers(args);
   if (backend === "unbind" && !args.length) return (await import("./workers")).unbind();
   if (backend === "status" && !args.length) return (await import("./workers")).printStatus();
@@ -68,7 +84,6 @@ async function main(args: string[]) {
   }
   if (backend === "usage") {
     if (args.includes("--help") || args.includes("-h")) return console.log(usage);
-    if (standalone && !selected && machine()?.role === "center") await (await import("./distribution/release")).selectCenter();
     return (await import("./usage/cli")).printUsage(args, host);
   }
   if (backend === "update") {
@@ -84,9 +99,6 @@ async function main(args: string[]) {
     return (await import("./distribution/release")).update(args);
   }
   if (backend === "prefetch" && machine()?.role === "worker") fail("prefetch runs on the center. Use cli-remote update.");
-  if (!selected && standalone && ["--version", "-v", "prefetch"].includes(backend!)) {
-    await (await import("./distribution/release")).selectCenter();
-  }
   if (backend === "--codex-acp" && process.env.CODEX_PATH) {
     await import("@agentclientprotocol/codex-acp");
     return;
@@ -99,7 +111,6 @@ async function main(args: string[]) {
     if (backend !== "daemon") args.shift();
     if (["install", "runtime"].includes(args[0]) && machine()?.role === "worker") fail("run cli-remote init center first");
     if (args[0] === "release") return (await import("./distribution/release")).serveRelease(args.slice(1));
-    if (standalone && !selected && args[0] !== "install") await (await import("./distribution/release")).selectCenter();
     process.exit(await (await import("./daemon-cli")).runDaemonCli(args));
   }
   if (!cc && backend !== "codex" && backend !== "grok") fail(usage);
@@ -142,19 +153,30 @@ async function main(args: string[]) {
       await (await import("./workers")).contact(target).catch(() => console.error("cli-remote: could not refresh worker registration"));
     }
   }
+  if (standalone && mode !== "shim" && mode !== "serve") {
+    if (backend === "codex") await (await import("./distribution/runtime")).installRuntime(target);
+    await (await import("./distribution/release")).commitWorker(target);
+  }
+  if (mode === "acp") logEvent(cc ? "cc" : backend, "started");
   if (backend === "grok") return (await import("./grok/server")).serve(target, mode === "doctor");
   if (cc) {
     if (mode === "doctor") return (await import("./claude/server")).doctor(target);
     if (mode === "serve") return (await import("./claude/server")).serve(target);
     return (await import("./claude/client")).runClaude(target);
   }
-  if (standalone && mode !== "shim") await (await import("./distribution/runtime")).installRuntime(target);
   if (mode === "acp") (await import("./codex/client")).start(target);
   else await (await import("./codex/server")).serve(target, mode === "doctor");
 }
 
+const args = process.argv.slice(2);
+const cmd = args[0] === "--selected" ? args[1] : args[0];
+const event = cmd === "update" && args.includes("--rollback") ? "rollback" : cmd;
 try {
-  await main(process.argv.slice(2));
+  await main(args);
+  if (event && ["init", "unbind", "update", "rollback", "cleanup", "usage"].includes(event)) {
+    logEvent(event, process.exitCode ? "failed" : "ok");
+  }
 } catch (error) {
+  if (event) logEvent(event, "failed", category(error));
   fail(error instanceof Error ? error.message : "startup failed");
 }

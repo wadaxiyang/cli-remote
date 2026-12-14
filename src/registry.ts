@@ -1,12 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, linkSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import pkg from "../package.json";
 import { atomicWrite, centerRoot } from "./distribution/files";
 import { machine } from "./machine";
-import { home } from "./platform";
+import { nodeId } from "./platform";
+export { nodeId } from "./platform";
 
 const id = z.uuidv4();
 const hostnameSchema = z.string().regex(/^[a-zA-Z0-9_.-]{1,255}$/);
@@ -22,20 +22,6 @@ export type Worker = z.infer<typeof metadata>;
 const record = metadata.extend({ lastSeen: z.iso.datetime() });
 const dir = join(centerRoot, "workers");
 export const localName = () => hostnameSchema.safeParse(hostname()).data ?? "unknown";
-
-// A random per-installation identifier, independent of SSH aliases, hostnames
-// and session ownership. Simultaneous first connections must agree on one ID.
-export function nodeId() {
-  const file = join(home, ".config/cli-remote/node-id");
-  if (!existsSync(file)) {
-    const tmp = file + "." + randomUUID();
-    atomicWrite(tmp, randomUUID() + "\n");
-    try { linkSync(tmp, file); }
-    catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
-    finally { rmSync(tmp, { force: true }); }
-  }
-  return id.parse(readFileSync(file, "utf8").trim());
-}
 
 export function localWorker(): Worker {
   return metadata.parse({ id: nodeId(), hostname: localName(), arch: process.arch, version: pkg.version });

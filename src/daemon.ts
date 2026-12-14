@@ -3,6 +3,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, unlinkSync, wr
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import pkg from "../package.json";
+import { logEvent } from "./logs";
 import { registerWorker } from "./registry";
 import { home, selfCmd } from "./platform";
 import {
@@ -109,6 +110,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   if (!(await bindSocket(server, sockPath, dir))) return;
   chmodSync(sockPath, 0o600);
   writeFileSync(pidPath, String(process.pid));
+  logEvent("daemon", "started");
 
   const { openSpool } = await import("./spool");
   const spool = openSpool(join(dir, "daemon.db")), instances = new Map<string, Instance>();
@@ -135,10 +137,14 @@ export async function serve(dir = daemonDir()): Promise<void> {
     clearTimeout(inst.linger);
     inst.linger = stopping ? undefined : setTimeout(fn, lingerMs);
   };
-  const detachInst = (inst: Instance) => { inst.state = "detached"; setLinger(inst, () => stopInstance(inst)); };
+  const detachInst = (inst: Instance) => {
+    inst.state = "detached";
+    logEvent("channel", "detached");
+    setLinger(inst, () => stopInstance(inst));
+  };
   const forget = (inst: Instance) => {
     clearTimeout(inst.linger);
-    if (instances.get(inst.id) === inst) instances.delete(inst.id);
+    if (instances.get(inst.id) === inst) { instances.delete(inst.id); logEvent("channel", "closed"); }
     try { spool.drop(inst.id); } catch {}
     if (reloadPending) setImmediate(reloadWhenIdle);
   };
@@ -221,6 +227,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const shutdown = () => {
     if (stopping) return;
     stopping = true;
+    logEvent("daemon", "stopped");
     usage.stop();
     for (const inst of [...instances.values()]) stopInstance(inst);
     server.close();
@@ -328,6 +335,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
         try { inst.workerId = registerWorker(req.worker); }
         catch { console.error("cli-remoted: could not record worker"); }
       }
+      logEvent("channel", "attached");
       attached = inst;
       inst.state = "running";
       inst.client = socket;

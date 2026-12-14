@@ -120,9 +120,30 @@ CLI_REMOTE_DAEMON=off cli-remote cc doctor
 
 进程隔离不会关闭 Claude Code 自身的遥测，也不保证外部服务无法识别远程使用。工作机的项目路径、平台、系统版本、Shell、Git 状态、近期提交和适用的 `CLAUDE.md` 会作为上下文发送给 Claude。详见 [Claude Code 数据使用说明](https://code.claude.com/docs/en/data-usage)。
 
+## 诊断与维护
+
+```sh
+cli-remote doctor
+cli-remote doctor --host devbox --json
+cli-remote logs --lines 100
+cli-remote cleanup
+cli-remote cleanup --apply
+```
+
+三个命令都支持 `--json`，便于脚本读取。
+
+- **中心机**的 `doctor` 检查守护进程、三个官方 CLI 的版本、账号订阅接口和两种架构的 Codex 包校验。中心机不代替工作机测试沙箱。
+- **工作机**的 `doctor` 检查 SSH、中心机身份与守护进程，随后分别运行三家后端的守护模式诊断。可以用 `--host` 临时指定中心机。请在项目目录运行。首次检查可能从中心机同步程序和 Codex 执行包。Codex 实际测试工作机沙箱，Grok 会创建不发送提示词的诊断会话。账号检查会刷新额度，不会请求模型生成回答。
+- 有失败项时退出码为非零，其他可执行的检查仍会继续。订阅接口没有提供额度时显示警告。只安装了部分后端时，使用 `cli-remote cc doctor`、`cli-remote codex --daemon doctor` 或 `cli-remote grok doctor` 单独排查。
+- **日志**只读取当前用户在本机的 `~/.local/state/cli-remote/logs/`。默认显示最近 50 条，`--lines` 可选 1 到 1000。每条记录仅含 UTC 时间、版本、事件、结果和可选的错误类别。约 1 MiB 时轮换，保留上一份。不导入系统日志或厂商原始输出。
+- **清理**默认只预览。加 `--apply` 才会删除超过 7 天的废弃下载目录、轮换日志和可确认不再使用的签名版本及 Codex 缓存。保留当前版、上一版、运行中程序、会话、机器配置和凭据。旧清单未声明 Codex 版本时保留相关缓存。中心机有活动实例、等待重连的实例或守护进程状态不明时跳过版本缓存清理。
+- 在 Linux 上还会检查本用户创建超过 60 秒的 Codex 执行端点。只有记录、启动时间、程序和端点路径匹配且原父进程已经离开时，才会向残留的 `exec-server` 发送终止信号。进程退出后可再次清理端点目录。不会按进程名批量结束程序。
+
 ## 会话与数据
 
-工作机在 `${XDG_STATE_HOME:-~/.local/state}/cli-remote/` 下保存明文记录。每个后端按 SSH 目标、工作机主机名和项目真实路径计算子目录。恢复会话时请使用原工作机、原 SSH 目标和原项目。
+工作机在 `${XDG_STATE_HOME:-~/.local/state}/cli-remote/` 下保存明文记录。每个后端按 SSH 目标、工作机 UUID 和项目真实路径计算子目录。工作机改名不会改变已使用 UUID 的会话范围。恢复会话时请使用原工作机、原 SSH 目标和原项目。
+
+升级后首次打开项目时，如果新目录不存在，程序会将当前 SSH 目标、当前主机名和项目真实路径完全匹配的旧本地目录改名。不会合并已有目录，也不会从中心机按主机名认领历史。请保留本机的 `~/.config/cli-remote/node-id`，不要复制到其他工作机。Claude 和 Grok 在中心机使用新的工作目录，旧会话能否继续还取决于上游对新目录的恢复支持。
 
 **Claude Code** 在 `cc/<范围哈希>/` 使用独立的 `CLAUDE_CONFIG_DIR`。会话镜像保留原生格式。恢复、分叉和删除需要本地记录。独立目录不会自动读取原有 Claude 用户目录中的会话、用户级 MCP 和审批设置。可通过 ACP 客户端传入 MCP 或使用项目配置。
 

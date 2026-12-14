@@ -3,6 +3,8 @@ import { chmodSync, copyFileSync, createReadStream, createWriteStream, existsSyn
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
+import { logEvent } from "../logs";
+import { legacyDigest, legacyLauncher, originalLauncher, promoteLauncher } from "./legacy";
 import { machine } from "../machine";
 import pkg from "../../package.json";
 import { atomicWrite, centerRoot, dataRoot, digest, download, fromCenter, mkdir, sendFile, target, type Target } from "./files";
@@ -19,11 +21,63 @@ const defaultSource = "https://github.com/wadaxiyang/cli-remote/releases/latest/
 
 export type Manifest = {
   version: string;
+  codex?: string;
   id: string;
   files: Partial<Record<Target, string>>;
   gzip: Partial<Record<Target, string>>;
 };
-type History = { active: string | null; previous?: string | null };
+type History = { active: string | null; previous?: string | null; host?: string };
+const workerRoot = join(dataRoot, "releases");
+const workerState = join(workerRoot, "active.json");
+let pending: string | undefined;
+
+function workerHistory(): History {
+  return existsSync(workerState) ? JSON.parse(readFileSync(workerState, "utf8")) : { active: null };
+}
+
+// A selected process consumes this public signed manifest before starting
+// any vendor process. A download alone must never switch local commands.
+export function takeSelection() {
+  pending = process.env.CLI_REMOTE_PENDING_RELEASE;
+  delete process.env.CLI_REMOTE_PENDING_RELEASE;
+}
+
+export async function commitWorker(host: string) {
+  const m = machine();
+  if (!key || m?.role !== "worker" || m.host !== host || process.env.CLI_REMOTE_PIN === "1") return;
+  // Older launchers sent --selected without forwarding the signed manifest.
+  const legacy = pending === undefined && process.execPath.startsWith(workerRoot + "/") ? await legacyLauncher(key) : undefined;
+  if (legacy) pending = await fetchManifest(host, false);
+  if (pending === undefined) return;
+  const active = pending === "null" ? null : pending;
+  const signed = active && checkSignature(active, key);
+  if (signed && signed.id !== build) throw new Error("worker build mismatch");
+  if (legacy && signed) await promoteLauncher(workerRoot, legacy, signed.files[target()]!);
+  rememberWorker(host, active);
+}
+
+function rememberWorker(host: string, active: string | null) {
+  const old = workerHistory();
+  if (old.active === active && old.host === host) return;
+  atomicWrite(workerState, JSON.stringify({ host, active, previous: old.active }));
+  logEvent("sync", "ok");
+}
+
+export function releaseCaches() {
+  if (!key) return [];
+  const pairs: [string, History][] = [[root, history()], [workerRoot, workerHistory()]];
+  return pairs.map(([dir, h]) => {
+    const keep = new Set<string>(), versions = new Set<string>();
+    for (const text of [h.active, h.previous]) {
+      if (!text) continue;
+      const m = checkSignature(text, key);
+      for (const hash of Object.values(m.files)) keep.add(hash);
+      // Pre-0.1.2 manifests did not declare the runtime. Preserve all such caches.
+      versions.add(m.codex ?? "*");
+    }
+    return { dir, keep, versions };
+  });
+}
 
 export function checkSignature(text: string, publicKey: string): Manifest {
   const { payload, signature } = JSON.parse(text);
@@ -33,6 +87,7 @@ export function checkSignature(text: string, publicKey: string): Manifest {
   }
   const m: Manifest = JSON.parse(payload);
   if (typeof m.id !== "string" || !/^[a-f0-9-]{36}$/.test(m.id) || typeof m.version !== "string" || !/^\d+\.\d+\.\d+([+-][\w.-]+)?$/.test(m.version) ||
+      (m.codex !== undefined && (typeof m.codex !== "string" || !/^\d+\.\d+\.\d+$/.test(m.codex))) ||
       !m.files || !Object.keys(m.files).length || !m.gzip ||
       Object.keys(m.gzip).length !== Object.keys(m.files).length) throw new Error("invalid release manifest");
   for (const [name, hash] of Object.entries(m.files)) {
@@ -103,7 +158,7 @@ export async function update(args: string[]) {
       });
     }
   }
-  if (old.active === next) { console.log("already up to date"); return; }
+
   if (next) {
     const m = checkSignature(next, key);
     for (const hash of Object.values(m.files)) {
@@ -115,6 +170,7 @@ export async function update(args: string[]) {
       await preparePackages(join(root, m.files[target()]!));
     }
   }
+  if (old.active === next) { console.log("already up to date"); return; }
   if (history().active !== old.active) throw new Error("another update completed, retry");
   atomicWrite(state, JSON.stringify({ active: next, previous: old.active }));
   console.log("active release:", next ? checkSignature(next, key).version : "original binary");
@@ -135,21 +191,60 @@ export async function serveRelease(args: string[]) {
   await sendFile(join(root, args[0]));
 }
 
-function launch(path: string) {
+function launch(path: string, manifest?: string) {
   // The selected executable and all of its subprocesses stay pinned for
   // this invocation. Future invocations start at the original launcher.
-  process.execve!(path, [path, "--selected", ...process.argv.slice(2)], process.env as Record<string, string>);
+  process.execve!(path, [path, "--selected", ...process.argv.slice(2)], (manifest === undefined ? process.env :
+    { ...process.env, CLI_REMOTE_PENDING_RELEASE: manifest }) as Record<string, string>);
+}
+
+export async function upgradeCenterLauncher() {
+  if (!key || !process.execPath.startsWith(root + "/") || machine()?.role !== "center") return;
+  const active = history().active;
+  if (!active) return;
+  const m = checkSignature(active, key);
+  if (m.id !== build) return;
+  const legacy = await legacyLauncher(key);
+  if (legacy) await promoteLauncher(root, legacy, m.files[target()]!);
 }
 
 async function centerBinary() {
   if (!key) return;
   const active = history().active;
-  if (!active) return;
+  if (!active) return originalLauncher(root);
   const m = checkSignature(active, key);
   if (m.id === build) return;
   const hash = m.files[target()]!, path = join(root, hash);
   if (await digest(path) !== hash) throw new Error("center release damaged, run update --rollback");
   return path;
+}
+
+// Route local commands before parsing flags, including commands introduced
+// after this launcher was installed. Network sync and repair use the launcher.
+export async function dispatchLocal(args: string[]) {
+  if (!key || process.env.CLI_REMOTE_PIN === "1") return;
+  const [cmd, sub] = args;
+  const m = machine();
+  if (cmd === "init" || cmd === "update" || cmd === "--codex-acp" ||
+      (cmd === "daemon" && (sub === "install" || sub === "release")) ||
+      (sub === "daemon" && args[2] === "install")) return;
+  if (m?.role !== "worker") return selectCenter();
+  if (["cc", "claude", "codex", "grok"].includes(cmd) &&
+      !["--help", "-h", "--version", "-v"].includes(sub)) return;
+  const cached = workerHistory();
+  if (cached.host !== m.host) return;
+  if (!cached.active) {
+    const base = await originalLauncher(workerRoot);
+    if (base) launch(base);
+    return;
+  }
+  const release = checkSignature(cached.active, key);
+  if (release.id === build) return;
+  const hash = release.files[target()];
+  if (!hash) throw new Error("worker release missing platform");
+  const file = join(workerRoot, hash);
+  if (!existsSync(file) || await digest(file) !== hash) throw new Error("worker release damaged, run cli-remote update");
+  launch(file);
 }
 
 export async function selectCenter() {
@@ -168,9 +263,8 @@ export async function preparePackages(path?: string) {
   if (await prepare.exited !== 0) throw new Error("failed to prepare center packages, keeping current release");
 }
 
-export async function selectWorker(host: string, cc: boolean) {
-  if (!key || process.env.CLI_REMOTE_PIN === "1") return;
-  const dir = join(dataRoot, "releases");
+async function fetchManifest(host: string, cc: boolean) {
+  const dir = workerRoot;
   mkdir(dir);
   const tmp = mkdtempSync(join(dir, ".manifest-")), file = join(tmp, "release.json");
   let text: string;
@@ -178,15 +272,37 @@ export async function selectWorker(host: string, cc: boolean) {
     await fromCenter(host, ["release"], file, manifestLimit, cc);
     text = readFileSync(file, "utf8").trim();
   } finally { rmSync(tmp, { recursive: true, force: true }); }
-  if (text === "null") return;
+  return text;
+}
+
+export async function selectWorker(host: string, cc: boolean) {
+  if (!key || process.env.CLI_REMOTE_PIN === "1") return;
+  const dir = workerRoot;
+  const text = await fetchManifest(host, cc);
+  if (text === "null") {
+    // A center rolled back to its original pre-manifest installation.
+    const worker = machine();
+    if (worker?.role === "worker" && worker.host === host) {
+      const base = await originalLauncher(workerRoot);
+      if (base) { rememberWorker(host, null); launch(base); }
+    }
+    pending = text;
+    return;
+  }
   const m = checkSignature(text, key);
-  if (m.id === build) return;
+  if (m.id === build) { pending = text; return; }
   const hash = m.files[target()];
   if (!hash) throw new Error("center has no signed release for " + target());
   const path = await install(dir, hash, dest => fromCenter(host, ["release", hash], dest, binaryLimit, cc));
   const result = Bun.spawnSync([path, "--build-id"], { timeout: 10000 });
   if (!result.success || result.stdout.toString().trim() !== m.id) throw new Error("worker binary failed startup check");
-  launch(path);
+  // Old signed builds cannot publish the selection after exec themselves.
+  if (legacyDigest(hash)) {
+    const worker = machine();
+    if (worker?.role === "worker" && worker.host === host) rememberWorker(host, text);
+    return launch(path);
+  }
+  launch(path, text);
 }
 
 export const buildId = build;

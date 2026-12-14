@@ -49,7 +49,7 @@ cli-remote codex doctor
 - A 预取并校验两种架构的 Codex 包，安装 `~/.local/bin/cli-remoted` 作为 SSH 入口并启动服务。重复初始化会复用缓存和兼容的运行中服务。保留 Lite 的安装路径。无可用的 systemd 用户服务时使用后台进程，也可指定 `CLI_REMOTE_NO_SYSTEMD=1`。
 - B 通过 SSH 检查 A 的角色和协议，按本机架构取回执行组件。只用 Claude 时可运行 `cli-remote init worker --host devbox --lazy`，首次使用 Codex 时再下载。`doctor` 成功后去掉该参数即可启动 ACP。Codex 可加 `--daemon` 开启断线重连。
 - 角色按用户保存在 `~/.config/cli-remote/machine.json`，权限为 `0600`。初始化完成后才替换配置。更换中心机时在 B 重跑 `init worker`。A 要改作工作机时，先等会话结束再执行 `cli-remote daemon uninstall` 取消中心机角色。`status` 显示角色和关联机器，`daemon status` 检查本机运行中的服务。
-- [Paseo 插件](usage.md#paseo-插件) 用 `status --json` 读取本地角色、绑定和启动文件版本，带 `--host devbox` 时还会通过 SSH 核对中心机角色、协议和版本。`update --host devbox` 仅对已绑定的工作机生效，按指定中心机同步且不会改写绑定。
+- [Paseo 插件](usage.md#paseo-插件) 用 `status --json` 读取本地角色、绑定和生效版本，带 `--host devbox` 时还会通过 SSH 核对中心机角色、协议和版本。`update --host devbox` 仅对已绑定的工作机生效，按指定中心机同步且不会改写绑定。
 
 ### 工作机名册
 
@@ -132,7 +132,9 @@ cli-remote update --rollback
 
 A 验证清单签名和目标架构，按签名清单分别核对 gzip 包和解压后程序的 SHA-256，并试启动本机版本。已初始化的 A 还会根据候选版本的锁文件预取并校验两个架构的 Codex 包。所有检查成功后才原子替换 `~/.cli-remote/releases/` 下的激活记录。断线、签名无效或包损坏都会中止更新。已有 daemon 实例包括断线等待重连的实例都结束后，服务再切换版本。
 
-B 执行 `cli-remote update`、启动新的 ACP 或 `doctor` 时通过 SSH 查询 A。A 首次激活签名清单之前，请在两端安装同一发行版。清单激活后，B 按内置公钥验证清单，只获取自己平台的程序，按摘要保存在 `~/.local/share/cli-remote/releases/`。启动文件保持原位。工作机拒绝 `update --from`、`update --rollback` 和 `prefetch`，这些操作由 A 统一执行。若校验或启动检查失败，本次启动报错，已运行会话保持原版本。设 `CLI_REMOTE_PIN=1` 可以固定使用当前直接调用的可执行文件，仍须保证与 A 兼容。旧 Codex 包只有已缓存时才可继续分发。
+B 执行 `cli-remote update`、启动新的 ACP 或 `doctor` 时通过 SSH 查询 A。A 首次激活签名清单之前，请在两端安装同一发行版。清单激活后，B 按内置公钥验证清单，只获取自己平台的程序，按摘要保存在 `~/.local/share/cli-remote/releases/`。与已绑定中心机同步成功后，工作机保存经签名验证的激活清单。下次调用管理命令、`--help` 或 `--version` 会先选择缓存中的生效版本，无需为查看本地信息额外连接中心机。指定其他目标的临时调用不会覆盖绑定的激活记录。工作机拒绝 `update --from`、`update --rollback` 和 `prefetch`，这些操作由 A 统一执行。若校验或启动检查失败，本次启动报错，已运行会话保持原版本。设 `CLI_REMOTE_PIN=1` 可以固定使用当前直接调用的可执行文件，仍须保证与 A 兼容。旧 Codex 包只有已缓存时才可继续分发。
+
+默认安装路径下的官方 v0.1.0 和 v0.1.1 启动文件需要一次兼容升级。中心机在新版守护进程启动时处理，工作机在同步签名版本后处理。只有原文件和新版都通过摘要检查才会原子替换，并保留原版用于回滚。自定义脚本、符号链接、非默认安装位置和自行签名的旧构建不自动替换。使用这些安装方式时，请自行更新入口一次。后续版本通过激活清单选择，无需反复覆盖启动文件。
 
 ## 沙箱诊断
 

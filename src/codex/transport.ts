@@ -1,3 +1,4 @@
+import { trackExec } from "./orphans";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -47,6 +48,7 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
     codexBinary(), "exec-server",
     "--listen", "ws://127.0.0.1:0", "--ws-auth", "capability-token", "--ws-token-file", file,
   ]);
+  trackExec(dir, worker.pid);
   const port = await new Promise<number>((resolve, reject) => {
     readLine(worker.stdout, (line) => {
       const match = line?.match(/^ws:\/\/127\.0\.0\.1:(\d+)\/?$/);

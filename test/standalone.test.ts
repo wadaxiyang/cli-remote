@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { connect } from "node:net";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { readFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, userInfo } from "node:os";
 import { ask } from "../src/daemon";
@@ -48,6 +48,8 @@ if (bin && release) test("signed update drains the daemon, rejects corrupt asset
     expect(result.stdout.toString()).toContain("when idle");
     const next = JSON.parse(JSON.parse(run("daemon", "release").stdout.toString()).payload);
     expect(next.id).not.toBe(before.buildId);
+    expect(JSON.parse(run("status", "--json").stdout.toString()).buildId).toBe(next.id);
+    expect(JSON.parse(run("cleanup", "--json").stdout.toString()).busy).toBeTrue();
     expect((await info()).buildId).toBe(before.buildId);
     socket.write(encodeMsg({ type: "in", seq: 1, line: "still alive" }));
     expect(JSON.parse((await lines.next()).value!).type).toBe("ack_in");
@@ -56,6 +58,14 @@ if (bin && release) test("signed update drains the daemon, rejects corrupt asset
     expect(await waitFor(next.id)).toBe(before.pid);
     expect(run("update", "--rollback").success).toBeTrue();
     expect(await waitFor(before.buildId)).toBe(before.pid);
+    expect(JSON.parse(run("status", "--json").stdout.toString()).buildId).toBe(before.buildId);
+    const asset = [...new Bun.Glob("releases/*/" + next.files[target()]).scanSync({ cwd: dir, absolute: true })][0];
+    const unused = join(asset, "..", "d".repeat(64));
+    writeFileSync(unused, "stale");
+    for (const file of [asset, unused]) utimesSync(file, 1, 1);
+    expect(run("cleanup", "--apply").success).toBeTrue();
+    expect(existsSync(unused)).toBeFalse();
+    expect(existsSync(asset)).toBeTrue();
     expect(run("daemon", "release").stdout.toString().trim()).toBe("null");
   } finally {
     if (existsSync(join(dir, "daemon.sock"))) run("daemon", "stop");
@@ -155,6 +165,18 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     const sync = run(worker, "update");
     expect(sync.exitCode, sync.stderr.toString()).toBe(0);
     expect(sync.stderr.toString()).not.toContain("fetching codex-");
+    const selected = JSON.parse(JSON.parse(readFileSync(join(release, "release.json"), "utf8")).payload);
+    const build = () => JSON.parse(run(worker, "status", "--json").stdout.toString()).buildId;
+    expect(build()).toBe(selected.id);
+    expect(build()).not.toBe(local.buildId);
+    const active = join(worker, ".local/share/cli-remote/releases", selected.files[target()]);
+    utimesSync(active, 1, 1);
+    expect(run(worker, "cleanup", "--apply").success).toBeTrue();
+    expect(existsSync(active)).toBeTrue();
+    writeFileSync(active, "broken");
+    expect(run(worker, "status", "--json").success).toBeFalse();
+    expect(run(worker, "update").success).toBeTrue();
+    expect(build()).toBe(selected.id);
     // A plugin override must not silently rebind the worker.
     const override = run(worker, "update", "--host", userInfo().username + "@" + host);
     expect(override.exitCode, override.stderr.toString()).toBe(0);

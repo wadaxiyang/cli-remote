@@ -1,3 +1,4 @@
+import { category, logEvent } from "../logs";
 import { isDeepStrictEqual } from "node:util";
 import { basename } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -45,6 +46,7 @@ export async function serve(host: string, doctor: boolean) {
   function stop(error?: Error) {
     if (signal.aborted) return;
     if (error) {
+      logEvent("grok", "failed", category(error));
       console.error("cli-remote:", error.message);
       process.exitCode = 1;
     }

@@ -1,3 +1,4 @@
+import { category, logEvent } from "../logs";
 import { frames, type Frame } from "../wire";
 import { Bridge } from "./bridge";
 import { Sessions } from "../sessions";
@@ -10,7 +11,10 @@ export async function serve(host: string, doctor: boolean) {
   const controller = new AbortController();
   const stop = (error?: Error) => {
     if (controller.signal.aborted) return;
-    if (error) console.error("cli-remote:", error.message);
+    if (error) {
+      logEvent("codex", "failed", category(error));
+      console.error("cli-remote:", error.message);
+    }
     process.exitCode = error ? 1 : 0;
     clearTimeout(timer);
     controller.abort();

@@ -95,7 +95,8 @@ export async function printStatus(json = false, host?: string, known?: Identity)
   }) : undefined);
   const center = m?.role === "center" ? await inventory() : undefined;
   if (json) {
-    console.log(JSON.stringify({ ...local, ...center, centerVersion: remote?.version,
+    const { buildId } = await import("./distribution/release");
+    console.log(JSON.stringify({ ...local, ...center, buildId: buildId || undefined, centerVersion: remote?.version,
       centerHostname: remote?.hostname, centerDaemon: remote?.daemon }));
     return;
   }

@@ -6,7 +6,7 @@ import { runDaemonCli, writeLauncher } from "../daemon-cli";
 import { machine, saveMachine, validHost, type Machine } from "../machine";
 import { standalone } from "../platform";
 import { PROTOCOL } from "../wire";
-import { preparePackages, selectWorker } from "./release";
+import { commitWorker, preparePackages, selectWorker } from "./release";
 import { installRuntime } from "./runtime";
 
 async function initCenter() {
@@ -45,6 +45,7 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
     if (!center.centerId) console.error("cli-remote: update the center to enable worker registration");
     await printStatus(false, undefined, center);
   } else console.log("synced", pkg.version, "from", m.host);
+  await commitWorker(m.host);
 }
 
 export async function init(args: string[], selected: boolean) {

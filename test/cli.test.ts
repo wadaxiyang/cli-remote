@@ -7,9 +7,12 @@ import { quote } from "../src/wire";
 
 const root = join(import.meta.dir, "..");
 function run(args: string[], env: NodeJS.ProcessEnv = {}) {
-  return Bun.spawnSync([process.execPath, "--no-env-file", join(root, "src/main.ts"), ...args], {
-    env: { PATH: process.env.PATH, ...env }, stdin: "ignore",
-  });
+  const temp = mkdtempSync(join(tmpdir(), "cli-flags-"));
+  try {
+    return Bun.spawnSync([process.execPath, "--no-env-file", join(root, "src/main.ts"), ...args], {
+      env: { HOME: temp, PATH: process.env.PATH, ...env }, stdin: "ignore",
+    });
+  } finally { rmSync(temp, { recursive: true, force: true }); }
 }
 
 test("both backends use the same CLI and daemon", () => {

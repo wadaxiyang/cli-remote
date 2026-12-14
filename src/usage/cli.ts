@@ -7,7 +7,7 @@ import { rsh } from "../ssh";
 import { HANDSHAKE_MAX_BYTES, REMOTE_PATH } from "../wire";
 import { reportSchema, selected, type Backend, type Report, type Selection } from "./report";
 
-function reports(name: Selection, data: Record<string, unknown>) {
+export function reports(name: Selection, data: Record<string, unknown>) {
   return selected(name).map(backend => {
     const result = reportSchema.safeParse(data?.[backend]);
     if (!result.success) throw new Error("invalid usage response. Update cli-remote and restart cli-remoted on the center.");
@@ -21,7 +21,7 @@ export async function localUsage(name: Selection, refresh: boolean) {
   return Object.fromEntries(reports(name, data));
 }
 
-async function remoteUsage(host: string, name: Selection, refresh: boolean) {
+export async function remoteUsage(host: string, name: Selection, refresh: boolean) {
   const worker = boundWorker(host);
   const suffix = worker ? " " + (refresh ? "refresh" : "cached") + " " + encodeWorker(worker) : refresh ? " refresh" : "";
   const [command, ...args] = rsh(name === "cc");
@@ -36,7 +36,7 @@ async function remoteUsage(host: string, name: Selection, refresh: boolean) {
   }
 }
 
-const reasons = {
+export const reasons = {
   missing_cli: "CLI not found on the center",
   login: "sign in with a subscription on the center",
   no_quota: "no subscription limits reported. Check the login and plan on the center",

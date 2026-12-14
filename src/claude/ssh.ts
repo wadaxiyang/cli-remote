@@ -1,10 +1,9 @@
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { channel } from "../channel";
-import { home } from "../platform";
+import { home, nodeId } from "../platform";
 import { proxy } from "./proxy";
 import { localTranscript } from "./sessions";
 import type { ToolStash } from "./tools";
@@ -13,7 +12,7 @@ import { rsh } from "../ssh";
 
 export { quote, REMOTE_PATH, rsh };
 
-export const hostDir = (cwd: string) => `.cli-remote/ws/${hostname()}${cwd.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1")}`;
+export const hostDir = (cwd: string) => `.cli-remote/ws/${nodeId()}${cwd.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1")}`;
 const enter = (cwd: string) => `mkdir -p "$HOME"/${quote(hostDir(cwd))} && cd "$HOME"/${quote(hostDir(cwd))}`;
 
 /** The shell command the host runs: enter the folder, then exec claude. */

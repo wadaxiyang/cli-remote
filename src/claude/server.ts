@@ -1,9 +1,11 @@
+import { category, logEvent } from "../logs";
 import acpPkg from "@agentclientprotocol/claude-agent-acp/package.json";
 import pkg from "../../package.json";
 import { selfCmd, WINDOWS } from "../platform";
 
 const MIN_CLAUDE = "2.1.248";
 function fail(message: string): never {
+  logEvent("cc", "failed", category(message));
   console.error(`cli-remote: ${message}`);
   process.exit(1);
 }

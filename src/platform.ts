@@ -1,8 +1,8 @@
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { createHash } from "node:crypto";
-import { mkdirSync, realpathSync, statSync } from "node:fs";
-import { hostname } from "node:os";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { z } from "zod";
 
 /** True on Windows, the one platform where the shell, the ssh transport and the shim differ. */
 export const WINDOWS = process.platform === "win32";
@@ -25,11 +25,36 @@ export function ancestors(cwd: string): string[] {
   return dirs;
 }
 
-export function workspaceState(backend: "codex" | "cc" | "grok", host: string, cwd: string, machine = hostname(),
+// A random per-installation identifier, independent of SSH aliases, hostnames
+// and project paths. Simultaneous first connections must agree on one ID.
+export function nodeId() {
+  const file = join(home, ".config/cli-remote/node-id");
+  if (!existsSync(file)) {
+    const tmp = file + "." + randomUUID();
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(tmp, randomUUID() + "\n", { flag: "wx", mode: 0o600 });
+    try { linkSync(tmp, file); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+    finally { rmSync(tmp, { force: true }); }
+  }
+  return z.uuidv4().parse(readFileSync(file, "utf8").trim());
+}
+
+export function workspaceState(backend: "codex" | "cc" | "grok", host: string, cwd: string, machine?: string,
   state = process.env.XDG_STATE_HOME || join(home, ".local/state")) {
   if (!isAbsolute(cwd) || !statSync(cwd).isDirectory()) throw new Error("invalid project directory");
-  const scope = createHash("sha256").update(JSON.stringify([host, machine, realpathSync(cwd)])).digest("hex");
-  const dir = join(state, "cli-remote", backend, scope);
+  const project = realpathSync(cwd);
+  const path = (parts: string[]) => join(state, "cli-remote", backend,
+    createHash("sha256").update(JSON.stringify(parts)).digest("hex"));
+  const dir = path(["uuid", host, machine ?? nodeId(), project]);
+  // Adopt only the exact local pre-UUID workspace, never a directory on the
+  // center, another project, or a symlink. Never merge two existing histories.
+  if (!machine && !existsSync(dir)) {
+    const old = path([host, hostname(), project]);
+    try {
+      if (lstatSync(old).isDirectory()) renameSync(old, dir);
+    } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+  }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }

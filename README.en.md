@@ -140,6 +140,10 @@ Choose **Codex (remote)**, **Claude Code (remote)** or **Grok Build (remote)** i
 | --- | --- | --- |
 | Show usage, remaining quota and reset times | Either | `cli-remote usage` or `cli-remote usage --json` |
 | Bypass the center’s 60-second cache | Either | `cli-remote usage grok --refresh` |
+| Check all three backends and the local environment | Either | `cli-remote doctor` |
+| Read the last 50 local events | Either | `cli-remote logs` |
+| Preview stale caches and orphaned processes | Either | `cli-remote cleanup` |
+| Apply the cleanup | Either | `cli-remote cleanup --apply` |
 | Show the role and saved center | Either | `cli-remote status` |
 | Use another center for one session | Worker | `cli-remote cc --host otherbox` |
 | List active instances | Center | `cli-remote daemon status` |
