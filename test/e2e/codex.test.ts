@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { daemonControl } from "./daemon";
-import { client } from "./client";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { binary, client, entry } from "./client";
+import { target } from "../../src/distribution/files";
+import { codexBinary, codexPackage } from "../../src/distribution/runtime";
+import { symlinkSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
@@ -18,7 +20,7 @@ for (const reconnect of [false, true]) test(reconnect
   for (const path of [work, home, host]) mkdirSync(path, { recursive: true });
   const env = {
     HOME: home, CODEX_HOME: home, SIDE: "worker", SHELL: "/bin/bash",
-    PATH: join(root, "node_modules/.bin") + ":" + process.env.PATH,
+    PATH: binary ? "/usr/bin:/bin" : join(root, "node_modules/.bin") + ":" + process.env.PATH,
     CLI_REMOTE_HOST: process.env.CLI_REMOTE_TEST_SSH === "1" ? "127.0.0.1" : "fakehost",
     CLI_REMOTE_SSH: `"${import.meta.dir}/fakessh"`,
     FAKE_HOST_HOME: host, CLI_REMOTE_DAEMON: reconnect ? "on" : "off",
@@ -74,6 +76,17 @@ wire_api="responses"
 `);
   let ssh: Awaited<ReturnType<typeof loopback>> | undefined;
   try {
+    if (binary) {
+      mkdirSync(join(host, ".local/bin"), { recursive: true });
+      symlinkSync(codexBinary(), join(host, ".local/bin/codex"));
+      const archive = process.env.CLI_REMOTE_TEST_ARCHIVE;
+      if (archive) {
+        const cache = join(host, ".cli-remote/packages");
+        mkdirSync(cache, { recursive: true });
+        copyFileSync(archive, join(cache, codexPackage(target()).name));
+      }
+      if (!reconnect) expect(daemonControl(host, env.PATH, "install").exitCode).toBe(0);
+    }
     if (env.CLI_REMOTE_HOST === "127.0.0.1") {
       ssh = await loopback(dir, host, env.PATH);
       env.CLI_REMOTE_SSH = ssh.ssh;
@@ -86,16 +99,33 @@ wire_api="responses"
       env.CLI_REMOTE_SSH = wrapper;
     }
     const args = ["codex", "doctor", ...(reconnect ? ["--daemon"] : [])];
-    const doctor = Bun.spawn([process.execPath, "--no-env-file", join(root, "src/main.ts"), ...args], {
+    const doctor = Bun.spawn([...entry, ...args], {
       cwd: work, env: { ...env, CLI_REMOTE_DAEMON: "off" }, stdout: "pipe", stderr: "pipe",
     });
     const [report, diagnostics, code] = await Promise.all([
       new Response(doctor.stdout).text(), new Response(doctor.stderr).text(), doctor.exited,
     ]);
-    expect(code, diagnostics).toBe(0);
+    // Restricted Linux CI can reject user namespaces. Require doctor to
+    // agree with an independent invocation of the pinned official binary.
+    const sandbox = process.platform !== "linux" || Bun.spawnSync([codexBinary(), "sandbox", "--", "/bin/echo", "ok"], { env, cwd: work }).success;
+    expect(code, diagnostics).toBe(sandbox ? 0 : 1);
+    if (!sandbox) expect(diagnostics).toContain("worker sandbox failed");
+    else if (process.platform === "linux") expect(report).toContain("worker sandbox: ok");
     expect(report).toContain("exec-server: authenticated, " + work);
     expect(report).toContain("account: custom provider");
     if (reconnect) expect(report).toContain("cli-remoted");
+    if (binary) {
+      expect(diagnostics).toContain("fetching codex-");
+      if (process.env.CLI_REMOTE_TEST_RELEASE) {
+        const signed = JSON.parse(readFileSync(join(process.env.CLI_REMOTE_TEST_RELEASE, "release.json"), "utf8"));
+        const hash = JSON.parse(signed.payload).files[target()];
+        expect(existsSync(join(home, ".local/share/cli-remote/releases", hash))).toBeTrue();
+      }
+      // A second start must use the worker cache, even without a network
+      // source. Break the center archive and check it stays untouched.
+      const packageFile = join(host, ".cli-remote/packages", codexPackage(target()).name);
+      writeFileSync(packageFile, "not an archive");
+    }
     expect(inputs).toBeEmpty();
     let sessionId = "";
     for (const approve of [true, false]) {
@@ -134,6 +164,7 @@ wire_api="responses"
       expect(readFileSync(join(work, "edit-1.txt"), "utf8")).toContain("created by Codex");
       expect(existsSync(join(host, "edit-1.txt"))).toBe(false);
     }
+    if (binary) expect(readFileSync(join(host, ".cli-remote/packages", codexPackage(target()).name), "utf8")).toBe("not an archive");
     expect(inputs).toHaveLength(5);
     expect(JSON.stringify(inputs[2])).toContain("worker/worker-only/");
     expect(readFileSync(join(work, "mcp-calls.txt"), "utf8")).toBe(`worker/worker-only/${work}\n`);
@@ -142,7 +173,7 @@ wire_api="responses"
     const transcript = files.find(f => f.endsWith(sessionId + ".jsonl"))!;
     expect(readFileSync(transcript, "utf8")).toContain("done");
   } finally {
-    if (reconnect) daemonControl(host, env.PATH, "stop");
+    if (reconnect || binary) daemonControl(host, env.PATH, "stop");
     await ssh?.stop();
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });

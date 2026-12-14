@@ -4,7 +4,7 @@
 
 cli-remote 是一个独立的 CLI，通过 SSH 把 Codex CLI 和 Claude Code 接入 [Agent Client Protocol（ACP）](https://github.com/agentclientprotocol/agent-client-protocol) 客户端。把两个后端分别注册为 Agent，就可以在同一个项目中分别使用它们。各家官方 CLI 负责认证、模型请求、工具调度和上下文管理。
 
-> **当前进度**　两个后端均可从源码启动，已用真实 OpenSSH 回环、真实 CLI 和模拟模型验证。异机文件系统、Codex 受限 Shell 和真实订阅仍待验收。Grok Build 和 Paseo 插件尚未接入。
+> **当前进度**　Claude Code 和 Codex CLI 支持单文件启动。工作机需要 SSH，无需系统 Bun、Node.js、npm 或管理员安装权限。Linux x86_64 已验证，Linux ARM64 和 macOS 双架构已交叉编译，尚未上机验证。Grok Build 和 Paseo 插件尚未接入。
 
 ## 工作方式
 
@@ -27,7 +27,7 @@ Paseo Daemon / acpc / Zed
 
 ## 快速开始
 
-工作机 B 需要 Bun、OpenSSH 客户端和非交互 SSH 访问权限。Codex 还需要 Node.js。已测试 Linux x86_64、Bun 1.4.5 和 Node.js 22.23.4。没有全局 Bun 时，可以把下方 Shell 命令中的 `bun` 换成 `npx --yes bun@1.4.5`。
+在两端分别把对应平台的可执行文件放到 `~/.local/bin/cli-remote`，授予执行权限。以下示例假定此目录在 PATH 上。构建和签名方式见[发行与更新](docs/distribution.md)。工作机 B 需要能非交互式 SSH 登录 A，需要可写且可执行的用户目录和临时目录。自定义 MCP、项目工具链和 Git 由工作机提供。
 
 在中心机 A 上安装并登录要用的 CLI，确保非交互 SSH 能找到它。两个后端都会在远端 PATH 开头加入 `~/.local/bin`。以下示例用 `devbox` 作为 A 的 SSH 别名。
 
@@ -37,26 +37,25 @@ Paseo Daemon / acpc / Zed
 | `cc` 或 `claude` | Claude Code ≥ 2.1.248，运行 `claude auth login` | 默认要求中心机安装并运行 `cli-remoted`，通过 SSH 连接 |
 
 ```sh
-# 使用 Claude 或 Codex 守护模式时，先在 A 的 cli-remote 仓库根目录运行
-bun install --frozen-lockfile
-bun --no-env-file src/main.ts daemon install
+# 在 A 运行一次。安装用户级守护进程和 SSH 分发入口
+cli-remote daemon install
+cli-remote daemon status
 
-# 在 B 上的 cli-remote 仓库根目录安装两个后端
-bun install --frozen-lockfile
-entry="$PWD/src/main.ts"
-
-# 切到实际工作项目，按需检查对应后端
-cd /path/to/project
-bun --no-env-file "$entry" codex --host devbox doctor
-bun --no-env-file "$entry" cc --host devbox doctor
+# 在 B 的实际项目根目录中检查要使用的后端
+cli-remote cc --host devbox doctor
+cli-remote codex --host devbox doctor
 ```
 
-在 ACP 客户端中分别添加以下两个命令，将启动目录设为 **B 上的项目根目录**。两个进程都通过标准输入输出收发 ACP 消息。每个进程服务一个项目，客户端传入的 `cwd` 须与启动目录一致。
+首次使用 Codex 时，A 从 npm 下载对应 B 平台的官方压缩包，B 通过 SSH 获取并在用户目录中校验、解包。B 无需访问 npm。仅使用 Claude 时不下载 Codex。首次连接前也可在 A 运行 `cli-remote prefetch codex linux-x64`。Linux 的 Codex `doctor` 会真正运行一次沙箱命令。系统策略拒绝时会返回非零状态，参见[沙箱诊断](docs/distribution.md#沙箱诊断)。
+
+在 ACP 客户端中分别添加以下命令，将工作目录设为 **B 上的项目根目录**。两个进程通过标准输入输出收发 ACP 消息。每个进程服务一个项目，客户端传入的 `cwd` 须与启动目录一致。
 
 ```sh
-bun --no-env-file /absolute/path/to/cli-remote/src/main.ts codex --host devbox
-bun --no-env-file /absolute/path/to/cli-remote/src/main.ts cc --host devbox
+cli-remote codex --host devbox
+cli-remote cc --host devbox
 ```
+
+签名发行版支持在 A 运行 `cli-remote update` 统一更新。B 在下次启动时跟随 A 的签名版本。已有 daemon 会话结束后再切换服务。配置更新源、锁定原版本和回滚见[发行与更新](docs/distribution.md)。
 
 主机按 `--host`、`CLI_REMOTE_HOST`、`~/.config/cli-remote/host` 的顺序读取。Claude 还在通用环境变量之后读取 `CC_REMOTE_HOST`，在通用配置文件之后读取 `~/.config/cc-remote/host`。可用 `CLI_REMOTE_SSH="ssh -p 2222"` 自定义命令。Claude 在未设置该变量时沿用 `CC_REMOTE_SSH`。
 
@@ -66,8 +65,8 @@ bun --no-env-file /absolute/path/to/cli-remote/src/main.ts cc --host devbox
 
 ```sh
 # --cli 通过 SSH 直连中心机上的 claude，用于登录和维护
-bun --no-env-file "$entry" cc --host devbox --cli --version
-bun --no-env-file "$entry" cc --host devbox --cli auth login
+cli-remote cc --host devbox --cli --version
+cli-remote cc --host devbox --cli auth login
 ```
 
 常规 ACP 模式支持工作机文件与 Shell 工具、MCP 桥接、审批和会话镜像。
@@ -76,7 +75,7 @@ bun --no-env-file "$entry" cc --host devbox --cli auth login
 
 ### Codex CLI
 
-工作机的 Codex 执行器由本仓库依赖提供，无需登录。当前只提供 ACP 入口。暂不支持额外目录、会话分叉或删除。中心机已有的 MCP 和 hooks 可能在中心机运行，试用时请使用可信的独立配置。
+工作机使用版本锁定的官方 Codex 执行器，无需登录。当前只提供 ACP 入口。暂不支持额外目录、会话分叉或删除。中心机已有的 MCP 和 hooks 可能在中心机运行，试用时请使用可信的独立配置。
 
 工作机将线程 ID 和已完成的用户、助手文本保存到 `${XDG_STATE_HOME:-~/.local/state}/cli-remote/codex/`，隔离方式与 Claude 相同。继续对话依赖中心机的原生线程。默认直连模式断开后，请先检查上一轮执行结果，再重新连接并加载会话。
 
@@ -99,7 +98,7 @@ bun --no-env-file "$entry" cc --host devbox --cli auth login
 
 ### 守护进程与 SSH 断线重连
 
-两个后端共用 `cli-remoted`。按[快速开始](#快速开始)在中心机 A 安装与工作机 B 同版本的守护进程。请保留 A 上的源码目录，包装脚本需要它。早期的 `cc-remoted` 与本项目独立。
+两个后端共用 `cli-remoted`。按[快速开始](#快速开始)在中心机 A 安装与工作机 B 同版本的守护进程。请保留 A 上安装时使用的可执行文件，包装脚本会按绝对路径调用它。早期的 `cc-remoted` 与本项目独立。
 
 - **Claude** 的 ACP 会话、辅助命令和 `doctor` 默认要求守护进程。服务不可用时会报错，旧配置 `auto` 也不会回退到直连。
 - **Codex** 默认使用 SSH 反向转发。加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on` 启用守护模式。
@@ -107,14 +106,14 @@ bun --no-env-file "$entry" cc --host devbox --cli auth login
 在 B 的工作项目中用与 ACP 启动时相同的参数运行 `doctor`，确认输出包含 `transport: cli-remoted`。
 
 ```sh
-bun --no-env-file "$entry" cc --host devbox doctor
-bun --no-env-file "$entry" codex --host devbox --daemon doctor
+cli-remote cc --host devbox doctor
+cli-remote codex --host devbox --daemon doctor
 ```
 
 **Claude 排障**　可用 `CLI_REMOTE_DAEMON=off` 临时直连，单独检查 SSH 和 Claude CLI。旧变量 `CC_REMOTE_DAEMON=off` 仍然有效，优先级低于通用变量。`--daemon` 优先级最高。直连会话没有守护进程提供的进程隔离和断线重连，建议只对单次命令设置。
 
 ```sh
-CLI_REMOTE_DAEMON=off bun --no-env-file "$entry" cc --host devbox doctor
+CLI_REMOTE_DAEMON=off cli-remote cc --host devbox doctor
 ```
 
 **Claude 的进程与数据边界**　守护模式下，SSH 仍负责传输，中心机的守护进程负责启动 Claude 会话、ACP 辅助命令和版本检查。服务启动子进程时会移除 SSH 登录上下文和 SSH Agent 套接字，不能依赖登录时的 Agent 转发。`cc --cli` 单独走 SSH 直连，不能和 `--daemon` 或显式设置的 `CLI_REMOTE_DAEMON=on` 一起使用。
@@ -129,7 +128,7 @@ Linux 优先使用 systemd 用户服务，也可在安装时设置 `CLI_REMOTE_N
 
 | 后端 | 复用的上游 | 接入方式与进度 |
 | --- | --- | --- |
-| **Codex CLI** | [codex-acp](https://github.com/agentclientprotocol/codex-acp) · [OpenAI Codex](https://github.com/openai/codex) | 工作机运行 ACP 适配器和官方 [Exec Server](https://github.com/openai/codex/tree/rust-v0.177.4/codex-rs/exec-server)，中心机运行 [App Server](https://learn.chatgpt.com/docs/app-server)。已用同机双进程和模拟模型验证部分流程，真实双机 SSH 与受限 Shell 待验收。 |
+| **Codex CLI** | [codex-acp](https://github.com/agentclientprotocol/codex-acp) · [OpenAI Codex](https://github.com/openai/codex) | 工作机运行 ACP 适配器和官方 [Exec Server](https://github.com/openai/codex/tree/rust-v0.177.4/codex-rs/exec-server)，中心机运行 [App Server](https://learn.chatgpt.com/docs/app-server)。源码版已在双机验证真实模型、MCP、Git 写入和 SSH 重连。 |
 | **Claude Code** | [cc-remote](https://github.com/AkaraChen/cc-remote) · [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) · [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) | 在 `src/claude/` 维护移植源码和配套 ACP 补丁。已验证 Shell 使用工作机环境、写入审批、拒绝、镜像与恢复。 |
 | **Grok Build** | [xai-org/grok-build](https://github.com/xai-org/grok-build) 的[官方 ACP 模式](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) | 复用 `grok agent stdio`。ACP 解决客户端通信，文件和命令能否在工作机执行仍需单独验证。 |
 

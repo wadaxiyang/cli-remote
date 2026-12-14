@@ -8,8 +8,11 @@
     "cli-remote": "src/main.ts"
   },
   "scripts": {
+    "build": "bun scripts/build.ts",
+    "release": "bun scripts/build.ts --release",
     "start": "bun --no-env-file src/main.ts",
     "typecheck": "tsc --noEmit",
+    "test:standalone": "bun scripts/test-standalone.ts",
     "test:cc": "bun test test/claude",
     "test": "bun test"
   },

@@ -1,6 +1,7 @@
 import { frames, type Frame } from "../wire";
 import { Bridge } from "./bridge";
 import { Sessions } from "./sessions";
+import { checkSandbox } from "./sandbox";
 import { connect } from "./transport";
 
 // CODEX_PATH entry point. doctor exercises the same authenticated tunnel and
@@ -36,7 +37,7 @@ export async function serve(host: string, doctor: boolean) {
       } else if (frame.id === 2) {
         if (!frame.result.account && frame.result.requiresOpenaiAuth) return stop(new Error("run codex login on the SSH host"));
         console.log("account:", frame.result.account?.type ?? "custom provider");
-        stop();
+        try { checkSandbox(); stop(); } catch (e) { stop(e as Error); }
       }
     }
     frames(channel.ssh.stdout, bridge.fromServer, stop);

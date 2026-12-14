@@ -111,8 +111,22 @@ export async function serve(dir = daemonDir()): Promise<void> {
 
   const { openSpool } = await import("./spool");
   const spool = openSpool(join(dir, "daemon.db")), instances = new Map<string, Instance>();
-  const info = { version: pkg.version, protocol: PROTOCOL, pid: process.pid };
+  const { buildId } = await import("./distribution/release");
+  const info = { version: pkg.version, protocol: PROTOCOL, pid: process.pid, buildId };
   let stopping = false;
+  let reloadPending = false;
+  const reloadWhenIdle = () => {
+    if (!reloadPending || stopping || instances.size) return;
+    // exec preserves the systemd service PID. Re-enter the original wrapper
+    // so rollback also works when the current executable came from the cache.
+    const wrapper = join(home, ".local/bin/cli-remoted");
+    try {
+      process.execve!(wrapper, [wrapper, "serve"], serviceEnv() as Record<string, string>);
+    } catch (e) {
+      reloadPending = false;
+      console.error("cli-remoted: reload failed", (e as Error).message);
+    }
+  };
 
   const setLinger = (inst: Instance, fn: () => void) => {
     clearTimeout(inst.linger);
@@ -123,6 +137,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
     clearTimeout(inst.linger);
     if (instances.get(inst.id) === inst) instances.delete(inst.id);
     try { spool.drop(inst.id); } catch {}
+    if (reloadPending) setImmediate(reloadWhenIdle);
   };
   const flushStderr = (inst: Instance, socket = inst.client) => {
     if (inst.stderrPending && send(socket, { type: "stderr", text: inst.stderrPending })) inst.stderrPending = "";
@@ -244,6 +259,10 @@ export async function serve(dir = daemonDir()): Promise<void> {
         const inst = instances.get(req.kill);
         if (inst) stopInstance(inst);
         return endJson(inst ? { ok: true } : { gone: true });
+      }
+      if (req.reload) {
+        reloadPending = true;
+        return endJson({ ok: true, pending: instances.size > 0 }, () => setImmediate(reloadWhenIdle));
       }
       if (req.stop) { socket.once("close", shutdown); return endJson({ ok: true, pid: process.pid }, shutdown); }
       if (req.type !== "hello" || req.protocol !== PROTOCOL) {

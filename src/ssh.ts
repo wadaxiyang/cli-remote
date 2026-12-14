@@ -46,8 +46,8 @@ function hasMuxFlag(args: string[]): boolean {
 }
 
 /** The ssh command, like rsync's RSYNC_RSH, plus keepalives and connection multiplexing when appropriate. */
-export const rsh = () => {
-  const command = Bun.env.CLI_REMOTE_SSH || Bun.env.CC_REMOTE_SSH;
+export const rsh = (cc = true) => {
+  const command = Bun.env.CLI_REMOTE_SSH || (cc && Bun.env.CC_REMOTE_SSH);
   const custom = command ? splitArgs(command) : undefined;
   if (!custom?.length) return WINDOWS ? ["ssh", ...KEEPALIVE] : ["ssh", ...muxFlags(), ...KEEPALIVE];
   if (!/^ssh(\.exe)?$/i.test(custom[0]!.split(/[\\/]/).pop()!)) return custom;

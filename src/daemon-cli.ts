@@ -22,6 +22,7 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
   if (!sub || sub === "-h" || sub === "--help") { console.log(USAGE); return 0; }
   if (sub === "version") { console.log(`${pkg.version} (protocol ${PROTOCOL})`); return 0; }
 
+  if (sub === "runtime") { await (await import("./distribution/runtime")).serveRuntime(argv.slice(1)); return 0; }
   if (sub === "codex-relay") { await (await import("./codex/relay")).serveRelay(); return 0; }
 
   const { ask, door, serve, startDaemon, waitDaemon } = await import("./daemon");
@@ -45,7 +46,11 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
       console.error("cli-remote: systemctl not found in PATH; systemd is required on Linux (set CLI_REMOTE_NO_SYSTEMD=1 to run a background daemon)");
       return 1;
     }
-    put(WRAPPER, `#!/bin/sh\n# cli-remoted ${pkg.version} protocol=${PROTOCOL}\nexec ${selfCmd().map(quote).join(" ")} daemon "$@"\n`);
+    // An updateable launcher has no fixed version. Let the probe query
+    // the currently selected release instead of caching the install version.
+    const { canUpdate } = await import("./distribution/release");
+    const header = canUpdate ? "cli-remote launcher" : `cli-remoted ${pkg.version} protocol=${PROTOCOL}`;
+    put(WRAPPER, `#!/bin/sh\n# ${header}\nexec ${selfCmd().map(quote).join(" ")} daemon "$@"\n`);
     chmodSync(WRAPPER, 0o755);
     let label = "background daemon";
     if (systemdAvailable()) {

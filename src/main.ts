@@ -1,11 +1,13 @@
 #!/usr/bin/env -S bun --no-env-file
 import { join } from "node:path";
 import pkg from "../package.json";
-import { home } from "./platform";
+import { home, standalone } from "./platform";
 
 const usage = `Usage: cli-remote codex [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] [--daemon] [doctor]
        cli-remote cc [--host <host>] --cli <claude arguments...>
+       cli-remote update [--from <directory|https-url> | --rollback]
+       cli-remote prefetch codex <linux-x64|linux-arm64|darwin-x64|darwin-arm64>
        cli-remote daemon <install|uninstall|status|kill <id>|stop>
 
 Run from the project directory. Default transport: ACP over stdio.
@@ -34,12 +36,26 @@ async function host(flag: string | undefined, cc: boolean) {
 }
 
 async function main(args: string[]) {
+  const selected = args[0] === "--selected";
+  if (selected) args.shift();
   const backend = args.shift();
+  if (backend === "--build-id") return console.log((await import("./distribution/release")).buildId);
+  if (backend === "update") return (await import("./distribution/release")).update(args);
+  if (!selected && standalone && ["--version", "-v", "prefetch"].includes(backend!)) {
+    await (await import("./distribution/release")).selectCenter();
+  }
+  if (backend === "--codex-acp" && process.env.CODEX_PATH) {
+    await import("@agentclientprotocol/codex-acp");
+    return;
+  }
   if (backend === "--help" || backend === "-h") return console.log(usage);
   if (backend === "--version" || backend === "-v") return console.log(pkg.version);
+  if (backend === "prefetch") return (await import("./distribution/runtime")).serveRuntime(args, true);
   const cc = backend === "cc" || backend === "claude";
   if (backend === "daemon" || ((cc || backend === "codex") && args[0] === "daemon")) {
     if (backend !== "daemon") args.shift();
+    if (args[0] === "release") return (await import("./distribution/release")).serveRelease(args.slice(1));
+    if (standalone && !selected && args[0] !== "install") await (await import("./distribution/release")).selectCenter();
     process.exit(await (await import("./daemon-cli")).runDaemonCli(args));
   }
   if (!cc && backend !== "codex") fail(usage);
@@ -68,11 +84,16 @@ async function main(args: string[]) {
   }
 
   const target = await host(flag, cc);
+  if (standalone && !selected && (mode === "doctor" || mode === "acp") &&
+      (!cc || (await import("./claude/ssh")).daemonEnabled())) {
+    await (await import("./distribution/release")).selectWorker(target, cc);
+  }
   if (cc) {
     if (mode === "doctor") return (await import("./claude/server")).doctor(target);
     if (mode === "serve") return (await import("./claude/server")).serve(target);
     return (await import("./claude/client")).runClaude(target);
   }
+  if (standalone && mode !== "shim") await (await import("./distribution/runtime")).installRuntime(target);
   if (mode === "acp") (await import("./codex/client")).start(target);
   else await (await import("./codex/server")).serve(target, mode === "doctor");
 }

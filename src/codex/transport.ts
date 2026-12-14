@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLineParser, readLine } from "../wire";
 import { mcpGateway } from "./mcp";
+import { codexBinary, codexEnv } from "../distribution/runtime";
 import { codexSsh } from "../ssh";
 
 export type Channel = { ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout">; url: string; token: string; publish: (servers: Record<string, any>) => object };
@@ -26,7 +27,7 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
 
   function launch(label: string, argv: string[], diagnostic?: (line: string) => void) {
     signal.throwIfAborted();
-    const child = spawn(argv[0]!, argv.slice(1), { stdio: "pipe" });
+    const child = spawn(argv[0]!, argv.slice(1), { stdio: "pipe", env: label === "exec-server" ? codexEnv() : process.env });
     children.add(child);
     if (diagnostic) {
       const lines = createLineParser(diagnostic, fail);
@@ -43,7 +44,7 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
 
   writeFileSync(file, token, { mode: 0o600 });
   const worker = launch("exec-server", [
-    require.resolve("@openai/codex/bin/codex.js"), "exec-server",
+    codexBinary(), "exec-server",
     "--listen", "ws://127.0.0.1:0", "--ws-auth", "capability-token", "--ws-token-file", file,
   ]);
   const port = await new Promise<number>((resolve, reject) => {

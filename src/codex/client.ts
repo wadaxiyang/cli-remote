@@ -10,7 +10,8 @@ export function start(target: string) {
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-acp-"));
   const shim = join(dir, "codex");
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
-  const cmd = [...selfCmd(), "codex", "--host", target, "--app-server"];
+  const [command, ...args] = selfCmd();
+  const cmd = [command!, ...args, "codex", "--host", target, "--app-server"];
   writeFileSync(shim, `#!/bin/sh\nexec ${cmd.map(quote).join(" ")} "$@"\n`, { mode: 0o700 });
 
   const env = { ...process.env };
@@ -18,7 +19,7 @@ export function start(target: string) {
   for (const name of ["CODEX_CONFIG", "MODEL_PROVIDER", "DEFAULT_AUTH_REQUEST", "APP_SERVER_LOGS",
     "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "INITIAL_AGENT_MODE"]) delete env[name];
   const { toClient, toAgent, shutdown, fromClient, fromAgent } = adapterProcess(
-    "node", [require.resolve("@agentclientprotocol/codex-acp")],
+    command!, [...args, "--codex-acp"],
     // A same-named MCP on the center must not silently replace a worker tool.
     { ...env, DISABLE_MCP_CONFIG_FILTERING: "true", CODEX_PATH: shim, CODEX_ACP_PROMPT_SUGGESTIONS: "false", NO_BROWSER: "1" },
   );

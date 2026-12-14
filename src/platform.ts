@@ -12,8 +12,8 @@ export const SHELL = WINDOWS ? "PowerShell" : "Bash";
 
 export const home = homedir();
 
-export const selfCmd = () =>
-  Bun.main.startsWith("/$bunfs/") || Bun.main.startsWith("B:/~BUN/") ? [process.execPath] : [process.execPath, "--no-env-file", Bun.main];
+export const standalone = Bun.main.startsWith("/$bunfs/") || Bun.main.startsWith("B:/~BUN/");
+export const selfCmd = () => standalone ? [process.execPath] : [process.execPath, "--no-env-file", Bun.main];
 
 /** Returns ancestor directories from filesystem root down to `cwd`. */
 export function ancestors(cwd: string): string[] {

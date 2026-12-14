@@ -11,7 +11,7 @@ Codex CLI 实验版已可从源码启动，见 [README](../README.md)。Claude C
 | 同版 Codex CLI 的 exec-server | 0.177.4 | 在工作机 B 的项目目录执行命令和文件操作，使用 B 的执行环境 |
 | cli-remote | 本仓库 | 启动进程、管理隧道、绑定执行环境、隔离本机会话、保存本地副本 |
 
-首版终端入口沿用 cc-remote 的 ACP 用法。从项目根目录运行 `bun --no-env-file /path/to/cli-remote/src/main.ts codex --host A`，具体客户端兼容性待验证。原生 Codex TUI 直连属于另一种入口，不能把 ACP 的审批和会话验证结论直接套用过去。B 需要可运行的 Codex 二进制，当前直接依赖 `@openai/codex`，无须在 B 登录。打包要验证原生可执行文件的分发，单独编译 Bun 入口不会自动包含它。
+从项目根目录运行 `cli-remote codex --host A`。这是 ACP 入口，原生 Codex TUI 的审批和会话行为需要单独验证。B 不需要登录。独立版在启动 ACP 之前从 A 拉取官方平台包，源码版直接定位 `node_modules` 中的原生执行器。两种方式都用当前程序启动内置的 `codex-acp`，通过 `CODEX_PATH` 连接本项目包装程序。详见[发行与更新](distribution.md)。
 
 ## 默认直连模式
 
@@ -63,8 +63,8 @@ A 保存 Codex 原生线程。B 仅索引自身创建的线程，按工作机主
 
 在 Linux x86_64 上运行实际发布的适配器和两个 Codex 进程，隔离 HOME 和 CODEX_HOME，使用本地模拟 Responses 服务。测试不使用真实订阅。
 
-- `bun test` 运行协议与隔离测试、SSH 失败测试以及模拟 SSH 的端到端测试。`CLI_REMOTE_TEST_SSH=1 bun test` 将端到端测试切换为临时 OpenSSH 服务。两种模式都通过了 `doctor`、新建、审批允许与拒绝、主动取消、文本记录、重启后列举和加载会话。握手期间的断线和转发失败由单独的模拟测试覆盖。
+- `bun test` 运行协议与隔离测试、SSH 失败测试以及模拟 SSH 的端到端测试。`CLI_REMOTE_TEST_SSH=1 bun test` 将端到端测试切换为临时 OpenSSH 服务。两种模式都验证了 `doctor` 的握手和沙箱检查结果、新建、审批允许与拒绝、主动取消、文本记录、重启后列举和加载会话。握手期间的断线和转发失败由单独的模拟测试覆盖。
 - 测试使用 `workspace-write` 模式并通过 `exec_command` 调用 `apply_patch`。观察到 `thread/resume` 的 `environments` 为空，因此在每次 `turn/start` 重新指定工作机。批准补丁、调用一次 MCP 并完成回复共请求模拟模型三次，拒绝补丁和中途取消各一次。模拟模型收到首个请求时中断 SSH，恢复后确认补丁和 MCP 工具完成，工具写入只有一次。两种连接模式的请求数一致。`doctor` 没有请求模型。上游自动审批可能产生额外请求。
 - 回环测试的两端共享同一文件系统，补丁落盘不足以证明异机执行位置。当前环境限制了 bubblewrap 的命名空间操作，受限 Shell 尚未通过。不要通过自动放宽沙箱来解决此问题。
 
-下一步用真实双机验证仅 B 存在的项目路径、受限 Shell 的主机身份、文件读写、审批、同路径不同工作机和执行中断线。后续再验证长时间断线和发布包。升级时用 `codex app-server generate-json-schema --experimental` 对比依赖的字段并重复上述测试。暂不维护上游 fork。
+源码版另在真实 Linux 双机环境验证了 MCP、项目隔离、恢复和 Git 写入后断线续跑。Ubuntu 24.04 工作机在管理员为测试路径临时授权后通过受限 Shell 验证，测后已撤销。后续仍需验证长时间断线和多台工作机使用同名目录。升级时用 `codex app-server generate-json-schema --experimental` 对比依赖的字段并重复上述测试。暂不维护上游 fork。

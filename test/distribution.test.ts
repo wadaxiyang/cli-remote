@@ -1,0 +1,48 @@
+import { expect, test } from "bun:test";
+import { generateKeyPairSync, sign, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { codexPackage, verifyArchive } from "../src/distribution/runtime";
+import { checkSignature } from "../src/distribution/release";
+import { receive, target, targets } from "../src/distribution/files";
+import { sandboxFailure } from "../src/codex/sandbox";
+
+test("every supported target has an explicit npm pin, unknown targets fail closed", () => {
+  for (const name of Object.keys(targets)) {
+    const spec = codexPackage(target(name));
+    expect(spec.hash).toMatch(/^[a-f0-9]{128}$/);
+    expect(spec.name.endsWith(name + ".tgz")).toBeTrue();
+  }
+  for (const name of ["../linux-x64", "aarch64", "__proto__", "constructor"]) expect(() => target(name)).toThrow();
+});
+
+test("signed release binds platform, build ID, version and file hash to the embedded key", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const key = publicKey.export({ type: "spki", format: "pem" }).toString();
+  const payload = JSON.stringify({ version: "0.1.1", id: randomUUID(), files: { "linux-x64": "a".repeat(64) } });
+  const signed = (body: string) => ({ payload: body, signature: sign(null, Buffer.from(body), privateKey).toString("base64") });
+  const envelope = signed(payload);
+  expect(checkSignature(JSON.stringify(envelope), key).version).toBe("0.1.1");
+  expect(() => checkSignature(JSON.stringify({ ...envelope, payload: payload.replace("0.1.1", "0.1.2") }), key)).toThrow("signature");
+  expect(() => checkSignature(JSON.stringify(signed(payload.replace("linux-x64", "../tmp"))), key)).toThrow("target");
+  expect(() => checkSignature(JSON.stringify(signed(payload.replace("a".repeat(64), "../tmp"))), key)).toThrow("digest");
+});
+
+test("rejects truncated, oversized or corrupt transfers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cli-remote-integrity-"));
+  try {
+    await expect(receive(new Response("").body!, join(dir, "empty"), 10)).rejects.toThrow("empty");
+    await expect(receive(new Response("123456").body!, join(dir, "big"), 4)).rejects.toThrow("limit");
+    const file = join(dir, "codex.tgz");
+    writeFileSync(file, "invalid");
+    await expect(verifyArchive(file, "linux-x64")).rejects.toThrow("SHA-512");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("sandbox diagnostics distinguish missing files and kernel denial", () => {
+  expect(sandboxFailure("", false)).toContain("bubblewrap missing");
+  expect(sandboxFailure("bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted", true)).toContain("AppArmor");
+  expect(sandboxFailure("bwrap: setting up uid map: Permission denied", true)).toContain("namespaces");
+  expect(sandboxFailure("unrelated failure", true)).not.toContain("AppArmor");
+});

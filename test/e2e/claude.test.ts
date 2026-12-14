@@ -7,9 +7,7 @@ import { join } from "node:path";
 import { quote } from "../../src/wire";
 import { loopback } from "./loopback";
 import { daemonControl } from "./daemon";
-import { client } from "./client";
-
-const entry = join(import.meta.dir, "../../src/main.ts");
+import { binary, client, entry } from "./client";
 
 function stream(model: string, tool?: { name: string; input: object }) {
   const start = tool ? { type: "tool_use", id: "tool_" + crypto.randomUUID(), name: tool.name, input: {} } : { type: "text", text: "" };
@@ -71,7 +69,7 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:${server.port}
 export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
 exec ${quote(cli)} "$@"
 `, { mode: 0o700 });
-    const env = { PATH: process.env.PATH, HOME: home, SHELL: "/bin/bash",
+    const env = { PATH: binary ? "/usr/bin:/bin" : process.env.PATH, HOME: home, SHELL: "/bin/bash",
       WORKER_TEST_MARKER: marker, CLI_REMOTE_HOST: target, CLI_REMOTE_SSH: ssh, ...(shared ? {} : { CLI_REMOTE_DAEMON: "off" }) };
     if (process.env.CLI_REMOTE_TEST_SSH === "1") {
       daemon = await loopback(dir, host, process.env.PATH!);
@@ -81,7 +79,7 @@ exec ${quote(cli)} "$@"
       const install = daemonControl(host, env.PATH!, "install");
       expect(install.exitCode, install.stderr.toString()).toBe(0);
     }
-    const doctor = Bun.spawnSync([process.execPath, entry, "claude", "doctor"], {
+    const doctor = Bun.spawnSync([...entry, "claude", "doctor"], {
       cwd: work, env,
     });
     expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
