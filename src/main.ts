@@ -4,11 +4,12 @@ import pkg from "../package.json";
 import { home } from "./platform";
 
 const usage = `Usage: cli-remote codex [--host <host>] [--daemon] [doctor]
-       cli-remote cc [--host <host>] [doctor | --cli <claude arguments...>]
+       cli-remote cc [--host <host>] [--daemon] [doctor]
+       cli-remote cc [--host <host>] --cli <claude arguments...>
        cli-remote daemon <install|uninstall|status|kill <id>|stop>
 
 Run from the project directory. Default transport: ACP over stdio.
-"claude" is an alias for "cc". Set CLI_REMOTE_DAEMON=on to run Codex via cli-remoted.
+"claude" is an alias for "cc". Use --daemon or CLI_REMOTE_DAEMON=on to require cli-remoted.
 Host: --host, CLI_REMOTE_HOST, or ~/.config/cli-remote/host.
 Set CLI_REMOTE_SSH to override ssh (e.g. "ssh -p 2222").
 Claude also accepts CC_REMOTE_HOST, CC_REMOTE_SSH and ~/.config/cc-remote/host.`;
@@ -47,13 +48,18 @@ async function main(args: string[]) {
     const arg = args.shift()!;
     if (arg === "--host") flag = args.shift() || fail("--host requires a value");
     else if (arg.startsWith("--host=")) flag = arg.slice(7);
-    else if (!cc && arg === "--daemon") process.env.CLI_REMOTE_DAEMON = "on";
+    else if (arg === "--daemon") process.env.CLI_REMOTE_DAEMON = "on";
     else if (arg === "doctor") mode = "doctor";
     else if (arg === "--help" || arg === "-h") return console.log(usage);
     else if (arg === "--version" || arg === "-v") return console.log(pkg.version);
-    else if (cc && arg === "--cli") {
+    else if (cc && (arg === "--cli" || arg === "--helper")) {
       const target = await host(flag, true);
-      process.exit(await (await import("./claude/ssh")).runRemote(target, args, process.cwd()));
+      const ssh = await import("./claude/ssh");
+      if (arg === "--helper") {
+        const probe = ssh.daemonEnabled() ? await ssh.probeHost(target) : undefined;
+        if (ssh.useDaemon(probe)) process.exit(await ssh.daemonHelper(target, args, data => process.stdout.write(data)));
+      } else if (ssh.daemonRequired()) fail("--cli uses direct SSH and cannot be combined with required daemon mode");
+      process.exit(await ssh.runRemote(target, args, process.cwd()));
     } else if (cc && arg === "--serve") mode = "serve";
     else if (!cc && arg === "--app-server" && args.length === 1 && args.shift() === "app-server") mode = "shim";
     else fail("unsupported arguments. See --help");
@@ -69,4 +75,8 @@ async function main(args: string[]) {
   else await (await import("./codex/server")).serve(target, mode === "doctor");
 }
 
-await main(process.argv.slice(2));
+try {
+  await main(process.argv.slice(2));
+} catch (error) {
+  fail(error instanceof Error ? error.message : "startup failed");
+}

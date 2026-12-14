@@ -46,6 +46,9 @@ exec sh -c "$3"
     const shared = { CC_REMOTE_HOST: "legacy", CLI_REMOTE_HOST: "shared" };
     check("shared", shared);
     check("flag", shared, ["--host=flag"]);
+    const forced = run(["cc", "--daemon", "--cli", "--version"], env);
+    expect(forced.exitCode).toBe(1);
+    expect(forced.stderr.toString()).toContain("cannot be combined");
     expect(run(["cc", "--host=-bad", "doctor"], env).exitCode).toBe(1);
     expect(run(["codex", "doctor"], { CC_REMOTE_HOST: "legacy", HOME: join(home, "empty") })
       .stderr.toString()).toContain("missing SSH host");

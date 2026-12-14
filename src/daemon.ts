@@ -48,12 +48,21 @@ export async function ask<T = any>(req: Control, dir = daemonDir(), timeoutMs = 
   });
 }
 
+// A long-lived service must not lend the installing login's terminal,
+// connection metadata or forwarded agent to unrelated future sessions.
+export function serviceEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...overrides };
+  for (const name of ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "SSH_ORIGINAL_COMMAND", "SSH_USER_AUTH",
+    "SSH_AUTH_SOCK", "SSH_AGENT_PID"]) delete env[name];
+  return env;
+}
+
 /** Spawns a detached daemon process with stdout/stderr redirected to daemon.log. */
 export function startDaemon(dir = daemonDir()): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const logFd = openSync(join(dir, "daemon.log"), "a", 0o600);
   const [cmd, ...args] = selfCmd();
-  spawn(cmd!, [...args, "daemon", "serve"], { detached: true, stdio: ["ignore", logFd, logFd] }).unref();
+  spawn(cmd!, [...args, "daemon", "serve"], { detached: true, env: serviceEnv(), stdio: ["ignore", logFd, logFd] }).unref();
   closeSync(logFd);
 }
 
@@ -143,7 +152,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const start = (id: string, spec: SpawnSpec): Instance | { error: string } => {
     if (!Array.isArray(spec?.argv) || typeof spec.argv[0] !== "string" || typeof spec.cwd !== "string") return { error: "invalid spawn spec" };
     const cwd = isAbsolute(spec.cwd) ? spec.cwd : join(home, spec.cwd);
-    const env = { ...process.env, ...spec.env, PATH: `${join(home, ".local", "bin")}:${spec.env?.PATH ?? process.env.PATH ?? ""}` };
+    const env = serviceEnv({ ...spec.env, PATH: `${join(home, ".local", "bin")}:${spec.env?.PATH ?? process.env.PATH ?? ""}` });
     let child: ChildProcess;
     try {
       mkdirSync(cwd, { recursive: true });

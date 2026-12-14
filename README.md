@@ -105,11 +105,17 @@ bun --no-env-file src/main.ts daemon install
 bun --no-env-file src/main.ts daemon status
 
 # 在 B 的工作项目中运行
+bun --no-env-file "$entry" cc --host devbox --daemon doctor
+bun --no-env-file "$entry" cc --host devbox --daemon
 bun --no-env-file "$entry" codex --host devbox --daemon doctor
 bun --no-env-file "$entry" codex --host devbox --daemon
 ```
 
-Codex 可在 ACP 启动参数中加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on`。Claude 默认探测 `cli-remoted`，设置 `CLI_REMOTE_DAEMON=off` 关闭。两者共用同一个服务。早期的 `cc-remoted` 与本项目独立。
+两个后端共用 `cli-remoted`。在 ACP 启动参数中加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on` 可要求使用该服务。服务不可用时会报错，不会回退到直连。用同样的参数运行 `doctor`，检查是否显示 `transport: cli-remoted`。不指定模式时，Claude 自动探测服务，找不到时使用直连，Codex 默认直连。`CLI_REMOTE_DAEMON=off` 可关闭自动探测。早期的 `cc-remoted` 与本项目独立。
+
+**Claude 的进程与数据边界**　守护模式下，SSH 仍负责传输，中心机的守护进程负责启动 Claude 会话、ACP 辅助命令和版本检查。服务启动子进程时会移除 SSH 登录上下文和 SSH Agent 套接字，不能依赖登录时的 Agent 转发。`cc --cli` 是显式直连入口，不能和强制守护模式同时使用。
+
+进程隔离不会关闭 Claude Code 自身的遥测，也不保证外部服务无法识别远程使用。工作机的项目路径、平台和系统版本、Shell、Git 状态、近期提交和适用的 `CLAUDE.md` 会作为上下文发送给 Claude。详见 [Claude Code 数据使用说明](https://code.claude.com/docs/en/data-usage)。
 
 Linux 优先使用 systemd 用户服务，也可在安装时设置 `CLI_REMOTE_NO_SYSTEMD=1` 运行后台进程。管理命令在 A 上运行，支持 `daemon status`、`daemon kill <id>`、`daemon stop` 和 `daemon uninstall`。状态、套接字和回放缓存位于 `~/.cli-remote/`。
 

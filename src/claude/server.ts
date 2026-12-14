@@ -14,10 +14,17 @@ const older = (a: string, b: string) => {
 };
 
 export async function doctor(target: string) {
-  const { daemonEnabled, probeHost } = await import("./ssh");
+  const { daemonEnabled, daemonHelper, probeHost, useDaemon } = await import("./ssh");
   console.log(`cli-remote ${pkg.version} (claude-agent-acp ${acpPkg.version})`);
   console.log(`host: ${target}`);
   const probe = await probeHost(target, true, 15_000, true);
+  if (useDaemon(probe)) {
+    let version = "";
+    const code = await daemonHelper(target, ["--version"], data => { version += data; });
+    if (code !== 0) fail("could not run claude via cli-remoted");
+    probe.claude = version.trim();
+  }
+  console.log("transport:", probe.version ? "cli-remoted" : "direct SSH");
   if (!probe.claude) fail(`could not run claude on ${target}`);
   console.log(`remote claude: ${probe.claude}`);
   if (older(probe.claude.split(" ")[0]!, MIN_CLAUDE)) fail(`remote claude is older than ${MIN_CLAUDE}. Run \`claude update\` on ${target}.`);
@@ -39,7 +46,7 @@ export async function serve(target: string) {
   ]);
 
   process.on("exit", killAll);
-  const name = `claude-${Bun.hash(target).toString(36)}`, command = [...selfCmd(), "cc", "--host", target, "--cli"];
+  const name = `claude-${Bun.hash(target).toString(36)}`, command = [...selfCmd(), "cc", "--host", target, "--helper"];
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-claude-"));
   const file = join(dir, WINDOWS ? name + ".cmd" : name);
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));

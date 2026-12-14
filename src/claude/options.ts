@@ -4,7 +4,7 @@ import { localMcpServers } from "./mcp";
 import { LOCAL, PREFIX, READS, REMOVED, widenMatcher } from "./names";
 import { environment } from "./prompt";
 import { localTranscript, mirror } from "./sessions";
-import { daemonEnabled, probeHost, rsh, spawner, uploadTranscript } from "./ssh";
+import { daemonEnabled, probeHost, rsh, spawner, uploadTranscript, useDaemon } from "./ssh";
 import { localTools, type ToolStash } from "./tools";
 
 type SystemPrompt = Options["systemPrompt"];
@@ -34,8 +34,9 @@ export function remote(host: string) {
       environment(cwd, options.additionalDirectories ?? []),
       localMcpServers(cwd),
       needProbe ? probeHost(host) : undefined,
-      ...(transcript && resume ? [uploadTranscript([...rsh(), "-T", host], resume, cwd, transcript, options.abortController?.signal)] : []),
     ]);
+    const viaDaemon = useDaemon(probe);
+    if (transcript && resume) await uploadTranscript([...rsh(), "-T", host], resume, cwd, transcript, options.abortController?.signal);
     const forbidBypass = Boolean(probe?.root && !probe.sandbox);
     const stash: ToolStash = new Map();
     return {
@@ -45,7 +46,7 @@ export function remote(host: string) {
         ...(options.permissionMode === "bypassPermissions" ? { permissionMode: "default" as const } : {}),
       } : {}),
       pathToClaudeCodeExecutable: "claude",
-      spawnClaudeCodeProcess: spawner(host, cwd, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }, daemonEnabled() && Boolean(probe?.version), transcript ? resume : undefined, stash),
+      spawnClaudeCodeProcess: spawner(host, cwd, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }, viaDaemon, transcript ? resume : undefined, stash),
       additionalDirectories: [],
       systemPrompt: withEnvironment(options.systemPrompt, env),
       mcpServers: { ...bridgeAll({ ...local, ...options.mcpServers }, cwd, options.abortController?.signal), cc: localTools(cwd, stash) },

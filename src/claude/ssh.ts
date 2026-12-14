@@ -9,11 +9,9 @@ import { proxy } from "./proxy";
 import { localTranscript } from "./sessions";
 import type { ToolStash } from "./tools";
 import { quote, REMOTE_PATH } from "../wire";
-
-export { quote, REMOTE_PATH };
-
 import { rsh } from "../ssh";
-export { rsh };
+
+export { quote, REMOTE_PATH, rsh };
 
 export const hostDir = (cwd: string) => `.cli-remote/ws/${hostname()}${cwd.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1")}`;
 const enter = (cwd: string) => `mkdir -p "$HOME"/${quote(hostDir(cwd))} && cd "$HOME"/${quote(hostDir(cwd))}`;
@@ -52,7 +50,41 @@ export function runRemote(host: string, args: string[], cwd: string): Promise<nu
 }
 
 const argument = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
-export const daemonEnabled = () => (Bun.env.CLI_REMOTE_DAEMON ?? Bun.env.CC_REMOTE_DAEMON) !== "off";
+const daemonMode = () => Bun.env.CLI_REMOTE_DAEMON ?? Bun.env.CC_REMOTE_DAEMON ?? "auto";
+export const daemonEnabled = () => daemonMode() !== "off";
+export const daemonRequired = () => daemonMode() === "on";
+
+export function useDaemon(probe?: HostProbe) {
+  if (daemonRequired() && !probe?.version) {
+    throw new Error("cli-remoted required but unavailable. Run cli-remote daemon install on the host and check SSH.");
+  }
+  return daemonEnabled() && Boolean(probe?.version);
+}
+
+// Non-interactive ACP helpers (e.g. auth status) use the same service as
+// query(). An explicit --cli stays a separate, interactive SSH operation.
+export async function daemonHelper(host: string, args: string[], output: (chunk: string) => void) {
+  const controller = new AbortController();
+  const child = channel({
+    ssh: [...rsh(), "-T", host],
+    spawn: { argv: ["claude", ...args], cwd: hostDir(process.cwd()), env: {} },
+    signal: controller.signal, onReject: () => invalidateProbeCache(host),
+  });
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, 15000);
+  process.once("SIGTERM", abort).once("SIGINT", abort);
+  try {
+    return await new Promise<number>(resolve => {
+      child.stdout!.setEncoding("utf8").on("data", output);
+      child.once("exit", code => resolve(code ?? 1));
+      child.once("error", () => resolve(1));
+    });
+  } finally {
+    clearTimeout(timer);
+    process.off("SIGTERM", abort).off("SIGINT", abort);
+  }
+}
+
 export type HostProbe = { root?: boolean; sandbox?: boolean; version?: string; claude?: string; ms: number };
 
 type CacheEntry = { result: HostProbe; until: number };
@@ -81,13 +113,15 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
   if (!fresh && !withClaude) {
     const mem = probeCache.get(memKey);
     const hit = mem && Date.now() < mem.until ? mem : readCache(file)[diskKey];
-    if (hit && Date.now() < hit.until) { probeCache.set(memKey, hit); return hit.result; }
+    if (hit && Date.now() < hit.until && (!daemonRequired() || hit.result.version)) { probeCache.set(memKey, hit); return hit.result; }
   }
 
   const daemonCmd = checkDaemon
     ? `w="$HOME/.local/bin/cli-remoted"; h=""; [ -x "$w" ] && { IFS= read -r _; IFS= read -r h; } < "$w"; case "$h" in "# cli-remoted "*" protocol="*) h=\${h#"# cli-remoted "}; d="\${h% protocol=*} (protocol \${h##* protocol=})" ;; *) d=$(${REMOTE_PATH} cli-remoted version 2>/dev/null || true) ;; esac; `
     : `d=""; `;
-  const cmd = `${daemonCmd}printf '%s\\t%s\\t%s\\n' "$(id -u)" "\${IS_SANDBOX:-}" "$d"${withClaude ? `; ${REMOTE_PATH} claude --version` : ""}`;
+  const directVersion = withClaude && !daemonRequired()
+    ? `; if [ -z "$d" ]; then ${REMOTE_PATH} claude --version; fi` : "";
+  const cmd = `${daemonCmd}printf '%s\\t%s\\t%s\\n' "$(id -u)" "\${IS_SANDBOX:-}" "$d"${directVersion}`;
 
   const start = Date.now();
   let res: HostProbe = { ms: 0 }, claude: string | undefined, timer: ReturnType<typeof setTimeout> | undefined;

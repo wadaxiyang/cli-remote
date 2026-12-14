@@ -63,6 +63,10 @@ cd ${quote(host)} || exit 1
 exec env -i HOME="$PWD" PATH="$PATH" SHELL=/bin/bash sh -c "$3"
 `, { mode: 0o700 });
     writeFileSync(join(host, ".local/bin/claude"), `#!/bin/sh
+echo "$PPID" >> "$HOME/claude-parents"
+if [ -n "$SSH_CONNECTION$SSH_CLIENT$SSH_TTY$SSH_AUTH_SOCK" ]; then
+  touch "$HOME/inherited-login"
+fi
 export ANTHROPIC_BASE_URL=http://127.0.0.1:${server.port}
 export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
 exec ${quote(cli)} "$@"
@@ -77,9 +81,12 @@ exec ${quote(cli)} "$@"
       const install = daemonControl(host, env.PATH!, "install");
       expect(install.exitCode, install.stderr.toString()).toBe(0);
     }
-    const doctor = Bun.spawnSync([process.execPath, entry, "claude", "doctor"], { cwd: work, env });
+    const doctor = Bun.spawnSync([process.execPath, entry, "claude", ...(shared ? ["--daemon"] : []), "doctor"], {
+      cwd: work, env: { ...env, CLI_REMOTE_DAEMON: "off" },
+    });
     expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
     expect(doctor.stdout.toString()).toContain("remote claude: 2.1.341");
+    expect(doctor.stdout.toString()).toContain(shared ? "transport: cli-remoted" : "transport: direct SSH");
     let sessionId: string;
     const acp = client("cc", work, env, true);
     try {
@@ -120,6 +127,13 @@ exec ${quote(cli)} "$@"
       expect(existsSync(join(work, "denied.txt"))).toBeFalse();
     } finally {
       await resumed.close();
+    }
+    if (shared) {
+      const pid = readFileSync(join(host, ".cli-remote/daemon.pid"), "utf8").trim();
+      const parents = readFileSync(join(host, "claude-parents"), "utf8").trim().split("\n");
+      expect(parents.length).toBeGreaterThanOrEqual(3);
+      expect([...new Set(parents)]).toEqual([pid]);
+      expect(existsSync(join(host, "inherited-login"))).toBeFalse();
     }
   } finally {
     if (shared) daemonControl(host, process.env.PATH!, "stop");

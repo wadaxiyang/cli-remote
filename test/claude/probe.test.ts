@@ -57,7 +57,7 @@ function makeMockSsh(name: string, opts: MockSshOpts = {}) {
     if (opts.daemonVersion) {
       writeExec(
         join(fakeHome, ".local/bin/cli-remoted"),
-        `#!/bin/sh\nif [ "$1" = "version" ]; then echo ${quoteSh(opts.daemonVersion)}; fi\n`,
+        `#!/bin/sh\nif [ "$1" = "version" ]; then echo ${quoteSh(opts.daemonVersion)}; elif [ "$1" = "attach" ]; then echo '{"type":"error","code":"refused","message":"fixture unavailable"}'; fi\n`,
       );
     }
     if (opts.claudeVersion) {
@@ -453,10 +453,10 @@ describe("patched claude-agent-acp", () => {
 describe("doctor", () => {
   const mainTs = join(import.meta.dir, "../../src/main.ts");
 
-  async function runDoctor(sshPath: string) {
+  async function runDoctor(sshPath: string, required = false) {
     const env: Record<string, string | undefined> = { ...process.env, HOME: localHome, CLI_REMOTE_SSH: sshPath };
     delete env.CLI_REMOTE_DAEMON;
-    const proc = Bun.spawn([process.execPath, mainTs, "cc", "--host", "doctor-host", "doctor"], {
+    const proc = Bun.spawn([process.execPath, mainTs, "cc", "--host", "doctor-host", ...(required ? ["--daemon"] : []), "doctor"], {
       env,
       stdout: "pipe",
       stderr: "pipe",
@@ -492,15 +492,30 @@ describe("doctor", () => {
     expect(r3.stdout).toContain("daemon:");
     expect(r3.stdout).toContain("ok");
 
-    const oneSsh = makeMockSsh("doctor-single-ssh", {
+    expect(r3.stdout).toContain("transport: direct SSH");
+  });
+
+  test("a missing daemon never falls back to direct Claude in required mode", async () => {
+    const missing = makeMockSsh("no-service", { claudeVersion: "2.1.341", logCmds: true });
+    const result = await runDoctor(missing.sshPath, true);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("cli-remoted required");
+    expect(missing.readCmds().join(" ")).not.toContain("claude --version");
+    await withEnv({ CLI_REMOTE_SSH: missing.sshPath, CLI_REMOTE_DAEMON: "on", CLI_REMOTE_CACHE_DIR: dir }, async () => {
+      await expect(remote("missing-daemon")({ cwd: wsDir })).rejects.toThrow("cli-remoted required");
+    });
+  });
+
+  test("doctor checks a real attach instead of trusting only a version banner", async () => {
+    const broken = makeMockSsh("doctor-attach-error", {
       uid: 1000,
       daemonVersion: "0.1.0 (protocol 2)",
       claudeVersion: "2.1.248 (Claude Code)",
       logCmds: true,
     });
-    const r4 = await runDoctor(oneSsh.sshPath);
-    expect(r4.code).toBe(0);
-    expect(r4.stdout).toContain("0.1.0 (protocol 2)");
-    expect(oneSsh.readCmds()).toHaveLength(1);
+    const result = await runDoctor(broken.sshPath);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("could not run claude via cli-remoted");
+    expect(broken.readCmds().at(-1)).toContain("cli-remoted attach");
   });
 });
