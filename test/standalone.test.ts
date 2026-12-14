@@ -30,7 +30,7 @@ if (bin && release) test("signed update drains the daemon, rejects corrupt asset
     const broken = join(home, "broken");
     mkdirSync(broken);
     copyFileSync(join(release, "release.json"), join(broken, "release.json"));
-    writeFileSync(join(broken, "cli-remote-" + target()), "truncated");
+    writeFileSync(join(broken, "cli-remote-" + target() + ".gz"), "truncated");
     const bad = run("update", "--from", broken);
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toContain("SHA-256 mismatch");

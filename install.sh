@@ -35,7 +35,7 @@ install_cli_remote() {
     v[0-9]*) base=$base/download/$CLI_REMOTE_VERSION ;;
     *) die 'expected a release tag like v0.1.0' ;;
   esac
-  for cmd in curl sha256sum awk mktemp; do
+  for cmd in curl gzip sha256sum awk mktemp; do
     command -v "$cmd" >/dev/null || die "missing $cmd"
   done
 
@@ -43,16 +43,17 @@ install_cli_remote() {
   dir=${HOME:?HOME is required}/.local/bin
   mkdir -p "$dir"
   temp=$(mktemp -d "$dir/.cli-remote.XXXXXXXX")
-  trap 'rm -f "$temp/payload" "$temp/SHA256SUMS"; rmdir "$temp"' EXIT
+  trap 'rm -f "$temp/payload.gz" "$temp/payload" "$temp/SHA256SUMS"; rmdir "$temp"' EXIT
   trap 'exit 1' HUP INT TERM
-  name=cli-remote-linux-$arch
+  name=cli-remote-linux-$arch.gz
   printf 'Installing %s from GitHub Releases\n' "$name" >&2
   download SHA256SUMS "$temp/SHA256SUMS"
   expected=$(awk -v file="$name" '$2 == file { print $1 }' "$temp/SHA256SUMS")
   [ "${#expected}" = 64 ] || die 'missing or ambiguous release checksum'
-  download "$name" "$temp/payload"
-  actual=$(sha256sum < "$temp/payload")
+  download "$name" "$temp/payload.gz"
+  actual=$(sha256sum < "$temp/payload.gz")
   [ "${actual%% *}" = "$expected" ] || die 'SHA-256 mismatch. Existing installation unchanged.'
+  gzip -dc < "$temp/payload.gz" > "$temp/payload" || die 'gzip extraction failed. Existing installation unchanged.'
   chmod 755 "$temp/payload"
   "$temp/payload" --build-id >/dev/null || die 'launcher cannot run on this system'
   mv -fT "$temp/payload" "$dir/cli-remote"

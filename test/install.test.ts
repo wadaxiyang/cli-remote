@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { gzipSync } from "node:zlib";
 
 test("GitHub installer selects the right Linux Lite file and verifies before replacing", () => {
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-install-"));
@@ -19,8 +20,8 @@ echo "$3" >> "$HOME/requests"
 cp "$HOME/\${3##*/}" "$2"
 `, { mode: 0o700 });
     const sums = ["x64", "arm64"].map(arch => {
-      const name = "cli-remote-linux-" + arch;
-      const content = `#!/bin/sh\necho "${arch} $*"\n`;
+      const name = "cli-remote-linux-" + arch + ".gz";
+      const content = gzipSync(`#!/bin/sh\necho "${arch} $*"\n`);
       writeFileSync(join(dir, name), content);
       return createHash("sha256").update(content).digest("hex") + "  " + name;
     });
@@ -33,10 +34,14 @@ cp "$HOME/\${3##*/}" "$2"
     const arm = run("aarch64", ["worker", "--host", "box"], "v1.2.3");
     expect(arm.stdout.toString()).toContain("arm64 init worker --host box");
     const requests = readFileSync(join(dir, "requests"), "utf8");
-    expect(requests).toContain("https://github.com/wadaxiyang/cli-remote/releases/latest/download/cli-remote-linux-x64");
-    expect(requests).toContain("/releases/download/v1.2.3/cli-remote-linux-arm64");
-    writeFileSync(join(dir, "cli-remote-linux-x64"), "corrupt");
+    expect(requests).toContain("https://github.com/wadaxiyang/cli-remote/releases/latest/download/cli-remote-linux-x64.gz");
+    expect(requests).toContain("/releases/download/v1.2.3/cli-remote-linux-arm64.gz");
+    const name = "cli-remote-linux-x64.gz";
+    writeFileSync(join(dir, name), "corrupt");
     expect(run("x86_64").stderr.toString()).toContain("SHA-256 mismatch");
+    expect(readFileSync(dest, "utf8")).toContain("arm64");
+    writeFileSync(join(dir, "SHA256SUMS"), createHash("sha256").update("corrupt").digest("hex") + "  " + name + "\n");
+    expect(run("x86_64").stderr.toString()).toContain("gzip extraction failed");
     expect(readFileSync(dest, "utf8")).toContain("arm64");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -13,7 +13,7 @@ if (release && !privatePath) throw new Error("set CLI_REMOTE_SIGNING_KEY to an E
 const privateKey = release ? createPrivateKey(readFileSync(privatePath!)) : undefined;
 if (privateKey && privateKey.asymmetricKeyType !== "ed25519") throw new Error("expected Ed25519 key");
 const publicKey = privateKey ? createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString() : "";
-const manifest: Manifest = { id: randomUUID(), version: pkg.version, files: {} };
+const manifest: Manifest = { id: randomUUID(), version: pkg.version, files: {}, gzip: {} };
 const requested = args.filter(arg => arg !== "--release" && arg !== "--all");
 if (requested.length > 1 || (requested.length && args.includes("--all"))) throw new Error("choose one Linux target or --all");
 const platforms = requested.length ? [target(requested[0])] : release || args.includes("--all") ? Object.keys(targets) : [target()];
@@ -29,12 +29,17 @@ for (const name of platforms) {
   const result = Bun.spawnSync([process.execPath, "build", ...flags, "--target=bun-" + platform + suffix,
     "src/main.ts", "--outfile", file], { stdout: "inherit", stderr: "inherit" });
   if (!result.success) throw new Error("build failed for " + name);
-  manifest.files[platform] = await digest(file);
+  if (release) {
+    manifest.files[platform] = await digest(file);
+    const gzip = Bun.spawnSync(["gzip", "-n", "-f", "--", file], { stderr: "inherit" });
+    if (!gzip.success) throw new Error("gzip failed for " + platform);
+    manifest.gzip[platform] = await digest(file + ".gz");
+  }
 }
 if (privateKey) {
   const payload = JSON.stringify(manifest);
   const signature = sign(null, Buffer.from(payload), privateKey).toString("base64");
-  const sums = Object.entries(manifest.files).map(([name, hash]) => `${hash}  cli-remote-${name}\n`).join("");
+  const sums = Object.entries(manifest.gzip).map(([name, hash]) => `${hash}  cli-remote-${name}.gz\n`).join("");
   writeFileSync(join(dir, "SHA256SUMS"), sums);
   copyFileSync("install.sh", join(dir, "install.sh"));
   writeFileSync(join(dir, "release.json"), JSON.stringify({ payload, signature }) + "\n");

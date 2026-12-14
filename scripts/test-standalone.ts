@@ -19,6 +19,7 @@ try {
     });
   }
   const binary = join(tmp, "base", "cli-remote-" + target());
+  run(["gzip", "-d", binary + ".gz"], process.env);
   const cache = join(tmp, "home");
   mkdirSync(cache);
   let packages = process.env.CLI_REMOTE_TEST_PACKAGES;

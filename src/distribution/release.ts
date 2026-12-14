@@ -1,6 +1,8 @@
 import { createHash, verify } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
 import { machine } from "../machine";
 import pkg from "../../package.json";
 import { atomicWrite, centerRoot, dataRoot, digest, download, fromCenter, mkdir, sendFile, target, type Target } from "./files";
@@ -19,6 +21,7 @@ export type Manifest = {
   version: string;
   id: string;
   files: Partial<Record<Target, string>>;
+  gzip: Partial<Record<Target, string>>;
 };
 type History = { active: string | null; previous?: string | null };
 
@@ -30,10 +33,12 @@ export function checkSignature(text: string, publicKey: string): Manifest {
   }
   const m: Manifest = JSON.parse(payload);
   if (typeof m.id !== "string" || !/^[a-f0-9-]{36}$/.test(m.id) || typeof m.version !== "string" || !/^\d+\.\d+\.\d+([+-][\w.-]+)?$/.test(m.version) ||
-      !m.files || !Object.keys(m.files).length) throw new Error("invalid release manifest");
+      !m.files || !Object.keys(m.files).length || !m.gzip ||
+      Object.keys(m.gzip).length !== Object.keys(m.files).length) throw new Error("invalid release manifest");
   for (const [name, hash] of Object.entries(m.files)) {
-    target(name);
-    if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) throw new Error("invalid release digest");
+    for (const value of [hash, m.gzip[target(name)]]) {
+      if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) throw new Error("invalid release digest");
+    }
   }
   return m;
 }
@@ -89,7 +94,13 @@ export async function update(args: string[]) {
     if (!manifest.files[target()]) throw new Error("missing center platform in release");
     // Publish only after every advertised architecture has been verified.
     for (const [platform, hash] of Object.entries(manifest.files)) {
-      await install(root, hash, dest => readAsset(source, "cli-remote-" + platform, dest, binaryLimit));
+      await install(root, hash, async dest => {
+        const archive = dest + ".gz";
+        await readAsset(source, "cli-remote-" + platform + ".gz", archive, binaryLimit);
+        if (await digest(archive) !== manifest.gzip[target(platform)]) throw new Error("gzip SHA-256 mismatch");
+        // Only inflate a signed asset. install() verifies the resulting executable too.
+        await pipeline(createReadStream(archive), createGunzip(), createWriteStream(dest, { flags: "wx", mode: 0o600 }));
+      });
     }
   }
   if (old.active === next) { console.log("already up to date"); return; }

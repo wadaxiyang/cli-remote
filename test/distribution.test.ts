@@ -21,13 +21,15 @@ test("every supported target has an explicit npm pin, unknown targets fail close
 test("signed release binds platform, build ID, version and file hash to the embedded key", () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const key = publicKey.export({ type: "spki", format: "pem" }).toString();
-  const payload = JSON.stringify({ version: "0.1.1", id: randomUUID(), files: { "linux-x64": "a".repeat(64) } });
+  const payload = JSON.stringify({ version: "0.1.1", id: randomUUID(),
+    files: { "linux-x64": "a".repeat(64) }, gzip: { "linux-x64": "b".repeat(64) } });
   const signed = (body: string) => ({ payload: body, signature: sign(null, Buffer.from(body), privateKey).toString("base64") });
   const envelope = signed(payload);
   expect(checkSignature(JSON.stringify(envelope), key).version).toBe("0.1.1");
   expect(() => checkSignature(JSON.stringify({ ...envelope, payload: payload.replace("0.1.1", "0.1.2") }), key)).toThrow("signature");
   expect(() => checkSignature(JSON.stringify(signed(payload.replace("linux-x64", "../tmp"))), key)).toThrow("target");
   expect(() => checkSignature(JSON.stringify(signed(payload.replace("a".repeat(64), "../tmp"))), key)).toThrow("digest");
+  expect(() => checkSignature(JSON.stringify(signed(payload.replace("b".repeat(64), "invalid"))), key)).toThrow("digest");
 });
 
 test("rejects truncated, oversized or corrupt transfers", async () => {
