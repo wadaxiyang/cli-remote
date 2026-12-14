@@ -86,10 +86,12 @@ async function withEnv(
 ) {
   const prevSsh = Bun.env.CLI_REMOTE_SSH;
   const prevDaemon = Bun.env.CLI_REMOTE_DAEMON;
+  const prevLegacy = Bun.env.CC_REMOTE_DAEMON;
   const prevCache = Bun.env.CLI_REMOTE_CACHE_DIR;
   try {
     if (vars.CLI_REMOTE_SSH === undefined) delete Bun.env.CLI_REMOTE_SSH;
     else Bun.env.CLI_REMOTE_SSH = vars.CLI_REMOTE_SSH;
+    delete Bun.env.CC_REMOTE_DAEMON;
     if (vars.CLI_REMOTE_DAEMON === undefined) delete Bun.env.CLI_REMOTE_DAEMON;
     else Bun.env.CLI_REMOTE_DAEMON = vars.CLI_REMOTE_DAEMON;
     if (vars.CLI_REMOTE_CACHE_DIR === undefined) delete Bun.env.CLI_REMOTE_CACHE_DIR;
@@ -98,6 +100,7 @@ async function withEnv(
   } finally {
     if (prevSsh === undefined) delete Bun.env.CLI_REMOTE_SSH;
     else Bun.env.CLI_REMOTE_SSH = prevSsh;
+    if (prevLegacy !== undefined) Bun.env.CC_REMOTE_DAEMON = prevLegacy;
     if (prevDaemon === undefined) delete Bun.env.CLI_REMOTE_DAEMON;
     else Bun.env.CLI_REMOTE_DAEMON = prevDaemon;
     if (prevCache === undefined) delete Bun.env.CLI_REMOTE_CACHE_DIR;
@@ -188,6 +191,15 @@ describe("probeHost", () => {
     });
   });
 
+  test("the default mode detects installation immediately after a missing daemon", async () => {
+    const mock = makeMockSsh("late-install");
+    await withEnv({ CLI_REMOTE_SSH: mock.sshPath, CLI_REMOTE_CACHE_DIR: dir }, async () => {
+      expect((await probeHost("late-install")).version).toBeUndefined();
+      makeMockSsh("late-install", { daemonVersion: "0.1.0 (protocol 2)" });
+      expect((await probeHost("late-install")).version).toBe("0.1.0 (protocol 2)");
+    });
+  });
+
   test("CLI_REMOTE_DAEMON=off does not pollute daemon-enabled cache", async () => {
     const mock = makeMockSsh("cache-isolation", { uid: 0, daemonVersion: "0.1.0 (protocol 1)", logCmds: true });
 
@@ -266,7 +278,7 @@ describe("probeHost", () => {
 
 describe("remote(host)", () => {
   test("disables allowDangerouslySkipPermissions and downgrades bypassPermissions on remote root without sandbox", async () => {
-    const mock = makeMockSsh("remote-root", { uid: 0 });
+    const mock = makeMockSsh("remote-root", { uid: 0, daemonVersion: "0.1.0 (protocol 2)" });
     await withEnv({ CLI_REMOTE_SSH: mock.sshPath }, async () => {
       const transform = remote("remote-root-host");
 
@@ -304,8 +316,8 @@ describe("remote(host)", () => {
     });
   });
 
-  test("preserves bypass options for non-root, IS_SANDBOX=1, or failed probe", async () => {
-    const nonRoot = makeMockSsh("remote-nonroot", { uid: 1000 });
+  test("preserves bypass options for non-root or IS_SANDBOX=1", async () => {
+    const nonRoot = makeMockSsh("remote-nonroot", { uid: 1000, daemonVersion: "0.1.0 (protocol 2)" });
     await withEnv({ CLI_REMOTE_SSH: nonRoot.sshPath }, async () => {
       const res = await remote("remote-nonroot-host")({
         cwd: wsDir,
@@ -316,7 +328,7 @@ describe("remote(host)", () => {
       expect(res.permissionMode).toBe("bypassPermissions");
     });
 
-    const sandboxedRoot = makeMockSsh("remote-root-sandboxed", { uid: 0, sandbox: "1" });
+    const sandboxedRoot = makeMockSsh("remote-root-sandboxed", { uid: 0, sandbox: "1", daemonVersion: "0.1.0 (protocol 2)" });
     await withEnv({ CLI_REMOTE_SSH: sandboxedRoot.sshPath }, async () => {
       const res = await remote("remote-root-sandboxed-host")({
         cwd: wsDir,
@@ -326,9 +338,14 @@ describe("remote(host)", () => {
       expect(res.allowDangerouslySkipPermissions).toBe(true);
       expect(res.permissionMode).toBe("bypassPermissions");
     });
+  });
 
+  test("rejects a failed probe by default and preserves direct mode with daemon off", async () => {
     const failedProbe = makeMockSsh("remote-fail", { exitCode: 255 });
     await withEnv({ CLI_REMOTE_SSH: failedProbe.sshPath }, async () => {
+      await expect(remote("remote-fail-host")({ cwd: wsDir })).rejects.toThrow("cli-remoted required");
+    });
+    await withEnv({ CLI_REMOTE_SSH: failedProbe.sshPath, CLI_REMOTE_DAEMON: "off" }, async () => {
       const res = await remote("remote-fail-host")({
         cwd: wsDir,
         allowDangerouslySkipPermissions: true,
@@ -453,10 +470,12 @@ describe("patched claude-agent-acp", () => {
 describe("doctor", () => {
   const mainTs = join(import.meta.dir, "../../src/main.ts");
 
-  async function runDoctor(sshPath: string, required = false) {
+  async function runDoctor(sshPath: string, mode: "default" | "off" | "force" = "default") {
     const env: Record<string, string | undefined> = { ...process.env, HOME: localHome, CLI_REMOTE_SSH: sshPath };
-    delete env.CLI_REMOTE_DAEMON;
-    const proc = Bun.spawn([process.execPath, mainTs, "cc", "--host", "doctor-host", ...(required ? ["--daemon"] : []), "doctor"], {
+    delete env.CC_REMOTE_DAEMON;
+    if (mode === "default") delete env.CLI_REMOTE_DAEMON;
+    else env.CLI_REMOTE_DAEMON = "off";
+    const proc = Bun.spawn([process.execPath, mainTs, "cc", "--host", "doctor-host", ...(mode === "force" ? ["--daemon"] : []), "doctor"], {
       env,
       stdout: "pipe",
       stderr: "pipe",
@@ -472,21 +491,21 @@ describe("doctor", () => {
 
   test("reports remote root with bypassPermissions disabled, IS_SANDBOX=1, and omits for non-root", async () => {
     const rootNoSandbox = makeMockSsh("doctor-root", { uid: 0, claudeVersion: "2.1.248 (Claude Code)" });
-    const r1 = await runDoctor(rootNoSandbox.sshPath);
+    const r1 = await runDoctor(rootNoSandbox.sshPath, "off");
     expect(r1.code).toBe(0);
     expect(r1.stdout).toContain("remote user: root (bypassPermissions disabled)");
     expect(r1.stdout).toContain("daemon:");
     expect(r1.stdout).toContain("ok");
 
     const rootSandbox = makeMockSsh("doctor-root-sandbox", { uid: 0, sandbox: "1", claudeVersion: "2.1.248 (Claude Code)" });
-    const r2 = await runDoctor(rootSandbox.sshPath);
+    const r2 = await runDoctor(rootSandbox.sshPath, "off");
     expect(r2.code).toBe(0);
     expect(r2.stdout).toContain("remote user: root (IS_SANDBOX=1)");
     expect(r2.stdout).toContain("daemon:");
     expect(r2.stdout).toContain("ok");
 
     const nonRoot = makeMockSsh("doctor-nonroot", { uid: 1000, claudeVersion: "2.1.248 (Claude Code)" });
-    const r3 = await runDoctor(nonRoot.sshPath);
+    const r3 = await runDoctor(nonRoot.sshPath, "off");
     expect(r3.code).toBe(0);
     expect(r3.stdout).not.toContain("remote user:");
     expect(r3.stdout).toContain("daemon:");
@@ -495,13 +514,15 @@ describe("doctor", () => {
     expect(r3.stdout).toContain("transport: direct SSH");
   });
 
-  test("a missing daemon never falls back to direct Claude in required mode", async () => {
+  test("a missing daemon blocks Claude by default and --daemon overrides off", async () => {
     const missing = makeMockSsh("no-service", { claudeVersion: "2.1.341", logCmds: true });
-    const result = await runDoctor(missing.sshPath, true);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain("cli-remoted required");
+    for (const mode of ["default", "force"] as const) {
+      const result = await runDoctor(missing.sshPath, mode);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("cli-remoted required");
+    }
     expect(missing.readCmds().join(" ")).not.toContain("claude --version");
-    await withEnv({ CLI_REMOTE_SSH: missing.sshPath, CLI_REMOTE_DAEMON: "on", CLI_REMOTE_CACHE_DIR: dir }, async () => {
+    await withEnv({ CLI_REMOTE_SSH: missing.sshPath, CLI_REMOTE_CACHE_DIR: dir }, async () => {
       await expect(remote("missing-daemon")({ cwd: wsDir })).rejects.toThrow("cli-remoted required");
     });
   });

@@ -5,7 +5,7 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 | 原文件 | 本项目位置和主要差异 |
 | --- | --- |
 | `src/main.ts`、`platform.ts` | `src/main.ts`、`adapter.ts`、`platform.ts`、`claude/client.ts`、`claude/server.ts`。统一入口、按工作区隔离状态、检查会话归属。 |
-| `src/ssh.ts`、`wire.ts` | 公共参数解析和协议在 `src/ssh.ts`、`wire.ts`。Claude 的探测、工作目录与会话上传在 `src/claude/ssh.ts`。 |
+| `src/ssh.ts`、`wire.ts` | 公共参数解析和协议在 `src/ssh.ts`、`wire.ts`。Claude 的探测、工作目录与会话上传在 `src/claude/ssh.ts`。Claude ACP 和 `doctor` 默认要求 `cli-remoted`，不自动回退到直连。 |
 | `src/options.ts`、`proxy.ts`、`tools.ts`、`names.ts`、`sessions.ts`、`prompt.ts`、`mcp.ts` | `src/claude/`。保留原生工具、会话和审批行为。 |
 | `src/bridge.ts`、`oauth.ts` | `src/mcp/`。两个后端共享本地 MCP 客户端和工具桥接。 |
 | `src/channel.ts`、`daemon*.ts`、`spool.ts` | 同名公共模块。程序、控制套接字、服务单元、工作目录使用 cli-remote 名称。Codex 另外使用 `src/codex/relay.ts`。 |

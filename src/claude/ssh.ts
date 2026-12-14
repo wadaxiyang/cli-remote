@@ -50,15 +50,16 @@ export function runRemote(host: string, args: string[], cwd: string): Promise<nu
 }
 
 const argument = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
-const daemonMode = () => Bun.env.CLI_REMOTE_DAEMON ?? Bun.env.CC_REMOTE_DAEMON ?? "auto";
+const daemonMode = () => Bun.env.CLI_REMOTE_DAEMON ?? Bun.env.CC_REMOTE_DAEMON;
 export const daemonEnabled = () => daemonMode() !== "off";
-export const daemonRequired = () => daemonMode() === "on";
+export const daemonExplicitlyRequested = () => daemonMode() === "on";
 
 export function useDaemon(probe?: HostProbe) {
-  if (daemonRequired() && !probe?.version) {
+  if (!daemonEnabled()) return false;
+  if (!probe?.version) {
     throw new Error("cli-remoted required but unavailable. Run cli-remote daemon install on the host and check SSH.");
   }
-  return daemonEnabled() && Boolean(probe?.version);
+  return true;
 }
 
 // Non-interactive ACP helpers (e.g. auth status) use the same service as
@@ -113,14 +114,13 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
   if (!fresh && !withClaude) {
     const mem = probeCache.get(memKey);
     const hit = mem && Date.now() < mem.until ? mem : readCache(file)[diskKey];
-    if (hit && Date.now() < hit.until && (!daemonRequired() || hit.result.version)) { probeCache.set(memKey, hit); return hit.result; }
+    if (hit && Date.now() < hit.until && (!checkDaemon || hit.result.version)) { probeCache.set(memKey, hit); return hit.result; }
   }
 
   const daemonCmd = checkDaemon
     ? `w="$HOME/.local/bin/cli-remoted"; h=""; [ -x "$w" ] && { IFS= read -r _; IFS= read -r h; } < "$w"; case "$h" in "# cli-remoted "*" protocol="*) h=\${h#"# cli-remoted "}; d="\${h% protocol=*} (protocol \${h##* protocol=})" ;; *) d=$(${REMOTE_PATH} cli-remoted version 2>/dev/null || true) ;; esac; `
     : `d=""; `;
-  const directVersion = withClaude && !daemonRequired()
-    ? `; if [ -z "$d" ]; then ${REMOTE_PATH} claude --version; fi` : "";
+  const directVersion = withClaude && !checkDaemon ? `; ${REMOTE_PATH} claude --version` : "";
   const cmd = `${daemonCmd}printf '%s\\t%s\\t%s\\n' "$(id -u)" "\${IS_SANDBOX:-}" "$d"${directVersion}`;
 
   const start = Date.now();
@@ -154,7 +154,7 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
 }
 
 /** Spawns claude on the remote host over ssh (via daemon channel or direct ssh). */
-export function spawner(host: string, cwd: string, env: Record<string, string>, useDaemon = false, uploadedResume?: string, stash?: ToolStash) {
+export function spawner(host: string, cwd: string, env: Record<string, string>, useDaemon: boolean, uploadedResume?: string, stash?: ToolStash) {
   return (options: SpawnOptions): SpawnedProcess => {
     const added = Object.fromEntries(Object.entries(options.env).filter(
       (e): e is [string, string] => e[1] !== undefined && process.env[e[0]] !== e[1] && e[0] !== "CLAUDE_CONFIG_DIR",

@@ -20,6 +20,16 @@ test("both backends use the same CLI and daemon", () => {
   expect(run(["codex", "--version"]).stdout.toString().trim()).toBe(pkg.version);
 });
 
+test("Claude ACP helpers require cli-remoted even with a legacy auto setting", () => {
+  for (const mode of [undefined, "auto"]) {
+    const result = run(["cc", "--host", "test", "--helper", "auth", "status"], {
+      CLI_REMOTE_SSH: "/bin/true", CLI_REMOTE_DAEMON: mode,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("cli-remoted required");
+  }
+});
+
 test("Claude resolves shared and legacy host settings and forwards --cli verbatim", () => {
   const home = mkdtempSync(join(tmpdir(), "cli-remote-flags-"));
   try {

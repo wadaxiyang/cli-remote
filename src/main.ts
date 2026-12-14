@@ -9,7 +9,9 @@ const usage = `Usage: cli-remote codex [--host <host>] [--daemon] [doctor]
        cli-remote daemon <install|uninstall|status|kill <id>|stop>
 
 Run from the project directory. Default transport: ACP over stdio.
-"claude" is an alias for "cc". Use --daemon or CLI_REMOTE_DAEMON=on to require cli-remoted.
+"claude" is an alias for "cc". Claude ACP and doctor require cli-remoted by default.
+Set CLI_REMOTE_DAEMON=off for direct SSH diagnostics. cc --cli uses direct SSH.
+Codex defaults to SSH forwarding. Use --daemon or CLI_REMOTE_DAEMON=on to require cli-remoted.
 Host: --host, CLI_REMOTE_HOST, or ~/.config/cli-remote/host.
 Set CLI_REMOTE_SSH to override ssh (e.g. "ssh -p 2222").
 Claude also accepts CC_REMOTE_HOST, CC_REMOTE_SSH and ~/.config/cc-remote/host.`;
@@ -58,7 +60,7 @@ async function main(args: string[]) {
       if (arg === "--helper") {
         const probe = ssh.daemonEnabled() ? await ssh.probeHost(target) : undefined;
         if (ssh.useDaemon(probe)) process.exit(await ssh.daemonHelper(target, args, data => process.stdout.write(data)));
-      } else if (ssh.daemonRequired()) fail("--cli uses direct SSH and cannot be combined with required daemon mode");
+      } else if (ssh.daemonExplicitlyRequested()) fail("--cli uses direct SSH and cannot be combined with required daemon mode");
       process.exit(await ssh.runRemote(target, args, process.cwd()));
     } else if (cc && arg === "--serve") mode = "serve";
     else if (!cc && arg === "--app-server" && args.length === 1 && args.shift() === "app-server") mode = "shim";

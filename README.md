@@ -34,9 +34,13 @@ Paseo Daemon / acpc / Zed
 | 后端 | A 上的准备 | 连接要求 |
 | --- | --- | --- |
 | `codex` | Codex CLI 0.177.4，运行 `codex login` | 默认使用 SSH 反向转发，需保留端口分配提示。守护模式只需要 SSH 标准输入输出 |
-| `cc` 或 `claude` | Claude Code ≥ 2.1.248，运行 `claude auth login` | 普通 SSH 即可，可选用本项目的重连守护进程 |
+| `cc` 或 `claude` | Claude Code ≥ 2.1.248，运行 `claude auth login` | 默认要求中心机安装并运行 `cli-remoted`，通过 SSH 连接 |
 
 ```sh
+# 使用 Claude 或 Codex 守护模式时，先在 A 的 cli-remote 仓库根目录运行
+bun install --frozen-lockfile
+bun --no-env-file src/main.ts daemon install
+
 # 在 B 上的 cli-remote 仓库根目录安装两个后端
 bun install --frozen-lockfile
 entry="$PWD/src/main.ts"
@@ -58,13 +62,12 @@ bun --no-env-file /absolute/path/to/cli-remote/src/main.ts cc --host devbox
 
 ### Claude Code
 
-`cc` 的实现来自 [cc-remote 0.2.1](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2)，现由本项目独立维护。只需安装 cli-remote。后续按 [源码跟进记录](docs/upstream.md) 选择性合并上游改动。
+`cc` 的实现来自 [cc-remote 0.2.1](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2)，现由本项目独立维护。后续按 [源码跟进记录](docs/upstream.md) 选择性合并上游改动。
 
 ```sh
-# --cli 之后的参数交给中心机上的 claude，命令在 A 上执行
+# --cli 通过 SSH 直连中心机上的 claude，用于登录和维护
 bun --no-env-file "$entry" cc --host devbox --cli --version
 bun --no-env-file "$entry" cc --host devbox --cli auth login
-
 ```
 
 常规 ACP 模式支持工作机文件与 Shell 工具、MCP 桥接、审批和会话镜像。
@@ -94,26 +97,27 @@ bun --no-env-file "$entry" cc --host devbox --cli auth login
 
 命令在工作机项目目录启动。HTTP 请求也由工作机发出。中心机只收到临时回环地址和该服务的临时访问令牌。工具定义、调用参数和返回结果会经过中心机，请勿让工具返回密钥。当前桥接工具列表和调用，尚未实现 MCP 资源、提示模板、SSE 及 MCP-over-ACP。
 
-### 可选的 SSH 断线重连
+### 守护进程与 SSH 断线重连
 
-在中心机 A 的 cli-remote 源码目录安装同一版本的依赖和守护进程。请保留该目录，包装脚本需要它。普通直连无需在 A 安装 cli-remote。
+两个后端共用 `cli-remoted`。按[快速开始](#快速开始)在中心机 A 安装与工作机 B 同版本的守护进程。请保留 A 上的源码目录，包装脚本需要它。早期的 `cc-remoted` 与本项目独立。
+
+- **Claude** 的 ACP 会话、辅助命令和 `doctor` 默认要求守护进程。服务不可用时会报错，旧配置 `auto` 也不会回退到直连。
+- **Codex** 默认使用 SSH 反向转发。加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on` 启用守护模式。
+
+在 B 的工作项目中用与 ACP 启动时相同的参数运行 `doctor`，确认输出包含 `transport: cli-remoted`。
 
 ```sh
-# 在 A 运行
-bun install --frozen-lockfile
-bun --no-env-file src/main.ts daemon install
-bun --no-env-file src/main.ts daemon status
-
-# 在 B 的工作项目中运行
-bun --no-env-file "$entry" cc --host devbox --daemon doctor
-bun --no-env-file "$entry" cc --host devbox --daemon
+bun --no-env-file "$entry" cc --host devbox doctor
 bun --no-env-file "$entry" codex --host devbox --daemon doctor
-bun --no-env-file "$entry" codex --host devbox --daemon
 ```
 
-两个后端共用 `cli-remoted`。在 ACP 启动参数中加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on` 可要求使用该服务。服务不可用时会报错，不会回退到直连。用同样的参数运行 `doctor`，检查是否显示 `transport: cli-remoted`。不指定模式时，Claude 自动探测服务，找不到时使用直连，Codex 默认直连。`CLI_REMOTE_DAEMON=off` 可关闭自动探测。早期的 `cc-remoted` 与本项目独立。
+**Claude 排障**　可用 `CLI_REMOTE_DAEMON=off` 临时直连，单独检查 SSH 和 Claude CLI。旧变量 `CC_REMOTE_DAEMON=off` 仍然有效，优先级低于通用变量。`--daemon` 优先级最高。直连会话没有守护进程提供的进程隔离和断线重连，建议只对单次命令设置。
 
-**Claude 的进程与数据边界**　守护模式下，SSH 仍负责传输，中心机的守护进程负责启动 Claude 会话、ACP 辅助命令和版本检查。服务启动子进程时会移除 SSH 登录上下文和 SSH Agent 套接字，不能依赖登录时的 Agent 转发。`cc --cli` 是显式直连入口，不能和强制守护模式同时使用。
+```sh
+CLI_REMOTE_DAEMON=off bun --no-env-file "$entry" cc --host devbox doctor
+```
+
+**Claude 的进程与数据边界**　守护模式下，SSH 仍负责传输，中心机的守护进程负责启动 Claude 会话、ACP 辅助命令和版本检查。服务启动子进程时会移除 SSH 登录上下文和 SSH Agent 套接字，不能依赖登录时的 Agent 转发。`cc --cli` 单独走 SSH 直连，不能和 `--daemon` 或显式设置的 `CLI_REMOTE_DAEMON=on` 一起使用。
 
 进程隔离不会关闭 Claude Code 自身的遥测，也不保证外部服务无法识别远程使用。工作机的项目路径、平台和系统版本、Shell、Git 状态、近期提交和适用的 `CLAUDE.md` 会作为上下文发送给 Claude。详见 [Claude Code 数据使用说明](https://code.claude.com/docs/en/data-usage)。
 

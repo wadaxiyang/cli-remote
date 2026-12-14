@@ -14,7 +14,7 @@ const older = (a: string, b: string) => {
 };
 
 export async function doctor(target: string) {
-  const { daemonEnabled, daemonHelper, probeHost, useDaemon } = await import("./ssh");
+  const { daemonHelper, probeHost, useDaemon } = await import("./ssh");
   console.log(`cli-remote ${pkg.version} (claude-agent-acp ${acpPkg.version})`);
   console.log(`host: ${target}`);
   const probe = await probeHost(target, true, 15_000, true);
@@ -29,7 +29,7 @@ export async function doctor(target: string) {
   console.log(`remote claude: ${probe.claude}`);
   if (older(probe.claude.split(" ")[0]!, MIN_CLAUDE)) fail(`remote claude is older than ${MIN_CLAUDE}. Run \`claude update\` on ${target}.`);
   if (probe.root) console.log(`remote user: root (${probe.sandbox ? "IS_SANDBOX=1" : "bypassPermissions disabled"})`);
-  console.log(`daemon: ${!daemonEnabled() ? "disabled" : probe.version ? `${probe.version} (${probe.ms}ms)` : `not installed (${probe.ms}ms)`}`);
+  console.log(`daemon: ${probe.version ? `${probe.version} (${probe.ms}ms)` : "disabled"}`);
   console.log("ok");
 }
 

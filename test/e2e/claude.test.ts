@@ -72,7 +72,7 @@ export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_
 exec ${quote(cli)} "$@"
 `, { mode: 0o700 });
     const env = { PATH: process.env.PATH, HOME: home, SHELL: "/bin/bash",
-      WORKER_TEST_MARKER: marker, CLI_REMOTE_HOST: target, CLI_REMOTE_SSH: ssh, CLI_REMOTE_DAEMON: shared ? "on" : "off" };
+      WORKER_TEST_MARKER: marker, CLI_REMOTE_HOST: target, CLI_REMOTE_SSH: ssh, ...(shared ? {} : { CLI_REMOTE_DAEMON: "off" }) };
     if (process.env.CLI_REMOTE_TEST_SSH === "1") {
       daemon = await loopback(dir, host, process.env.PATH!);
       env.CLI_REMOTE_SSH = daemon.ssh + " -S none -o HostName=127.0.0.1";
@@ -81,8 +81,8 @@ exec ${quote(cli)} "$@"
       const install = daemonControl(host, env.PATH!, "install");
       expect(install.exitCode, install.stderr.toString()).toBe(0);
     }
-    const doctor = Bun.spawnSync([process.execPath, entry, "claude", ...(shared ? ["--daemon"] : []), "doctor"], {
-      cwd: work, env: { ...env, CLI_REMOTE_DAEMON: "off" },
+    const doctor = Bun.spawnSync([process.execPath, entry, "claude", "doctor"], {
+      cwd: work, env,
     });
     expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
     expect(doctor.stdout.toString()).toContain("remote claude: 2.1.341");
