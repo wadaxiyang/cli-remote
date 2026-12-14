@@ -34,7 +34,7 @@ curl -fsSL https://github.com/wadaxiyang/cli-remote/releases/latest/download/ins
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-> 首个公开 Release 发布后，以上命令才可用。当前可以[从源码构建](#从源码构建)。工作机无法访问 GitHub 时，可[离线安装](docs/distribution.md#部署)。
+> 工作机无法访问 GitHub 时，可[离线安装](docs/distribution.md#部署)。开发者也可以[从源码构建](#从源码构建)。
 
 ### 2. 在中心机登录并初始化
 

@@ -74,7 +74,7 @@ bun --no-env-file src/main.ts --help
 
 ## 签名、更新和回滚
 
-发布者使用同一个 Ed25519 密钥签署初始发行和后续版本。私钥只在发布机保留。以下命令只在首次建立发布密钥时运行，务必备份，切勿覆盖已有密钥。
+发布者使用同一个 Ed25519 密钥签署初始发行和后续版本。程序内置对应的公钥，已安装版本会拒绝其他密钥签名的更新。请加密备份私钥，只在受信任的发布环境中使用。以下命令只在首次建立发布密钥时运行。
 
 ```sh
 umask 077
@@ -85,7 +85,17 @@ test -e "$CLI_REMOTE_SIGNING_KEY" || openssl genpkey -algorithm ED25519 -out "$C
 
 本地发布构建时，`CLI_REMOTE_SIGNING_KEY` 指向私钥文件路径。执行 `bun run release` 默认生成两个 Linux 版本，输出到 `dist/release/`，可用 `CLI_REMOTE_DIST` 指定目录。一次构建包含 `cli-remote-linux-x64.gz`、`cli-remote-linux-arm64.gz`、`release.json`、`SHA256SUMS` 和 `install.sh`。发布时这五个文件须来自同一次构建。
 
-[GitHub Actions 工作流](../.github/workflows/release.yml) 在推送 `v*` 标签时运行。首次发布前，将正式 Ed25519 私钥的完整 PEM **内容**保存到仓库 Actions secret `CLI_REMOTE_SIGNING_KEY`。不要使用测试密钥。确认仓库允许工作流创建 Release，并将 `package.json` 的版本改为计划发布的版本。例如 `0.1.0` 对应标签 `v0.1.0`。工作流检查版本、安装锁定依赖、运行类型检查和测试，签名构建并校验后创建 GitHub Release。仓库公开且有正式 Release 后，匿名安装才能使用 `latest/download`。
+### GitHub 发布
+
+1. 在仓库 **Settings → Secrets and variables → Actions → New repository secret** 中创建 `CLI_REMOTE_SIGNING_KEY`。值填正式私钥的完整 PEM **内容**，保留换行以及首尾的 `-----BEGIN PRIVATE KEY-----` 和 `-----END PRIVATE KEY-----`。不要填路径、公钥或测试密钥。
+2. 确认仓库允许工作流创建 Release，且版本标签与 `package.json` 匹配。例如 `0.1.0` 对应 `v0.1.0`。可在 `docs/releases/v0.1.0.md` 编写该版本的发布说明。
+3. 推送 `v*` 标签会触发[发布工作流](../.github/workflows/release.yml)。工作流检查版本、安装锁定依赖、运行类型检查和测试，签名构建并校验后创建 GitHub Release。缺少对应的发布说明时由 GitHub 自动生成。仓库公开且有正式 Release 后，匿名安装才能使用 `latest/download`。
+
+也可以在已登录 GitHub CLI 的发布机上用以下命令完成第 1 步。该命令会覆盖同名 Secret，首次配置前请确认仓库中尚未设置它。
+
+```sh
+gh secret set CLI_REMOTE_SIGNING_KEY --repo wadaxiyang/cli-remote < "$HOME/.config/cli-remote/release.pem"
+```
 
 ### 更新
 

@@ -34,7 +34,7 @@ curl -fsSL https://github.com/wadaxiyang/cli-remote/releases/latest/download/ins
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-> The installer URL will work after the first public release. Until then, [build from source](#build-from-source). For an offline worker, copy the executable from a trusted machine with the same architecture.
+> For an offline worker, copy the executable from a trusted machine with the same architecture. You can also [build from source](#build-from-source).
 
 ### 2. Sign in and initialize the center
 
