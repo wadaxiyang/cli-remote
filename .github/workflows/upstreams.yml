@@ -70,8 +70,10 @@ jobs:
         run: |
           bun scripts/upstreams.ts stage "$GROUP"
           bun install --ignore-scripts
+      - name: Check installed adapter dependencies and duplicates
+        run: bun run check:deps
       - name: Prepare candidate Claude Code binary for mock conversations
-        if: matrix.group == 'claude'
+        if: matrix.group == 'claude' || matrix.group == 'claude-adapter'
         run: |
           version=$(jq -r '.["@anthropic-ai/claude-code"]' <<<"$CANDIDATE_VERSIONS")
           npm install --prefix "$RUNNER_TEMP/native" --ignore-scripts --no-audit --no-fund --no-save "@anthropic-ai/claude-code-linux-x64@$version"

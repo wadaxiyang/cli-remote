@@ -4,9 +4,9 @@ Codex CLI 实验版已可从源码启动，见 [README](../README.md)。Claude C
 
 ## 上游与边界
 
-| 组件 | 首轮验证版本 | 负责的行为 |
+| 组件 | 当前测试版本 | 负责的行为 |
 | --- | --- | --- |
-| [@agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp) | 2.14.1 | ACP 会话、模型选择、事件、流式输出、权限交互、取消与回放 |
+| [@agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp) | 2.15.0 | ACP 会话、模型选择、事件、流式输出、权限交互、取消与回放 |
 | [Codex CLI](https://github.com/openai/codex/tree/rust-v0.177.4) 的 [app-server](https://learn.chatgpt.com/docs/app-server) | 0.177.4 | 在中心机 A 使用现有账号，处理推理、线程存储、工具调度和权限决策 |
 | 同版 Codex CLI 的 exec-server | 0.177.4 | 在工作机 B 的项目目录执行命令和文件操作，使用 B 的执行环境 |
 | cli-remote | 本仓库 | 启动进程、管理隧道、绑定执行环境、隔离本机会话、保存本地副本 |

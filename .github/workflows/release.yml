@@ -21,6 +21,7 @@ jobs:
         run: |
           test "$GITHUB_REF_NAME" = "v$(bun -p 'require("./package.json").version')"
           bun install --frozen-lockfile
+          bun run check:deps
           bun run typecheck
           bun scripts/check-protocols.ts
           bun test

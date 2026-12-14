@@ -77,6 +77,11 @@ test("monitor only stages changed groups and rejects unexpected upstream metadat
     [cli.codex.npm]: cli.codex.tested, "@getpaseo/plugin": paseo.tested, "@getpaseo/cli": paseo.tested };
   expect(candidates(versions)).toEqual([]);
   expect(candidates({ ...versions, [cli.cc.npm]: "9.1.1", grok: "3.1.1" }).map(g => g.group)).toEqual(["claude", "grok"]);
+  const sdk = "@anthropic-ai/claude-agent-sdk";
+  const updates = candidates({ ...versions, [cli.cc.npm]: "9.1.1", [sdk]: "9.1.2" });
+  expect(updates.map(row => row.group)).toEqual(["claude", "claude-adapter"]);
+  expect(updates[0].versions).toEqual({ [cli.cc.npm]: "9.1.1" });
+  expect(updates[1].versions).toMatchObject({ [cli.cc.npm]: cli.cc.tested, [sdk]: "9.1.2" });
   expect(() => candidates({ ...versions, grok: "1.2.3\nfoo" })).toThrow();
   expect(() => candidates({ ...versions, "AkaraChen/cc-remote": "main" })).toThrow();
 });

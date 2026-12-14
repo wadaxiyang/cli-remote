@@ -53,11 +53,20 @@ git diff "$base" "$tip" -- src patches test paseo-plugin package.json bun.lock
 
 | 检查组 | 变更后的验证 |
 | --- | --- |
-| Claude | 从 npm 取候选 Claude Code、Agent SDK 和 ACP 适配器，重试应用现有补丁，使用候选 CLI 与模拟模型验证工具、审批、会话与传输。 |
+| Claude Code | 单独使用候选 CLI 与已锁定的适配器和 SDK 验证工具、审批、会话与传输。 |
+| Claude 适配器 | 使用基线 Claude Code，试装候选 Agent SDK 和 ACP 适配器并重新应用现有补丁。 |
 | Codex | 试装候选 CLI 和 ACP 适配器。用 `bun scripts/check-protocols.ts` 生成实验接口的 JSON Schema，检查依赖的 RPC、环境字段、账号额度和 Exec Server 参数。 |
 | ACP | 试装公共 TypeScript SDK，运行类型和协议回归。 |
 | Grok | 跟踪官方稳定渠道和源码提交，使用临时 HOME 启动官方程序进行 ACP 初始化，检查恢复、工具钩子和 HTTP MCP。 |
 | Paseo | 试装 CLI 与插件 SDK，检查 CLI 启动、插件类型和测试。 |
 | cc-remote | 记录提交差异并运行本仓库的传输与重连测试。源码改动由维护者按上节流程审阅和移植。 |
 
-每个有变化的组使用独立检出，运行类型检查、模拟模型测试和签名独立版 SSH 回环测试。测试密钥临时生成。失败时另一个任务创建或更新同一条 GitHub Issue，列出变化、失败步骤和运行链接。工作流不会提交依赖变更、发布版本或使用真实订阅。上游测试通过后，仍需人工检查变更、真实账号与双机执行位置，再决定是否更新基线。
+正式发布和候选试装都在安装后运行 `bun run check:deps`。它从 Claude ACP 和 Codex ACP 的实际入口解析公共 ACP SDK、Claude Agent SDK 和 Codex CLI，核对根依赖、适配器要求的版本范围、安装路径和 `bun.lock`。若适配器仍加载旧 SDK、存在重复安装或锁文件不一致，检查会返回非零状态。Actions 摘要列出各适配器的声明范围、实际版本与根版本。工作机启动时不执行此检查。
+
+每个有变化的组使用独立检出，依赖检查通过后运行类型检查、模拟模型测试和签名独立版 SSH 回环测试。测试密钥临时生成。失败时另一个任务创建或更新同一条 GitHub Issue，列出变化、失败步骤和运行链接。工作流不会提交依赖变更、发布版本或使用真实订阅。上游测试通过后，仍需人工检查变更、真实账号与双机执行位置，再决定是否更新基线。
+
+### 2026-12-14 验证记录
+
+- Codex ACP 从 2.14.1 升至 2.15.0，配合 Codex CLI 0.177.4。保留本地标题和额度窗口处理。Claude Code 从 2.1.340 升至 2.1.346，Claude ACP 仍为 0.117.1。
+- 依赖检查确认两个适配器共用 ACP SDK 2.14.0，Claude 使用 Agent SDK 0.3.341。分别试装 Agent SDK 0.3.346、ACP SDK 2.15.0 时，检查均报告适配器加载旧版本及锁文件重复项。
+- Linux x64 常规测试、真实 SSH 回环和签名独立版测试通过。回环及独立版测试使用本机 Claude Code 2.1.346 和模拟模型。中心机实际账号查询通过，未做跨主机或 ARM64 原生验收。

@@ -14,8 +14,8 @@
 | --- | --- | --- |
 | 架构与传输 | [AkaraChen/cc-remote](https://github.com/AkaraChen/cc-remote) @ [95f5d79](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2) | 按 [源码跟进记录](docs/upstream.md) 比对差异，选择性移植。共享工作机进程、SSH、协议解析、MCP 和守护进程。 |
 | ACP 公共协议 | [agentclientprotocol/agent-client-protocol](https://github.com/agentclientprotocol/agent-client-protocol) · [agentclientprotocol/typescript-sdk](https://github.com/agentclientprotocol/typescript-sdk) | 前者提供协议与版本化 Schema。需要直接处理 ACP 时复用官方 `@agentclientprotocol/sdk`，cc-remote 锁定版本为 `2.14.0`。保留上游能力协商和扩展字段。 |
-| Claude Code | [agentclientprotocol/claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) · [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) | 对齐 cc-remote 的 `@agentclientprotocol/claude-agent-acp@0.117.1`、`@anthropic-ai/claude-agent-sdk@0.3.341` 及配套补丁。 |
-| Codex CLI | [agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp) · [openai/codex](https://github.com/openai/codex) | 原型组合为 `@agentclientprotocol/codex-acp@2.14.1` 与两端 `codex-cli 0.177.4`。复用 [App Server](https://learn.chatgpt.com/docs/app-server) 和实验性的 [Exec Server](https://github.com/openai/codex/tree/rust-v0.177.4/codex-rs/exec-server)。 |
+| Claude Code | [agentclientprotocol/claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) · [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) | Claude Code 测试基线为 `2.1.346`。对齐 cc-remote 的 `@agentclientprotocol/claude-agent-acp@0.117.1`、`@anthropic-ai/claude-agent-sdk@0.3.341` 及配套补丁。 |
+| Codex CLI | [agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp) · [openai/codex](https://github.com/openai/codex) | 当前组合为 `@agentclientprotocol/codex-acp@2.15.0` 与两端 `codex-cli 0.177.4`。复用 [App Server](https://learn.chatgpt.com/docs/app-server) 和实验性的 [Exec Server](https://github.com/openai/codex/tree/rust-v0.177.4/codex-rs/exec-server)。 |
 | Grok Build | [xai-org/grok-build](https://github.com/xai-org/grok-build) · [ACP 源码文档快照](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) | 官方 `grok agent --no-leader stdio`，Linux x64 双机验证版本为 2.0.21。以实际 ACP 能力协商为准。 |
 | 客户端集成 | [getpaseo/paseo](https://github.com/getpaseo/paseo) · [cc-remote/paseo-plugin](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2/paseo-plugin) | 保持标准 ACP 客户端可用。`paseo-plugin/` 独立维护，基于 `@getpaseo/plugin@0.21.3` 使用命令式 ACP Provider，保留项目目录隔离，不把 Paseo 设为核心运行依赖。 |
 
@@ -47,6 +47,6 @@
 - 修改 Paseo 插件时在 `paseo-plugin/` 中运行 `npm ci`、`npm run typecheck` 和 `npm test`。按 [跟进记录](docs/upstream.md#paseo-插件) 检查真实 SDK 的工作目录与配置变更。
 - 参考 `test/e2e/client.ts` 和 `test/e2e/fakessh`。使用隔离的 HOME、项目目录和模拟模型，检查协议协商、流式事件、工具执行位置、审批允许与拒绝、取消、恢复和子进程清理。
 - 双机验证要覆盖真实 SSH、受限 Shell、不同工作机的同名路径、转发失败及断线重连。分别记录历史恢复与执行中续跑的结果，不把同机模拟等同于双机验收。
-- [compatibility.json](compatibility.json) 记录官方 CLI、内置依赖、Paseo 和源码基线。升级时同步更新清单和验证记录。运行 `bun scripts/check-protocols.ts` 检查 Codex 接口。候选升级只在一次性环境试装，不能让工作机联网查询上游版本。
+- [compatibility.json](compatibility.json) 记录官方 CLI、内置依赖、Paseo 和源码基线。升级时同步更新清单和验证记录。安装后运行 `bun run check:deps`，确保两个适配器与项目根目录使用同一份公共 ACP SDK，Claude Agent SDK 和 Codex CLI 均满足适配器的依赖范围。运行 `bun scripts/check-protocols.ts` 检查 Codex 接口。候选升级只在一次性环境试装，不能让工作机联网查询上游版本。
 - 升级时检查上游发布说明、协议和补丁差异。Codex 可用 `codex app-server generate-json-schema --experimental` 比对依赖字段。更新相关锁文件、验证记录和本文基线，说明未验证的能力。
 - 在根目录运行 `bun install --frozen-lockfile`、`bun run typecheck` 和 `bun test`。安装 OpenSSH 服务端后可运行 `CLI_REMOTE_TEST_SSH=1 bun test`，用临时密钥和本机回环 sshd 替换模拟 SSH。两种模式都使用模拟模型。运行 `bun run test:cc` 执行移植后持续维护的回归测试。不要把回环测试当作真实双机验收。

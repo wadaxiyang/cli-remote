@@ -14,7 +14,9 @@ const upstreams = {
   ...sources,
 };
 const groups = {
-  claude: [cli.cc.npm, "@anthropic-ai/claude-agent-sdk", "@agentclientprotocol/claude-agent-acp"],
+  // A pending SDK mismatch must not prevent checking a new center CLI.
+  claude: [cli.cc.npm],
+  "claude-adapter": ["@anthropic-ai/claude-agent-sdk", "@agentclientprotocol/claude-agent-acp"],
   codex: [cli.codex.npm, "@agentclientprotocol/codex-acp"],
   acp: ["@agentclientprotocol/sdk"],
   grok: ["grok", "xai-org/grok-build"],
@@ -56,7 +58,9 @@ export function candidates(versions: Versions) {
     const updates = names.filter(name => valid(name, versions[name]) !== (upstreams as Versions)[name]);
     if (!updates.length) return [];
     const changes = updates.map(name => name + " " + (upstreams as Versions)[name] + " → " + versions[name]).join(", ");
-    return [{ group, changes, versions: Object.fromEntries(names.map(n => [n, versions[n]])) }];
+    const selected = Object.fromEntries(names.map(n => [n, versions[n]]));
+    if (group === "claude-adapter") selected[cli.cc.npm] = cli.cc.tested;
+    return [{ group, changes, versions: selected }];
   });
 }
 
