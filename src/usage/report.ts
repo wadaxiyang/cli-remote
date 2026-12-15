@@ -1,4 +1,5 @@
 import Big from "big.js";
+import { classify, failure } from "../catalog/errors";
 import { z } from "zod";
 import type { SDKControlGetUsageResponse } from "@anthropic-ai/claude-agent-sdk";
 import { backends, type Backend } from "../backends";
@@ -26,10 +27,12 @@ const amount = wallet.extend({
 const balance = amount.extend({ kind: z.enum(["recharge", "bonus"]) });
 const wallets = z.array(wallet).max(2);
 
+export const reasonSchema = z.enum(["no_quota", "login", "missing_cli", "timeout", "network", "upstream", "protocol", "query_failed"]);
 export const reportSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("available"),
     observedAt: z.iso.datetime(),
+    staleReason: z.enum(["timeout", "network", "upstream"]).optional(),
     plan: label.optional(),
     windows: z.array(windowSchema).max(48),
     balances: z.array(balance).min(1).max(4).optional(),
@@ -37,7 +40,7 @@ export const reportSchema = z.discriminatedUnion("status", [
   }).refine(r => r.windows.length ? !r.balances && !r.totals : !!r.balances && !!r.totals),
   z.object({
     status: z.enum(["unavailable", "error"]),
-    reason: z.enum(["no_quota", "login", "missing_cli", "timeout", "query_failed"]),
+    reason: reasonSchema,
   }),
 ]);
 export type Report = z.infer<typeof reportSchema>;
@@ -132,8 +135,14 @@ const grokResponse = z.object({
 
 export function grokReport(result: unknown): Report {
   const data = grokResponse.parse(result);
+  if (data.status !== "ok") {
+    const { status } = data;
+    if (status === "no_quota") return { status: "unavailable", reason: "no_quota" };
+    return failure(classify(status));
+  }
+  if (data.usedPercent != null && (data.usedPercent < 0 || data.usedPercent > 100)) return failure("protocol");
   const windows: Window[] = [];
-  if (data.status === "ok" && data.usedPercent != null) {
+  if (data.usedPercent != null) {
     const weekly = data.period === "weekly";
     add(windows, slug(data.period || "limit"), weekly ? "Weekly" : data.period || "Limit",
       Number(data.usedPercent.toFixed(2)), data.resetsAt, weekly ? 604800 : undefined);

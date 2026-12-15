@@ -23,7 +23,7 @@ export function reports(name: Selection, data: Record<string, unknown>) {
 }
 
 export async function localUsage(name: Selection, refresh: boolean) {
-  const data = await ask<Record<string, unknown>>({ usage: name, refresh }, undefined, 14_000)
+  const data = await ask<Record<string, unknown>>({ usage: name, refresh }, undefined, selected(name).includes("grok") ? 39_000 : 14_000)
     .catch(() => { throw new Error("cannot read usage. Check cli-remote daemon status on the center."); });
   return Object.fromEntries(reports(name, data));
 }
@@ -36,7 +36,7 @@ export async function remoteUsage(host: string, name: Selection, refresh: boolea
     const { stdout } = await promisify(execFile)(command, [
       ...args, "-o", "BatchMode=yes", "-T", host,
       `${REMOTE_PATH} exec cli-remoted usage ${name}${suffix}`,
-    ], { timeout: 17_000, maxBuffer: HANDSHAKE_MAX_BYTES });
+    ], { timeout: selected(name).includes("grok") ? 43_000 : 17_000, maxBuffer: HANDSHAKE_MAX_BYTES });
     return JSON.parse(stdout);
   } catch {
     throw new Error("cannot read usage over SSH. Check the host, cli-remote version and daemon status on the center.");
@@ -48,6 +48,9 @@ export const reasons = {
   login: "sign in with a subscription on the center",
   no_quota: "no subscription limits reported. Check the login and plan on the center",
   timeout: "usage query timed out",
+  network: "network error contacting the provider",
+  upstream: "provider service unavailable",
+  protocol: "unexpected response from the provider CLI",
   query_failed: "usage query failed. Check the center's login, network and CLI version",
 };
 
@@ -59,7 +62,7 @@ function display(backend: Backend, report: Report) {
   }
   if (report.status !== "available") return title + " · " + reasons[report.reason];
   return [
-    [title, report.plan, report.observedAt].filter(Boolean).join(" · "),
+    [title, report.plan, report.observedAt, report.staleReason && "STALE · " + reasons[report.staleReason]].filter(Boolean).join(" · "),
     ...(report.totals ?? []).map(w => `  Total      ${w.formatted} (${w.currency})`),
     ...(report.balances ?? []).map(w => `  ${w.kind === "recharge" ? "Recharge" : "Bonus"}   ${w.formatted} (${w.currency})`),
     ...report.windows.map(w => {

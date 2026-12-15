@@ -10,7 +10,7 @@ import { logEvent } from "./logs";
 import { registerWorker } from "./registry";
 import { home, selfCmd } from "./platform";
 import {
-  createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, readLine,
+  CATALOG_MAX_BYTES, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, readLine,
   type ClientMsg, type Control, type InstanceInfo, type ServerMsg, type SpawnSpec,
 } from "./wire";
 
@@ -48,7 +48,7 @@ export async function ask<T = any>(req: Control, dir = daemonDir(), timeoutMs = 
     const detach = readLine(s, (line, _rest, err) => {
       if (err || line === null) return finish(err ?? new Error("daemon closed connection"));
       try { finish(undefined, JSON.parse(line) as T); } catch (e) { finish(e as Error); }
-    });
+    }, "catalog" in req ? CATALOG_MAX_BYTES : HANDSHAKE_MAX_BYTES);
     s.on("error", finish).end(`${JSON.stringify(req)}\n`);
   });
 }
@@ -121,6 +121,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const info = { version: pkg.version, protocol: PROTOCOL, pid: process.pid, buildId };
   const version = versionService(serviceEnv());
   const usage = (await import("./usage/center")).usageService(dir);
+  const catalog = (await import("./catalog/catalog")).catalogService(dir);
   let queries = 0;
   let stopping = false;
   let reloadPending = false;
@@ -236,6 +237,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
     stopping = true;
     logEvent("daemon", "stopped");
     usage.stop();
+    catalog.stop();
     for (const inst of [...instances.values()]) stopInstance(inst);
     server.close();
     try { spool.close(); } catch {}
@@ -277,12 +279,14 @@ export async function serve(dir = daemonDir()): Promise<void> {
           .finally(() => { queries--; setImmediate(reloadWhenIdle); });
         return;
       }
-      if (req.usage === "all" || req.usage === "cc" || req.usage === "codex" || req.usage === "grok" || req.usage === "dsh") {
+      if (req.catalog === "cc" || req.catalog === "grok" || req.usage === "all" || backends.includes(req.usage)) {
         parser.stop();
         querying = true;
         queries++;
-        void usage.query(req.usage, req.refresh === true)
-          .then(result => endJson(result), () => fail("refused", "usage query failed"))
+        const task = req.catalog === "grok" || req.catalog === "cc"
+          ? catalog.query(req.catalog, req.refresh === true, req.scope)
+          : usage.query(req.usage, req.refresh === true);
+        void task.then(result => endJson(result), () => fail("refused", "query failed"))
           .finally(() => { queries--; setImmediate(reloadWhenIdle); });
         return;
       }

@@ -38,7 +38,12 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
 `, { mode: 0o700 });
     writeFileSync(join(host, ".local/bin/grok"), `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "grok 99.1.0"; exit 0; fi
+if [ "$1" = agent ]; then exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$@"; fi
 [ "$1 $2" = "usage --json" ] || exit 1
+printf 1 >> "$HOME/grok-usage"
+if [ -e "$HOME/network" ]; then echo "private-account ECONNRESET" >&2; exit 1; fi
+if [ -e "$HOME/login" ]; then echo "private-account grok login" >&2; exit 1; fi
+if [ -e "$HOME/malformed" ]; then echo "private-account"; exit 0; fi
 echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"resetsAt":null,"account":"private-account"}'
 `, { mode: 0o700 });
     if (real) ssh = await loopback(dir, host, path);
@@ -142,6 +147,36 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
     expect(JSON.parse(partial.out).codex).toEqual({ status: "error", reason: "query_failed" });
     expect((await run(worker, "codex", "--json")).code).toBe(1);
     expect((await run(worker, "--host", "-option")).code).toBe(1);
+
+    const models = (...extra: string[]) => command(worker, "models", "grok", "--json", ...extra);
+    const [a, b] = await Promise.all([models(), models()]);
+    expect(a.code).toBe(0);
+    expect(a.out).toBe(b.out);
+    const catalog = JSON.parse(a.out);
+    expect(catalog.defaultModel).toBe("first");
+    expect(catalog.models.map((m: any) => [m.id, m.thinkingOptions[0].id])).toEqual([
+      ["default", "low"], ["first", "high"], ["second", "low"],
+    ]);
+    expect(catalog.modes.map((m: any) => m.id)).toEqual(["manual", "accept-edits", "auto", "full-access"]);
+    expect((await models()).out).toBe(a.out);
+    expect(readFileSync(join(host, "catalog-calls"), "utf8")).toBe("1");
+    expect((await models("--refresh")).code).toBe(0);
+    expect(readFileSync(join(host, "catalog-calls"), "utf8")).toBe("11");
+
+    const refresh = async () => JSON.parse((await run(worker, "grok", "--refresh", "--json")).out).grok;
+    const usageCalls = () => readFileSync(join(host, "grok-usage"), "utf8").length;
+    const good = await refresh(), count = usageCalls();
+    writeFileSync(join(host, "network"), "");
+    expect(await refresh()).toEqual({ ...good, staleReason: "network" });
+    expect(usageCalls()).toBe(count + 2);
+    rmSync(join(host, "network"));
+    writeFileSync(join(host, "login"), "");
+    expect(await refresh()).toEqual({ status: "unavailable", reason: "login" });
+    expect(usageCalls()).toBe(count + 3);
+    rmSync(join(host, "login"));
+    writeFileSync(join(host, "malformed"), "");
+    expect(await refresh()).toEqual({ status: "error", reason: "protocol" });
+    expect(usageCalls()).toBe(count + 4);
     expect(daemonControl(host, path, "stop").success).toBe(true);
     expect((await run(worker, "cc")).code).toBe(1);
   } finally {

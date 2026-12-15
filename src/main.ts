@@ -21,6 +21,8 @@ const usage = `Usage: cli-remote init center
        cli-remote cleanup [--apply] [--json]
        cli-remote workers [--json | remove <id>]
        cli-remote unbind
+       cli-remote models cc [--host <host>] [--global] [--json] [--refresh]
+       cli-remote models grok [--host <host>] [--json] [--refresh]
        cli-remote usage [cc|codex|grok|dsh] [--host <host>] [--json] [--refresh]
        cli-remote dsh [--host <host>] [--daemon] [--mode <mode>] [doctor]
        cli-remote grok [--host <host>] [--daemon] [--mode <mode>] [doctor]
@@ -69,6 +71,9 @@ async function main(args: string[]) {
   const selected = args[0] === "--selected";
   if (selected) args.shift();
   const backend = args.shift();
+  if (backend === "--cc-catalog-acp" && process.env.CLAUDE_CODE_EXECUTABLE) {
+    return (await import("./claude/catalog")).serveCatalog();
+  }
   if (backend === "--build-id") return console.log((await import("./distribution/release")).buildId);
   if (standalone) {
     const release = await import("./distribution/release");
@@ -99,6 +104,10 @@ async function main(args: string[]) {
   if (backend === "status" && args[0] === "--json" &&
       (args.length === 1 || (args.length === 3 && args[1] === "--host"))) {
     return (await import("./workers")).printStatus(true, args.length === 3 ? validHost(args[2]!) : undefined);
+  }
+  if (backend === "models") {
+    if (args.includes("--help") || args.includes("-h")) return console.log(usage);
+    return (await import("./catalog/models")).printCatalog(args, host);
   }
   if (backend === "usage") {
     if (args.includes("--help") || args.includes("-h")) return console.log(usage);

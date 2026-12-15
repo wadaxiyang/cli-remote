@@ -166,6 +166,8 @@ Choose **Codex (remote)**, **Claude Code (remote)**, **Grok Build (remote)** or 
 
 | Task | Where | Command |
 | --- | --- | --- |
+| List Claude models and thinking levels | Worker project directory | `cli-remote models cc` or `cli-remote models cc --global` to exclude project preferences |
+| List Grok models and thinking levels | Either | `cli-remote models grok` or `cli-remote models grok --refresh` |
 | Show usage, remaining quota and reset times | Either | `cli-remote usage` or `cli-remote usage --json` |
 | Show DeepSeek account balances | Either | `cli-remote usage dsh` |
 | Bypass the center’s 60-second cache | Either | `cli-remote usage grok --refresh` |

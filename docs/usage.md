@@ -108,6 +108,20 @@ Claude 另行读取工作机的 `~/.claude/CLAUDE.md`，以及从文件系统根
 
 插件通过官方 ACP 在独立临时会话中读取模型和各自的选项。某个模型拒绝切换时跳过该项。检查不发送对话提示词，也不验证实际请求的订阅权限。首次加载需要连接中心机，按需安装的工作机可能在启动 Codex 探测进程时下载执行包。正式会话仍须指定工作机项目目录。
 
+Claude Code 由中心机在独立的临时 ACP 会话中逐项读取模型和思考强度，再一次返回工作机。选择项目之前，Paseo 查看全局列表。选定项目后，工作机通过 Claude Agent SDK 合并项目目录的 `.claude/settings.json` 和 `.claude/settings.local.json`。只传递模型、允许列表、模型映射、思考强度与上限、SDK 过滤后的默认权限模式及项目标识摘要。完整设置文件、环境变量表、Hook 和 MCP 配置不会随探测发送。
+
+在工作机的项目目录中可对比两种结果。
+
+```sh
+cli-remote models cc
+cli-remote models cc --global
+cli-remote models cc --refresh --json
+```
+
+中心机按工作机、项目和有效配置分别缓存 5 分钟。同一范围的并发请求只启动一次探测。修改配置后再次请求会使用新的缓存键，已打开的模型菜单可能需要在 Paseo 刷新。新会话沿用项目的模型和强度偏好，显式选择优先，恢复会话时保留历史选择。中心机登录状态和上游策略仍决定最终可用的模型。临时故障重试后仍失败时，默认项会标出 `Stale` 和上次成功时间。旧版工作机仍使用原有 ACP 探测。
+
+Grok Build 的模型和思考强度由中心机一次返回。全局和项目目录的查询共享中心机的 5 分钟缓存。旧版工作机没有该能力时，插件继续通过 ACP 逐项检查。需要跳过中心机缓存时，先运行 `cli-remote models grok --refresh`，再刷新 Paseo 提供商。详见 [Grok 模型列表和额度查询](grok.md#模型列表和额度查询)。
+
 Paseo 按后端、工作机绑定、启动配置和目录缓存结果。全局和项目列表分别读取。切换订阅、变更中心机模型配置后，可在 Paseo 中手动刷新提供商列表。若仍只显示默认值，可在工作机确认插件版本，比较各后端返回的模型和思考强度。
 
 ```sh
@@ -246,6 +260,7 @@ cli-remote usage --refresh
 - [DSH 账号余额](dsh.md#账号余额)由官方账号服务返回。在 Paseo 的 **Usage → DeepSeek Harness (Remote)** 中点击 **Total (CNY)** 或 **Total (USD)** 旁的图钉，固定对应币种的合计金额。详情保留分项。金额没有订阅周期或百分比，不参与阈值通知。
 - 数据来自中心机登录账号。Claude 使用 Agent SDK 的实验性 `get_usage` 接口并跳过历史扫描，Codex 使用 App Server 的 `account/rateLimits/read`，Grok Build 使用官方 `grok usage --json`。查询不发送提示词，不创建项目任务。API Key、未登录、旧版 CLI 或不返回额度的订阅可能无法提供数据。
 - 中心机按后端合并并发请求，成功结果在内存中最多缓存 60 秒，到达重置时间提前失效。切换账号后可用 `--refresh` 立即重查。Paseo 的 **Usage** 面板或 `paseo usage` 只列出插件已启用的远程后端，使用插件配置的主机和 SSH 设置。可在面板刷新或运行 `paseo usage --refresh`。
+- Grok 查询遇到临时网络或服务错误时会重试一次。若显示 **Stale**，请在 Usage 详情查看上次成功查询时间和本次失败原因。过期读数不会触发预警。
 - 开启 **额度预警** 后，Paseo 会在剩余额度降至阈值时提醒，耗尽时再提醒一次。每个工作机插件进程按后端和额度窗口去重，重载插件会重置记录。
 - `--json` 按请求返回 `cc`、`codex`、`grok`、`dsh` 中指定的后端，默认返回全部。当 `status` 为 `available` 时，DSH 的 `totals` 按币种汇总，`balances` 按钱包类型和币种提供金额，`windows` 为空数组。其他后端的 `windows` 中包含 `usedPct`、`remainingPct` 和 `resetsAt`（UTC 或 `null`）。`observedAt` 是中心机读取时间。无法获取额度时返回 `unavailable` 或 `error` 和 `reason`。只要一个后端可用就退出 0，全部不可用时退出 1。连接失败时检查标准错误和 `cli-remote daemon status`。
 

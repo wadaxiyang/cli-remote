@@ -165,7 +165,8 @@ export async function doctor(args: string[]) {
           continue;
         }
         if (backend === "cc" && report.status !== "available") capabilities.cc = undefined;
-        if (report.status === "available") add(backend + " account", "ok", "subscription accessible");
+        if (report.status === "available" && report.staleReason) add(backend + " account", "warn", "stale usage · " + reasons[report.staleReason]);
+        else if (report.status === "available") add(backend + " account", "ok", "subscription accessible");
         else add(backend + " account", report.reason === "no_quota" ? "warn" : "fail", reasons[report.reason]);
       }
     } catch { capabilities.cc = undefined; add("accounts", "fail", "could not query center accounts"); }

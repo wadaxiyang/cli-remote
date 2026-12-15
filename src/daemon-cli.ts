@@ -5,7 +5,7 @@ import pkg from "../package.json";
 import { atomicWrite } from "./distribution/files";
 import { clearCenter, machine } from "./machine";
 import { home, selfCmd } from "./platform";
-import { PROTOCOL, quote, type InstanceInfo } from "./wire";
+import { PROTOCOL, quote, readLine, type InstanceInfo } from "./wire";
 
 const USAGE = "Usage: cli-remote daemon <install|uninstall|status|kill <id>|stop>";
 const WRAPPER = join(home, ".local/bin/cli-remoted");
@@ -55,6 +55,20 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
     const daemon = role === "center" && await ask<{ protocol: number }>({ version: true })
       .then(info => info.protocol === PROTOCOL, () => false);
     console.log(JSON.stringify({ role, protocol: PROTOCOL, version: pkg.version, hostname: localName(), centerId, daemon }));
+    return 0;
+  }
+  if (sub === "cc-catalog" || sub === "grok-catalog") {
+    if (machine()?.role !== "center") throw new Error("run cli-remote init center first");
+    const { localCatalog } = await import("./catalog/models");
+    const cc = sub === "cc-catalog";
+    const input = cc ? await new Promise<string>((resolve, reject) => {
+      readLine(process.stdin, line => {
+        process.stdin.pause();
+        line ? resolve(line) : reject(new Error("missing Claude catalog scope"));
+      });
+    }) : undefined;
+    const scope = input ? JSON.parse(input) ?? undefined : undefined;
+    console.log(JSON.stringify(await localCatalog(cc ? "cc" : "grok", arg === "refresh", scope)));
     return 0;
   }
   if (sub === "usage") {

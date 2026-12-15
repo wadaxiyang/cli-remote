@@ -35,7 +35,7 @@ if (args[0] !== "codex" && args.includes("--mode")) process.exit(2);
 if (args[0] === "status") {
   fs.appendFileSync(__filename+".reads",args.join(" ")+"\\n");
   if (args[3] === "offline") process.exit(1);
-  console.log(JSON.stringify({role:"worker",version:"1.2.0",host:"default",centerVersion:args[2] ? "1.3.0" : undefined,features:fs.existsSync(__filename+".legacy") ? undefined : ["backend-doctor","connections","codex-mode"]}));
+  console.log(JSON.stringify({role:"worker",version:"1.2.0",host:"default",centerVersion:args[2] ? "1.3.0" : undefined,features:fs.existsSync(__filename+".legacy") ? undefined : ["backend-doctor","connections","codex-mode",...(process.env.CENTER_MODELS ? ["grok-catalog","cc-catalog"] : [])]}));
 } else if (args[0] === "sessions") {
   const backend=args[args.indexOf("--backend")+1];
   const cwd=require("node:path").dirname(__filename);
@@ -60,6 +60,29 @@ if (args[0] === "status") {
   if (apply) fs.writeFileSync(__filename+".applied","yes");
   const items=fs.existsSync(__filename+".changed") ? ["new cache"] : ["old cache"];
   console.log(JSON.stringify({apply,items,busy:false}));
+} else if (args[0] === "models" && args[1] === "cc") {
+  const global = args.includes("--global");
+  if (!global && process.cwd() !== require("node:path").dirname(__filename)) process.exit(2);
+  if (args.includes("--cache-key")) {
+    console.log((fs.existsSync(__filename+".edited") ? "a" : "b").repeat(64));
+    process.exit(0);
+  }
+  if (!args.includes("--json") || args[args.indexOf("--host")+1] !== "first") process.exit(2);
+  console.log(JSON.stringify({ status:"available", observedAt:"2026-01-02T00:00:00.000Z",
+    defaultModel:global ? "default" : "sonnet", defaultMode:"plan", modes:[{id:"plan",label:"Plan"},{id:"auto",label:"Auto"}],
+    models:[{id:"default",label:"Default (Opus)",thinkingOptions:[]},
+      {id:"sonnet",label:"Sonnet",defaultThinkingOptionId:"low",thinkingOptions:[{id:"low",label:"Low"}]}] }));
+} else if (args[0] === "models") {
+  if (args.join(" ") !== "models grok --json --host first" || process.env.CLI_REMOTE_SSH !== "test ssh") process.exit(2);
+  if (process.env.CENTER_MODELS === "fail") {
+    console.log(JSON.stringify({ status:"error",reason:"login",details:"private" }));
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ status:"available",observedAt:"2026-01-02T00:00:00.000Z",
+    staleReason:process.env.CENTER_MODELS==="stale" ? "network" : undefined,
+    defaultModel:"a",modes:[{id:"auto",label:"Auto"},{id:"manual",label:"Manual"}],
+    models:[{id:"default",label:"Auto",thinkingOptions:[]},{id:"a",label:"A",defaultThinkingOptionId:"high",
+      thinkingOptions:[{id:"high",label:"High"}],secret:"private"}] }));
 } else if (args[0] === "usage") {
   const [_, backend, json, flag, host, refresh] = args;
   if (json !== "--json" || flag !== "--host" || process.env.CLI_REMOTE_SSH !== "test ssh") process.exit(2);
@@ -89,7 +112,7 @@ if (args[0] === "status") {
   console.log(JSON.stringify({[backend]:{
     status:"available", plan:"pro", observedAt:"2026-01-02T00:00:00.000Z",
     windows:refresh === "--refresh" ? [five, weekly] : [weekly],
-    accountId:"private"
+    staleReason:host==="stale" ? "timeout" : undefined, accountId:"private"
   }}));
 } else if (args[0] === "update") {
   if (process.env.CLI_REMOTE_PROGRESS === "1") {
@@ -352,6 +375,76 @@ for (const backend of backends)
       await connection.close();
     }
   });
+
+test("Claude catalogs distinguish global and project scope, modes and edited preferences", async t => {
+  const { command, cleanup, dir } = fixture();
+  t.after(cleanup);
+  const c = connectionSchema.parse({ command, host: "first" });
+  const agent = provider("cc", async () => c);
+  const launch = { command, args: [], env: { CENTER_MODELS: "yes" } };
+  const globalKey = await agent.getCatalogCacheKey!({ launch, scope: "global" });
+  const key = () => agent.getCatalogCacheKey!({ launch, scope: "workspace", cwd: dir });
+  const original = await key();
+  assert.notEqual(original, globalKey);
+  writeFileSync(command + ".edited", "");
+  assert.notEqual(await key(), original);
+  assert.equal(await agent.getCatalogCacheKey!({ launch, scope: "global" }), globalKey);
+  const conn = await agent.connect({ launch, capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION] });
+  t.after(() => conn.close());
+  const global = await request(conn, { type: "catalog", requestId: "global" });
+  assert.equal(global.type, "catalog");
+  assert.equal(global.catalog.defaultModel, "default");
+  const project = await request(conn, { type: "catalog", requestId: "project", cwd: dir });
+  assert.equal(project.type, "catalog");
+  assert.equal(project.catalog.defaultMode, "plan");
+  assert.equal(project.catalog.defaultModel, "sonnet");
+  assert.equal(project.catalog.defaultThinkingOption, "low");
+  assert.equal(project.catalog.models[0].label, "Default (Opus)");
+  c.ccMode = "auto";
+  const override = await request(conn, { type: "catalog", requestId: "override", cwd: dir });
+  assert.equal(override.type, "catalog");
+  assert.equal(override.catalog.defaultMode, "auto");
+});
+
+test("Grok uses the center catalog without opening a worker session and preserves mode and defaults", async t => {
+  const { command, cleanup } = fixture();
+  t.after(cleanup);
+  const c = connectionSchema.parse({ command, host: "first", sshCommand: "test ssh", grokMode: "manual" });
+  const agent = provider("grok", async () => c);
+  for (const state of ["ok", "stale", "fail"]) {
+    const launch = { command, args: [], env: { CENTER_MODELS: state } };
+    const conn = await agent.connect({ launch, capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION] });
+    t.after(() => conn.close());
+    const pending = request(conn, { type: "catalog", requestId: state });
+    if (state === "fail") {
+      await assert.rejects(pending, /Sign in with grok login/);
+      continue;
+    }
+    const event = await pending;
+    assert.equal(event.type, "catalog");
+    const { catalog } = event;
+    assert.equal(catalog.defaultMode, "manual");
+    assert.equal(catalog.models[0].label, "Auto");
+    assert.equal(catalog.models[1].label, "Default (A)" + (state === "stale" ? " · Stale 2026-01-02T00:00:00.000Z" : ""));
+    assert.equal(catalog.models[1].thinkingOptions?.[0].label, "Default (High)");
+    assert.equal(catalog.defaultThinkingOption, "high");
+    assert.equal(JSON.stringify(event).includes("private"), false);
+  }
+});
+
+test("stale Grok reports keep the original timestamp and skip alerts", async t => {
+  const { command, cleanup } = fixture();
+  t.after(cleanup);
+  let alerts = 0;
+  const source = usageSource("grok", async () => connectionSchema.parse({ command, host: "stale", sshCommand: "test ssh" }),
+    async () => { alerts++; });
+  const [account] = await source.discover({ kind: "global" });
+  const result = await source.fetch(account.input);
+  assert.equal(result.status, "available");
+  assert.match(result.planLabel!, /Stale/);
+  assert.equal(result.details?.[0].value, "2026-01-02T00:00:00.000Z");
+  assert.equal(alerts, 0);
+});
 
 test("DSH account balances populate native Usage without percentage windows", async t => {
   const { command, cleanup } = fixture();

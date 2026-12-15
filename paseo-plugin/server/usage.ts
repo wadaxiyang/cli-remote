@@ -8,12 +8,14 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { icons, ids, labels, type Backend, type Connection } from "../shared/settings";
 import { launch, run, status } from "./launch";
+import { providerError } from "./provider-error";
 
 const input = z.object({ key: z.string() }).strict();
 const available = z.object({
   status: z.literal("available"),
   observedAt: z.iso.datetime(),
   plan: z.string().optional(),
+  staleReason: z.enum(["network", "timeout", "upstream"]).optional(),
   windows: z.array(z.object({
     id: z.string(),
     label: z.string(),
@@ -103,8 +105,12 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>, a
   async function query(current: NonNullable<Awaited<ReturnType<typeof target>>>, refresh: boolean): Promise<UsageReport> {
     const args = ["usage", backend, "--json", "--host", current.host];
     if (refresh) args.push("--refresh");
-    const { output, ok } = await run(launch(current.c), args, 18_000);
-    const data = JSON.parse(output)?.[backend];
+    const { output, ok } = await run(launch(current.c), args, backend === "grok" ? 45_000 : 18_000);
+    const data = output.startsWith("{") ? JSON.parse(output)?.[backend] : undefined;
+    if (backend === "grok" && !ok && !data) {
+      return { status: "error", error: output === "cli-remote timed out" ? providerError("grok", "timeout")! :
+        "Cannot read Grok usage. Check the SSH connection and center daemon." };
+    }
     if (data?.status === "unavailable") {
       if (backend === "dsh") {
         const detail = data.reason === "login" ? "Sign in with dsh web on the center." : "No wallet balance reported.";
@@ -119,14 +125,16 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>, a
       const error = data?.reason === "missing_cli" ? "Install the official CLI on the center."
         : data?.reason === "timeout" ? "Usage request timed out."
         : "Check the center's login, network and CLI version.";
-      return { status: "error", error };
+      return { status: "error", error: backend === "grok" ? providerError("grok", data?.reason) ?? error : error };
     }
     if (backend === "dsh") return walletUsage(data);
     const report = available.parse(data);
     return {
       status: "available",
       observedAt: report.observedAt,
-      planLabel: report.plan,
+      planLabel: report.staleReason ? [report.plan, "Stale"].filter(Boolean).join(" · ") : report.plan,
+      details: report.staleReason ? [{ id: "stale", label: "Last successful check", value: report.observedAt },
+        { id: "reason", label: "Refresh failed", value: providerError("grok", report.staleReason)! }] : undefined,
       windows: report.windows.map(w => ({
         ...w,
         shortLabel: w.label === "Weekly" ? "wk" : w.label,
@@ -150,10 +158,10 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>, a
       if (hit && expected === undefined) return cached!.report;
       // Native Usage invokes fetch on a cache hit only for an explicit refresh.
       const request = query(current, hit).then(async report => {
-        if (report.status === "available") {
+        if (report.status === "available" && !report.details?.some(d => d.id === "stale")) {
           cached = { key, at: Date.now(), report };
           if (alert) await alert(await read(), backend, key, report);
-        }
+        } else if (cached?.key === key) cached = undefined;
         return report;
       }).finally(() => inflight.delete(key));
       inflight.set(key, request);

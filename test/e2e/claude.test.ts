@@ -34,12 +34,13 @@ for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted
   const ssh = join(dir, "ssh-test");
   const marker = crypto.randomUUID();
   let workerShell = false;
-  let calls = 0;
+  let calls = 0, messages = 0;
   const rules: number[][] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(req) {
       if (!new URL(req.url).pathname.endsWith("/messages")) return Response.json({});
+      messages++;
       const body: any = await req.json();
       if (!body.stream) return Response.json({ id: "msg_aux", type: "message", role: "assistant", model: body.model,
         content: [{ type: "text", text: "Fixture" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
@@ -63,6 +64,7 @@ for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted
     if (shared) writeFileSync(join(work, "CLAUDE.md"), "@AGENTS.md\nCOMMON_WORKER_RULE\n\nCLAUDE_WORKER_RULE");
     writeFileSync(join(host, "AGENTS.md"), "CENTER_ONLY_RULE");
     writeFileSync(ssh, `#!/bin/sh
+if [ "$1" = "-o" ] && [ "$2" = "BatchMode=yes" ]; then shift 2; fi
 [ "$1" = "-T" ] && [ "$2" = ${quote(target)} ] || exit 42
 cd ${quote(host)} || exit 1
 exec env -i HOME="$PWD" PATH="$PATH" SHELL=/bin/bash sh -c "$3"
@@ -159,6 +161,36 @@ exec ${quote(cli)} "$@"
       const parents = readFileSync(join(host, "claude-parents"), "utf8").trim().split("\n");
       expect(parents.length).toBeGreaterThanOrEqual(3);
       expect([...new Set(parents)]).toEqual([pid]);
+      expect(existsSync(join(host, "inherited-login"))).toBeFalse();
+
+      mkdirSync(join(host, ".config/cli-remote"), { recursive: true });
+      writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
+      const catalog = async (cwd: string, ...args: string[]) => {
+        const proc = Bun.spawn([...entry, "models", "cc", "--json", ...args], { cwd, env, stdout: "pipe", stderr: "pipe" });
+        const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+        expect(out + err).not.toContain("private-value");
+        expect(code, err + out.slice(0, 128)).toBe(0);
+        return JSON.parse(out);
+      };
+      const before = messages;
+      const settings = join(work, ".claude");
+      mkdirSync(settings, { recursive: true });
+      writeFileSync(join(settings, "settings.json"), JSON.stringify({
+        model: "sonnet", availableModels: ["sonnet", "opus"], effortLevel: "low",
+        env: { ANTHROPIC_API_KEY: "private-value" }, apiKeyHelper: "private-value",
+      }));
+      const local = join(settings, "settings.local.json");
+      writeFileSync(local, JSON.stringify({ model: "opus", effortLevel: "high" }));
+      const [a, b] = await Promise.all([catalog(work), catalog(work)]);
+      expect(a).toEqual(b);
+      expect(a.defaultModel).toBe("opus");
+      expect(a.models.find((m: any) => m.id === "opus").defaultThinkingOptionId).toBe("high");
+      expect(await catalog(work)).toEqual(a);
+      rmSync(local);
+      const changed = await catalog(work);
+      expect(changed.defaultModel).toBe("sonnet");
+      expect(changed.models.find((m: any) => m.id === "sonnet").defaultThinkingOptionId).toBe("low");
+      expect(messages).toBe(before);
       expect(existsSync(join(host, "inherited-login"))).toBeFalse();
     }
   } finally {

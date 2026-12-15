@@ -1,5 +1,6 @@
 import type { HookCallbackMatcher, Options } from "@anthropic-ai/claude-agent-sdk";
 import { bridgeAll } from "../mcp/bridge";
+import { modelSettings } from "./model-settings";
 import { localMcpServers } from "./mcp";
 import { LOCAL, PREFIX, READS, REMOVED, widenMatcher } from "./names";
 import { environment } from "./prompt";
@@ -35,17 +36,26 @@ export function remote(host: string) {
     const cwd = options.cwd ?? process.cwd();
     const needProbe = daemonEnabled() || options.allowDangerouslySkipPermissions !== false;
     const resume = options.resume, transcript = resume ? localTranscript(resume, cwd) : undefined;
-    const [env, local, probe] = await Promise.all([
+    const [env, local, probe, preferences] = await Promise.all([
       environment(cwd, options.additionalDirectories ?? []),
       localMcpServers(cwd),
       needProbe ? probeHost(host) : undefined,
+      resume || options.continue || typeof options.settings === "string" ? undefined : modelSettings(cwd),
     ]);
     const viaDaemon = useDaemon(probe);
     if (transcript && resume) await uploadTranscript([...rsh(), "-T", host], resume, cwd, transcript, options.abortController?.signal);
     const forbidBypass = Boolean(probe?.root && !probe.sandbox);
     const stash: ToolStash = new Map();
+    // The official CLI cannot read the worker's .claude directory. Give
+    // new sessions the same model defaults the catalog saw. Leave explicit
+    // ACP overrides, permissions and resumed transcripts to the adapter.
+    const { model, effortLevel, maxEffortLevel, modelSettings: perModel } = preferences ?? {};
+    const defaults = { ...(model && { model }), ...(effortLevel && { effortLevel }),
+      ...(maxEffortLevel && { maxEffortLevel }), ...(perModel && { modelSettings: perModel }) };
     return {
       ...options,
+      ...(Object.keys(defaults).length && typeof options.settings !== "string" ?
+        { settings: { ...defaults, ...options.settings } } : {}),
       ...(forbidBypass ? {
         allowDangerouslySkipPermissions: false,
         ...(options.permissionMode === "bypassPermissions" ? { permissionMode: "default" as const } : {}),

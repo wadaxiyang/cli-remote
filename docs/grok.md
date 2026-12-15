@@ -17,6 +17,22 @@ cli-remote usage grok
 
 在 Paseo 中选择 **Grok Build (Remote)**。其他 ACP 客户端将命令设为 `cli-remote`，参数设为 `["grok"]`。临时指定中心机可追加 `--host devbox`。Grok 始终使用守护进程。项目目录由启动 cli-remote 的进程决定。
 
+## 模型列表和额度查询
+
+在中心机或工作机运行以下命令。工作机默认使用绑定的中心机，可追加 `--host <host>` 指定其他中心机。
+
+```sh
+cli-remote models grok
+cli-remote models grok --json --refresh
+cli-remote usage grok --refresh
+```
+
+模型列表中的 `*` 标出启动模型，方括号标出上游返回的当前思考强度。切换模型可能沿用前一项的强度，因此只有启动模型的强度用于 Paseo 的 Default 标签。模型列表不代表每个模型都可用当前订阅发起请求。
+
+中心机守护进程在临时目录里启动一次 Grok ACP，不加载工作机项目、工具或历史，不发送提示词。它在本机逐个查询模型选项，把结果一次返回工作机。多个工作机同时查询时共用一次探测。模型列表在内存中缓存 5 分钟，额度缓存最多 60 秒。切换账号或更改模型配置后，可先运行 `cli-remote models grok --refresh`，再刷新 Paseo 的提供商列表。
+
+遇到网络错误、超时或服务暂时不可用时，中心机会重试一次。模型探测每次最多 20 秒，额度查询每次最多 18 秒。两次都失败时，最多保留 10 分钟内的上次成功结果，额度不会跨重置时间复用。文本输出标记 `STALE`，JSON 保留原 `observedAt` 并附上 `staleReason`。登录失效、缺少 CLI 或返回格式错误时直接报错。SSH 连接中断时无法读取中心机缓存。
+
 ## 执行与审批
 
 1. 工作机用 `@agentclientprotocol/sdk` 接收 ACP 请求。中心机的 `cli-remoted` 在独立目录中启动 `grok agent --no-leader stdio`，官方 CLI 管理认证、模型和会话。

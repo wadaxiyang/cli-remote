@@ -62,7 +62,7 @@ export function run(
         cwd,
         timeout,
         signal,
-        maxBuffer: progress ? 512 * 1024 : 64 * 1024,
+        maxBuffer: progress || extra[0] === "models" ? 512 * 1024 : 64 * 1024,
       },
       (error, stdout, stderr) => {
         // Keep unrelated SDK warnings and SSH debug output out of the settings screen.

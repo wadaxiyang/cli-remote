@@ -54,7 +54,7 @@ export function provider(backend: Backend, read: () => Promise<Connection>, acti
       const plan = async () => {
         const c = await read();
         const mode = c[`${backend}Mode`];
-        return { command: launch(c, backend, base.env), mode: backend === "codex" || mode === "upstream" ? undefined : mode };
+        return { center: backend === "grok" || backend === "cc" ? { backend, c } as const : undefined, command: launch(c, backend, base.env), mode: backend === "codex" || mode === "upstream" ? undefined : mode };
       };
       const { command: live } = await plan();
       live.env.CLI_REMOTE_TRACK = "off";

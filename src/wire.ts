@@ -1,6 +1,7 @@
 import type { Readable } from "node:stream";
 
 export const PROTOCOL = 2;
+export const CATALOG_MAX_BYTES = 512 * 1024;
 export const HANDSHAKE_MAX_BYTES = 64 * 1024;
 export const DEFAULT_SPOOL_BYTES = 64 * 1024 * 1024;
 export const REMOTE_PATH = `PATH="$HOME/.local/bin:$PATH"`;
@@ -29,7 +30,7 @@ export type InstanceInfo = {
   id: string; workerId?: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
   started: number; baseSeq: number; outSeq: number; inSeq: number; bytes: number;
 };
-export type Control = { versions: "all" | import("./backends").Backend } | { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
+export type Control = { catalog: "grok" | "cc"; refresh: boolean; scope?: import("./claude/model-settings").Scope } | { versions: "all" | import("./backends").Backend } | { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
 export const encodeMsg = (msg: ClientMsg | ServerMsg): string => `${JSON.stringify(msg)}\n`;
 
 const stripCr = (b: Buffer, start: number, end: number) =>

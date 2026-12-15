@@ -1,4 +1,6 @@
 import { promisify } from "node:util";
+import { classify, failure } from "../catalog/errors";
+import { cachedQuery } from "../catalog/query";
 import { spawn, execFile } from "node:child_process";
 import { agentEnv, command } from "../managed/paths";
 import { dshBalance } from "../dsh/balance";
@@ -59,7 +61,7 @@ function codex({ binary, cwd, env, controller }: Options): Promise<Report> {
   });
 }
 
-async function read(backend: Backend, cwd: string, controller: AbortController): Promise<Report> {
+async function read(backend: Exclude<Backend, "grok">, cwd: string, controller: AbortController): Promise<Report> {
   const env = agentEnv(backend, serviceEnv());
   const binary = Bun.which(command(backend), { PATH: env.PATH });
   if (!binary) return { status: "error", reason: "missing_cli" };
@@ -70,12 +72,6 @@ async function read(backend: Backend, cwd: string, controller: AbortController):
   }, 12_000);
   try {
     if (backend === "dsh") return await dshBalance(binary, cwd, env, controller.signal);
-    if (backend === "grok") {
-      const { stdout } = await promisify(execFile)(binary, ["usage", "--json"], {
-        cwd, env, signal: controller.signal, maxBuffer: 64 * 1024,
-      });
-      return grokReport(JSON.parse(stdout));
-    }
     return await (backend === "cc" ? claude : codex)({ binary, cwd, env, controller });
   } catch {
     // SDK errors and raw server frames may contain account data.
@@ -87,9 +83,24 @@ async function read(backend: Backend, cwd: string, controller: AbortController):
 }
 
 export function usageService(dir: string) {
+  const grok = cachedQuery<Extract<Report, { status: "available" }>>(async ({ binary, env }, signal) => {
+    let output: string;
+    try {
+      const { stdout } = await promisify(execFile)(binary, ["usage", "--json"], {
+        cwd: dir, env, signal, killSignal: "SIGKILL", maxBuffer: 64 * 1024,
+      });
+      output = stdout;
+    } catch (error) {
+      const e = error as { stderr?: string; stdout?: string };
+      return failure(signal.aborted ? "timeout" : classify([e.stderr, e.stdout].join(" ")));
+    }
+    try { return grokReport(JSON.parse(output)); }
+    catch { return failure("protocol"); }
+  }, 60_000, 18_000, report => Math.min(...report.windows.map(w => w.resetsAt ? Date.parse(w.resetsAt) : Infinity)));
   const cache = new Map<Backend, { result: Report; expires: number }>();
   const active = new Map<Backend, { promise: Promise<Report>; controller: AbortController }>();
   function get(backend: Backend, refresh: boolean) {
+    if (backend === "grok") return grok.query(refresh);
     const pending = active.get(backend);
     if (pending) return pending.promise;
     const hit = cache.get(backend);
@@ -110,6 +121,6 @@ export function usageService(dir: string) {
     async query(name: Selection, refresh: boolean) {
       return Object.fromEntries(await Promise.all(selected(name).map(async b => [b, await get(b, refresh)])));
     },
-    stop() { for (const job of active.values()) job.controller.abort(); },
+    stop() { grok.stop(); for (const job of active.values()) job.controller.abort(); },
   };
 }

@@ -174,6 +174,8 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 | 查看最近 50 条本机事件 | 任一端 | `cli-remote logs` |
 | 预览可清理的缓存和残留进程 | 任一端 | `cli-remote cleanup` |
 | 执行清理 | 任一端 | `cli-remote cleanup --apply` |
+| 查看 Claude 模型与思考强度 | 工作机项目目录 | `cli-remote models cc`，加 `--global` 查看不含项目偏好的列表 |
+| 查看 Grok 模型与思考强度 | 任一端 | `cli-remote models grok` 或 `cli-remote models grok --refresh` |
 | 查看订阅额度和重置时间 | 任一端 | `cli-remote usage` |
 | 查询 DeepSeek 账号余额 | 任一端 | `cli-remote usage dsh` |
 | 单独刷新一个后端 | 任一端 | `cli-remote usage grok --refresh` |

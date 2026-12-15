@@ -6,7 +6,9 @@ import type {
   ProviderCatalog, ProviderConfigState, ProviderConnection, ProviderEvent, ProviderInput,
   ProviderLaunch, ProviderModel, ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
-import { launch, status } from "./launch";
+import { launch, run, status } from "./launch";
+import { z } from "zod";
+import { providerError } from "./provider-error";
 import type { Backend, Connection } from "../shared/settings";
 
 // Paseo owns persistence, request coalescing and manual refresh. Distinguish
@@ -20,10 +22,19 @@ export function catalogKey(backend: Backend, read: () => Promise<Connection>): N
     // Avoid per-process variables in the SDK's default environment hash.
     // A daemon restart should reuse the same catalog for the same binding.
     const { command, args, env } = plan;
+    const supported = worker.features?.includes(backend + "-catalog");
+    let preferences: string | undefined;
+    if (backend === "cc" && supported && options.scope === "workspace" && worker.host) {
+      if (!isAbsolute(options.cwd)) throw new Error("Select a project directory on the worker.");
+      const key = await run(launch(c, undefined, env), ["models", "cc", "--cache-key", "--host", worker.host],
+        10_000, undefined, options.cwd);
+      if (!key.ok || !/^[0-9a-f]{64}$/.test(key.output)) throw new Error("Cannot read Claude project settings.");
+      preferences = key.output;
+    }
     return createHash("sha256").update(JSON.stringify([
-      "cli-remote/catalog/4", backend, command, args, c[`${backend}Mode`], worker.host, worker.workerId, worker.version,
+      supported ? "cli-remote/catalog/6" : "cli-remote/catalog/4", backend, command, args, c[`${backend}Mode`], worker.host, worker.workerId, worker.version,
       env.HOME, env.CLI_REMOTE_SSH, env.CLI_REMOTE_DAEMON, env.CLI_REMOTE_PIN,
-      ...(backend === "cc" ? [env.CC_REMOTE_HOST, env.CC_REMOTE_SSH] : []),
+      ...(backend === "cc" ? [env.CC_REMOTE_HOST, env.CC_REMOTE_SSH, preferences] : []),
       options.scope === "workspace" ? options.cwd : null,
     ])).digest("hex");
   };
@@ -100,38 +111,74 @@ async function discover(connection: ProviderConnection, cwd: string, signal: Abo
     thinkingOptions, defaultThinkingOption: initial.thinkingOption };
 }
 
+const choice = z.object({ id: z.string().min(1), label: z.string(), description: z.string().optional() });
+const snapshot = z.object({
+  status: z.literal("available"), observedAt: z.iso.datetime(), staleReason: z.enum(["timeout", "network", "upstream"]).optional(),
+  models: z.array(choice.extend({ thinkingOptions: z.array(choice), defaultThinkingOptionId: z.string().optional() })).min(1),
+  defaultModel: z.string(), defaultMode: z.string().optional(), modes: z.array(choice),
+});
+class CatalogError extends Error {}
+
+type Center = { backend: "cc" | "grok"; c: Connection };
+async function centerCatalog({ backend, c }: Center, env: ProviderLaunch["env"], signal: AbortSignal, cwd?: string): Promise<ProviderCatalog | undefined> {
+  const worker = await status(c, false, env);
+  if (!worker.features?.includes(backend + "-catalog")) return; // Older worker, use ACP discovery.
+  if (!worker.host) throw new CatalogError("Bind this worker to a center first.");
+  const args = ["models", backend, "--json", "--host", worker.host];
+  if (backend === "cc" && !cwd) args.push("--global");
+  const result = await run(launch(c, undefined, env), args, 50_000, signal, backend === "cc" ? cwd : undefined);
+  const data = result.output.startsWith("{") ? JSON.parse(result.output) : undefined;
+  if (!result.ok || data?.status !== "available") {
+    throw new CatalogError(providerError(backend, data?.reason) ?? "Check the SSH connection, center daemon and cli-remote versions.");
+  }
+  const parsed = snapshot.safeParse(data);
+  if (!parsed.success) throw new CatalogError(providerError(backend, "protocol"));
+  const { models, defaultModel, modes, defaultMode, staleReason, observedAt } = parsed.data;
+  const initial = models.find(m => m.id === defaultModel);
+  if (!initial) throw new CatalogError(providerError(backend, "protocol"));
+  const thinkingOptions = startupLabels(initial.thinkingOptions, initial.defaultThinkingOptionId);
+  const choices = startupLabels(models, defaultModel);
+  const selected = choices.find(m => m.id === defaultModel)!;
+  selected.thinkingOptions = thinkingOptions;
+  if (staleReason) selected.label += " · Stale " + observedAt;
+  return { models: choices, defaultModel, modes, defaultMode: defaultMode ?? (backend === "grok" ? "auto" : undefined), thinkingOptions,
+    defaultThinkingOption: initial.defaultThinkingOptionId };
+}
+
 type CatalogInput = Extract<ProviderInput, { type: "catalog" }>;
 
-export function withCatalog(connection: ProviderConnection, plan: () => Promise<{ command: ProviderLaunch; mode?: string }>,
+export function withCatalog(connection: ProviderConnection, plan: () => Promise<{ command: ProviderLaunch; mode?: string; center?: Center }>,
   connect: (launch: ProviderLaunch) => Promise<ProviderConnection>): ProviderConnection {
   const listeners = new Set<(event: ProviderEvent) => void>();
   const requests = new Map<string, { controller: AbortController; done: Promise<void> }>();
   let closed = false;
 
+  async function acpCatalog(command: ProviderLaunch, input: CatalogInput, signal: AbortSignal) {
+    const dir = await mkdtemp(join(tmpdir(), "cli-remote-catalog-"));
+    try {
+      // Keep discovery out of worker project history and active connections.
+      command.env = { ...command.env, CLI_REMOTE_TRACK: "off", XDG_STATE_HOME: dir };
+      if (signal.aborted) throw new Error("Model discovery canceled");
+      const discovery = await connect(command);
+      try { return await discover(discovery, input.cwd ?? dir, signal); }
+      finally { await discovery.close(); }
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }
+
   async function probe(input: CatalogInput, signal: AbortSignal) {
     const { requestId } = input;
     let event: ProviderEvent;
     try {
-      const { command, mode } = await plan();
+      const { command, mode, center } = await plan();
       if (signal.aborted) throw new Error("Model discovery canceled");
-      const dir = await mkdtemp(join(tmpdir(), "cli-remote-catalog-"));
-      try {
-        // Neither the global probe nor workspace discovery should add entries
-        // to the worker's project history or active connection list.
-        command.env = { ...command.env, CLI_REMOTE_TRACK: "off", XDG_STATE_HOME: dir };
-        if (signal.aborted) return;
-        const discovery = await connect(command);
-        try {
-          const catalog = await discover(discovery, input.cwd ?? dir, signal);
-          // Do not switch permissions just to enumerate models. Only mark
-          // the preferred default when the agent actually offers that mode.
-          if (mode && catalog.modes.some(m => m.id === mode)) catalog.defaultMode = mode;
-          event = { type: "catalog", requestId, catalog };
-        } finally { await discovery.close(); }
-      } finally { await rm(dir, { recursive: true, force: true }); }
-    } catch {
+      const snapshot = center && await centerCatalog(center, command.env, signal, input.cwd);
+      const catalog = snapshot ?? await acpCatalog(command, input, signal);
+      if (mode && catalog.modes.some(m => m.id === mode)) catalog.defaultMode = mode;
+      event = { type: "catalog", requestId, catalog };
+    } catch (e) {
       event = { type: "request.failed", requestId, error: {
-        message: "Could not load remote models. Check the center connection and backend diagnostics, then refresh.",
+        message: e instanceof CatalogError ? e.message :
+          "Could not load remote models. Check the center connection and backend diagnostics, then refresh.",
       } };
     }
     if (!signal.aborted) for (const listener of listeners) listener(event);
