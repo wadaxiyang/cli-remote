@@ -35,6 +35,8 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 ## DeepSeek Harness
 
+`src/dsh/balance.ts` 用一次性 DSH 插件调用 `ctx.deepseekAccount.getBalance`。升级时检查 [账号服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/account/deepseek-account/README.zh.md) 的客户端元数据、`value` 和 `bonusWallets`，并与官方 Web 金额格式核对。CLI 通过与 DSH Web 相同的 `big.js` 按币种求和。Paseo 0.21.3 的 `UsageBalance.unit` 不支持 CNY，人民币总额按 1:1 写入 `credits`，美元用 `usd`。均只提供 `remaining`，`shortLabel` 置空，分项用 `UsageReport.details`。升级时核对[手动固定和侧栏格式](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/usage/pinned.ts)。真实账号通过回环 OpenSSH 验证了中心机查询、插件刷新、Paseo 协议和控制面板数据。
+
 [官方 ACP](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/acp/acp) 使用 `deepseek-account`。工作机与 Grok 共用 `src/worker-acp/server.ts`。升级时核对插件名、合并配置、模型值中的账号标识和 `session/resume`，再按[验证记录](dsh.md)测试实际执行位置。Paseo 使用与其他后端同一来源的 [DeepSeek 图标](https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/deepseek.svg)，保留 MIT 许可并添加 Remote 箭头。
 
 ## Grok Build

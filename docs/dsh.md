@@ -17,7 +17,7 @@ dsh web
 cli-remote doctor --backend dsh
 ```
 
-检查会新建一个不发送提示词的会话，确认能取得账号模型、发现工作机工具。它不验证剩余额度。需要单独排查连接时可运行 `cli-remote dsh doctor`。
+检查会新建一个不发送提示词的会话，确认能取得账号模型、发现工作机工具。综合诊断同时检查账号余额接口的可用性，结果不含金额。需要单独排查连接时可运行 `cli-remote dsh doctor`。
 
 在 Paseo 中选择 **DeepSeek Harness (Remote)**。其他 ACP 客户端使用命令 `cli-remote` 和参数 `["dsh"]`，进程启动目录与会话目录要一致。
 
@@ -26,7 +26,16 @@ cli-remote doctor --backend dsh
 - 启动时选择 `deepseek-account` 和 `deepseek-flash`。模型列表、显示名和思考强度取自 DSH 的 `configOptions`。插件会标出当前默认值。其他通道的模型会被过滤，账号不可用时不会切换到 API Key。
 - 中心机运行 `dsh --profile acp --patch …`。专用配置写入 `~/.cli-remote/dsh/<范围哈希>/cli-remote.patch.yml`，不会改动日常使用的配置。启动前通过 `--dump-config` 验证合并结果，拒绝启用本地文件、Shell、作业、工作流、技能和子代理等项目工具。遇到 `DSH profile check failed` 时，检查官方版本和用户 ACP 配置中的额外工具。
 - 与 Grok 共用加密守护通道。文件、命令和客户端 MCP 工具通过工作机的 MCP 服务执行，每次调用需要用户批准。中心机仍可使用 DSH 自带的联网搜索。工具限制依赖受信任的官方 CLI 和中心机插件，工作机命令具有当前用户的系统权限。
-- `cli-remote usage` 和 Paseo 暂不显示 DSH 额度。当前接入的 ACP 接口没有提供对应的订阅窗口。
+
+## 账号余额
+
+在中心机或工作机运行 `cli-remote usage dsh` 查看充值和赠送余额，使用 `--refresh` 跳过中心机缓存。Paseo 的 **Usage → DeepSeek Harness (Remote)** 详情和插件的 **订阅额度与余额** 面板也能查看。从 CLI v0.1.10 和插件 v1.1.5 起支持余额查询。
+
+在 **Usage → DeepSeek Harness (Remote)** 中点击 **Total (CNY)** 右侧的图钉，侧栏就会在 DeepSeek 图标旁显示人民币金额，例如 `128.56`。每台客户端首次使用时需要手动固定一次。美元钱包可以单独固定 **Total (USD)**。Paseo 控制侧栏的舍入和大额缩写，查看小额或精确余款时请以详情和 CLI 的 JSON 为准。
+
+中心机把临时插件加载到官方 DSH 进程中，调用 [Web 使用的账号服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/account/deepseek-account/README.zh.md) 的 `getBalance`。查询无需启动 Web 界面、创建对话或配置 API Key。工作机只收到余额数据和查询时间。同一币种的充值和赠送余额先按原始精度相加，再格式化显示。不同币种分别列出。金额不换算为百分比，也不触发订阅额度阈值提醒。
+
+`cli-remote usage dsh --json` 中的 `totals` 按币种汇总，`balances` 保留上游十进制字符串 `balance` 和显示值 `formatted`。正数不足一分时显示 `<¥0.01` 或 `<$0.01`。无余额数据、未登录或查询失败时不会用零代替。
 
 ## 会话与验证
 

@@ -50,7 +50,7 @@ export function maintenance(read: Read) {
 
 export function dashboard(server: PluginServerContext, read: Read, active = selections()) {
   const alert = quotaAlerts(input => server.notifications.send(input));
-  const meters = meteredBackends.map(backend => {
+  const meters = backends.map(backend => {
     const source = usageSource(backend, read, alert);
     server.registerUsageSource(source);
     return { backend, source };
@@ -58,7 +58,7 @@ export function dashboard(server: PluginServerContext, read: Read, active = sele
   const timer = setInterval(async () => {
     try {
       const c = await read();
-      if (c.alerts) await Promise.all(meters.filter(m => c[m.backend]).map(m => m.source.current()));
+      if (c.alerts) await Promise.all(meters.filter(m => m.backend !== "dsh" && c[m.backend]).map(m => m.source.current()));
     } catch { /* Invalid settings are surfaced on the settings page. */ }
   }, 300_000);
   timer.unref();

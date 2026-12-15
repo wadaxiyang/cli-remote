@@ -59,7 +59,7 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
   }
   if (sub === "usage") {
     if (machine()?.role !== "center") throw new Error("run cli-remote init center first");
-    if (arg !== "cc" && arg !== "codex" && arg !== "grok" && arg !== "all") return 1;
+    if (arg !== "cc" && arg !== "codex" && arg !== "grok" && arg !== "dsh" && arg !== "all") return 1;
     if (argv[3]) {
       const { decodeWorker, registerWorker } = await import("./registry");
       registerWorker(decodeWorker(argv[3]));

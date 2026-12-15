@@ -1,7 +1,7 @@
 {
   "name": "paseo-plugin-cli-remote",
   "private": true,
-  "version": "1.1.4",
+  "version": "1.1.5",
   "license": "MIT",
   "files": [
     "paseo-plugin.json",

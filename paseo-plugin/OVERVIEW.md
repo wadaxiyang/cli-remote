@@ -41,7 +41,7 @@ Under **Settings → Plugins → cli-remote**, leave **Center host** empty to us
 
 For Grok Build, use `grok login` on the center. Run `cli-remote grok doctor` from a project on the worker. This checks the Grok ACP connection, blocking hooks and worker MCP discovery without sending a prompt. Approve project tool requests one at a time in Paseo.
 
-DeepSeek Harness requires CLI 0.1.9 and plugin 1.1.4 or later. Sign in with `dsh web` on the center. Run `cli-remote dsh doctor` on the worker. The picker only lists models available through the account channel. DSH resumes context without replaying earlier messages and has no subscription meter in this plugin.
+DeepSeek Harness requires CLI 0.1.9 and plugin 1.1.4 or later. Sign in with `dsh web` on the center. Run `cli-remote dsh doctor` on the worker. The picker only lists models available through the account channel. DSH resumes context without replaying earlier messages.
 
 ## Dashboard and session connection
 
@@ -59,7 +59,9 @@ In a worker project directory, run `cli-remote connections --json --watch` to fo
 
 To change just one connected Codex agent, open **Session connection**. If the sandbox fails and the full access preflight succeeds, select **Switch to full access…** while idle and confirm. Paseo changes only this session. No command is replayed. Use the native mode picker to restore restricted access.
 
-## Subscription usage
+## Usage and balances
+
+Open **Usage → DeepSeek Harness (Remote)** or the plugin dashboard to view the center account’s recharge and bonus balances. You can also run `cli-remote usage dsh --refresh`. Balance support requires CLI 0.1.10 and plugin 1.1.5 or later. Select the pin beside **Total (CNY)** or **Total (USD)** once on each device. Totals combine recharge and bonus amounts within each currency. Paseo 0.21.3 has no native yuan unit, so each credit represents one yuan. The sidebar displays just the number for CNY and may abbreviate large amounts. Balances do not trigger percentage alerts.
 
 Open **Usage** or run `paseo usage`. For Claude, Codex and Grok, each enabled provider shows the plan, percentage used, percentage remaining and reset times when available. The center may report a weekly limit alone, both a five-hour and a weekly limit, or additional model limits. Workers sharing the same center login see the same quota.
 

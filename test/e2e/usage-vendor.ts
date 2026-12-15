@@ -1,8 +1,24 @@
-// Installed under the fake center's .local/bin as both vendor executables.
+// Mock vendor executables installed under the fake center’s .local/bin.
 import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.env.HOME!;
+if (process.argv[2] === "--profile") {
+  const patch = Bun.YAML.parse(await Bun.file(process.argv[5]).text()) as any[];
+  if (process.argv.slice(2, 5).join(" ") !== "--profile acp --patch" ||
+      !["acp", "acp-app-startup"].every(id => patch.some(row => row.id === id && row.disabled))) process.exit(1);
+  const { name, config } = patch.find(row => row.insert).insert[0];
+  const plugin = await import(name);
+  if (plugin.inject[0] !== "deepseekAccount" || !config.version) process.exit(1);
+  await plugin.apply({ deepseekAccount: { getBalance: async () => {
+    appendFileSync(join(root, "wallet-calls"), "1");
+    if (existsSync(join(root, "signed-out"))) return null;
+    return { status: "ready", value: [{ currency: "CNY", balance: "10.129", accountId: "private-id" }],
+      bonusWallets: [{ currency: "CNY", balance: "5e-3" }], token: "private-token" };
+  } } }, config);
+  throw new Error("balance plugin did not exit");
+}
+
 const reset = "2099-01-02T00:00:00.000Z";
 for await (const line of console) {
   const { id, method, type, request, request_id } = JSON.parse(line);
@@ -34,4 +50,3 @@ for await (const line of console) {
   } else if (action === "initialize") console.log(JSON.stringify({ id, result: {} }));
   else process.exit(2);
 }
-export {};

@@ -7,7 +7,7 @@ import {
   type PluginWorkspacePanelProps, type PluginAgentPanelProps,
 } from "@getpaseo/plugin/client";
 import { canOfferFullAccess, confirmFullAccess, fullMode } from "../shared/permissions";
-import { backends, meteredBackends, codexMode, connectionSettings, ids, labels, statusRpc, type Backend, type Connection } from "../shared/settings";
+import { backends, codexMode, connectionSettings, ids, labels, statusRpc, type Backend, type Connection } from "../shared/settings";
 import {
   cleanup, links, quotas, recentLogs, transferPercent, work, type Link, type Quota, type Report,
 } from "../shared/dashboard";
@@ -171,12 +171,15 @@ function Usage({ c, enabled, threshold }: { c: Colors; enabled: Backend[]; thres
     return () => clearInterval(timer);
   }, []);
   const loading = subscription.status === "connecting" || subscription.status === "live";
-  return <Card c={c} title={t("Subscription usage", "订阅额度")}>
+  return <Card c={c} title={t("Usage and balances", "订阅额度与余额")}>
     {enabled.map(backend => {
       const row = reports[backend];
       return <View key={backend} style={{ gap: 7 }}>
         <Detail c={c} label={name(backend)} value={row?.status === "available" ? row.planLabel ?? "✓"
           : !row && loading ? "…" : t("Unavailable", "暂不可用")} />
+        {row?.details?.map(d => <Detail key={d.id} c={c}
+          label={d.id.startsWith("bonus-") ? t("Bonus balance", "赠送余额") : t("Recharge balance", "充值余额")}
+          value={d.value} />)}
         {row?.windows.map(w => <View key={w.id} style={{ gap: 3 }}>
           <Detail c={c} label={w.label === "Weekly" ? t("Weekly", "每周") : w.label === "5h" ? t("5 hours", "5 小时") : w.label}
             value={t(w.remainingPct + "% left", "剩余 " + w.remainingPct + "%")} />
@@ -305,7 +308,6 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
     enabled: !!local.data?.host, refetchInterval: 60_000, retry: false });
   const worker = remote.isError ? local.data : remote.data ?? local.data;
   const enabled = backends.filter(b => saved[b]);
-  const metered = meteredBackends.filter(b => saved[b]);
   const [action, setAction] = useState<Task>();
   const [progress, setProgress] = useState<Progress>();
   const [reports, setReports] = useState<Partial<Record<Backend, Progress>>>({});
@@ -386,7 +388,7 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
     </Card>
     <Connections key={[worker?.host, worker?.version, worker?.features?.includes("connections")].join("/")}
       c={c} workspaceId={panel.workspaceId} report={reports.codex?.report} />
-    {!!metered.length && <Usage c={c} enabled={metered} threshold={saved.threshold} />}
+    {!!enabled.length && <Usage c={c} enabled={enabled} threshold={saved.threshold} />}
     <View style={line}>
       {(["logs", "cleanup", "settings"] as const).map(id =>
         <Button c={c} key={id} disabled={!!action} text={(tab === id ? "✓ " : "") +

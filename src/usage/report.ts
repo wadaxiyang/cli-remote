@@ -1,9 +1,8 @@
+import Big from "big.js";
 import { z } from "zod";
 import type { SDKControlGetUsageResponse } from "@anthropic-ai/claude-agent-sdk";
-
-import { meteredBackends as backends } from "../backends";
-export { backends };
-export type Backend = typeof backends[number];
+import { backends, type Backend } from "../backends";
+export { backends, type Backend };
 export type Selection = Backend | "all";
 export const selected = (name: Selection): readonly Backend[] => name === "all" ? backends : [name];
 
@@ -18,13 +17,24 @@ const windowSchema = z.object({
   summary: z.boolean(),
 });
 type Window = z.infer<typeof windowSchema>;
+const decimal = z.string().max(80).regex(/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d{1,3})?$/i)
+  .refine(s => Number.isFinite(Number(s)) && Math.abs(Number(s)) < 1e18);
+const wallet = z.object({ currency: z.enum(["CNY", "USD"]), balance: decimal });
+const amount = wallet.extend({
+  formatted: z.string().max(40).regex(/^[<-]?[¥$][0-9,]+\.\d{2}$/),
+});
+const balance = amount.extend({ kind: z.enum(["recharge", "bonus"]) });
+const wallets = z.array(wallet).max(2);
+
 export const reportSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("available"),
     observedAt: z.iso.datetime(),
     plan: label.optional(),
-    windows: z.array(windowSchema).min(1).max(48),
-  }),
+    windows: z.array(windowSchema).max(48),
+    balances: z.array(balance).min(1).max(4).optional(),
+    totals: z.array(amount).min(1).max(2).optional(),
+  }).refine(r => r.windows.length ? !r.balances && !r.totals : !!r.balances && !!r.totals),
   z.object({
     status: z.enum(["unavailable", "error"]),
     reason: z.enum(["no_quota", "login", "missing_cli", "timeout", "query_failed"]),
@@ -129,4 +139,38 @@ export function grokReport(result: unknown): Report {
       Number(data.usedPercent.toFixed(2)), data.resetsAt, weekly ? 604800 : undefined);
   }
   return report(windows, data.plan);
+}
+
+// Preserve the original decimal in JSON. DSH Web truncates positive
+// amounts, rounds debts, and distinguishes sub-cent amounts from zero.
+function formatWallet(w: z.infer<typeof wallet>) {
+  const symbol = w.currency === "CNY" ? "¥" : "$";
+  const value = new Big(w.balance);
+  if (value.eq(0)) return symbol + "0.00";
+  if (value.abs().lt("0.01")) return (value.lt(0) ? "-" : "<") + symbol + "0.01";
+  const [whole, cents] = value.abs().toFixed(2, value.lt(0) ? Big.roundHalfUp : Big.roundDown).split(".");
+  return (value.lt(0) ? "-" : "") + symbol + BigInt(whole).toLocaleString("en-US") + "." + cents;
+}
+
+const dshResponse = z.object({ status: z.literal("ready"), value: wallets, bonusWallets: wallets });
+
+export function dshReport(result: unknown): Report {
+  if (result === null) return { status: "unavailable", reason: "login" };
+  const parsed = dshResponse.safeParse(result);
+  if (!parsed.success) return { status: "error", reason: "query_failed" };
+  const balances = [
+    ...parsed.data.value.map(w => ({ ...w, formatted: formatWallet(w), kind: "recharge" as const })),
+    ...parsed.data.bonusWallets.map(w => ({ ...w, formatted: formatWallet(w), kind: "bonus" as const })),
+  ];
+  if (!balances.length) return { status: "unavailable", reason: "no_quota" };
+  if (new Set(balances.map(w => w.kind + w.currency)).size !== balances.length) {
+    return { status: "error", reason: "query_failed" };
+  }
+  // Sum the original decimals before formatting so fractional cents carry.
+  const totals = [...new Set(balances.map(w => w.currency))].map(currency => {
+    const sum = balances.filter(w => w.currency === currency).reduce((n, w) => n.plus(w.balance), new Big(0));
+    const row = { currency, balance: sum.toString() };
+    return { ...row, formatted: formatWallet(row) };
+  });
+  return { status: "available", observedAt: new Date().toISOString(), windows: [], balances, totals };
 }

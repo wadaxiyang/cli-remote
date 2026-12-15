@@ -15,7 +15,7 @@ const usage = `Usage: cli-remote init center
        cli-remote cleanup [--apply] [--json]
        cli-remote workers [--json | remove <id>]
        cli-remote unbind
-       cli-remote usage [cc|codex|grok] [--host <host>] [--json] [--refresh]
+       cli-remote usage [cc|codex|grok|dsh] [--host <host>] [--json] [--refresh]
        cli-remote dsh [--host <host>] [--daemon] [doctor]
        cli-remote grok [--host <host>] [--daemon] [doctor]
        cli-remote codex [--host <host>] [--daemon] [--mode <mode> | --full-access] [doctor]

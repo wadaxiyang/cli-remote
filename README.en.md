@@ -117,7 +117,7 @@ Search for `cli-remote` in the workspace **Command Center**. Open **Dashboard** 
 
 Use **Settings → Plugins → cli-remote** to toggle providers and opt into quota alerts. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).
 
-Open **Usage** in Paseo or run `paseo usage` to see the center's subscription limits for Claude, Codex and Grok. DSH has no quota display yet. Each row reflects a window reported by the vendor, such as a weekly limit or a five-hour limit. Workers sharing a login see the same quota.
+Open **Usage** in Paseo or run `paseo usage` to see the center's subscription limits for Claude, Codex and Grok. In **Usage → DeepSeek Harness (Remote)**, pin **Total (CNY)** to show the amount in the sidebar. Recharge and bonus balances remain separate in details. The CLI command is `cli-remote usage dsh`. Workers sharing a login see the same quota.
 
 ## Editor setup
 
@@ -157,6 +157,7 @@ Choose **Codex (remote)**, **Claude Code (remote)**, **Grok Build (remote)** or 
 | Task | Where | Command |
 | --- | --- | --- |
 | Show usage, remaining quota and reset times | Either | `cli-remote usage` or `cli-remote usage --json` |
+| Show DeepSeek account balances | Either | `cli-remote usage dsh` |
 | Bypass the center’s 60-second cache | Either | `cli-remote usage grok --refresh` |
 | Check all backends and the local environment | Either | `cli-remote doctor` |
 | Follow connections for this project | Worker | `cli-remote connections --json --watch` |

@@ -5,12 +5,19 @@ import { boundWorker, encodeWorker } from "../registry";
 import { machine } from "../machine";
 import { rsh } from "../ssh";
 import { HANDSHAKE_MAX_BYTES, REMOTE_PATH } from "../wire";
-import { reportSchema, selected, type Backend, type Report, type Selection } from "./report";
+import { backends, reportSchema, selected, type Backend, type Report, type Selection } from "./report";
 
 export function reports(name: Selection, data: Record<string, unknown>) {
   return selected(name).map(backend => {
+    // A pre-balance center can still serve the other three reports.
+    if (name === "all" && backend === "dsh" && data?.dsh === undefined) {
+      return [backend, { status: "unavailable", reason: "no_quota" }] as const;
+    }
     const result = reportSchema.safeParse(data?.[backend]);
-    if (!result.success) throw new Error("invalid usage response. Update cli-remote and restart cli-remoted on the center.");
+    if (!result.success || (result.data.status === "available" &&
+        (backend === "dsh") !== !!result.data.balances)) {
+      throw new Error("invalid usage response. Update cli-remote and restart cli-remoted on the center.");
+    }
     return [backend, result.data] as const;
   });
 }
@@ -45,10 +52,16 @@ export const reasons = {
 };
 
 function display(backend: Backend, report: Report) {
-  const title = ({ cc: "Claude Code", codex: "Codex", grok: "Grok Build" })[backend];
+  const title = ({ cc: "Claude Code", codex: "Codex", grok: "Grok Build", dsh: "DeepSeek Harness" })[backend];
+  if (backend === "dsh" && report.status !== "available") {
+    if (report.reason === "login") return title + " · sign in with dsh web on the center";
+    if (report.reason === "no_quota") return title + " · no wallet balance reported";
+  }
   if (report.status !== "available") return title + " · " + reasons[report.reason];
   return [
     [title, report.plan, report.observedAt].filter(Boolean).join(" · "),
+    ...(report.totals ?? []).map(w => `  Total      ${w.formatted} (${w.currency})`),
+    ...(report.balances ?? []).map(w => `  ${w.kind === "recharge" ? "Recharge" : "Bonus"}   ${w.formatted} (${w.currency})`),
     ...report.windows.map(w => {
       const filled = Math.round(w.usedPct / 5);
       const bar = "█".repeat(filled) + "░".repeat(20 - filled);
@@ -64,11 +77,11 @@ export async function printUsage(args: string[], resolveHost: (flag: string | un
     const arg = args.shift()!;
     if (arg === "--json") json = true;
     else if (arg === "--refresh") refresh = true;
-    else if (name === "all" && (arg === "cc" || arg === "codex" || arg === "grok" || arg === "claude")) name = arg === "claude" ? "cc" : arg;
+    else if (name === "all" && (backends.some(b => b === arg) || arg === "claude")) name = arg === "claude" ? "cc" : arg as Backend;
     else if (flag === undefined && (arg === "--host" || arg.startsWith("--host="))) {
       flag = arg === "--host" ? args.shift() : arg.slice(7);
       if (!flag) throw new Error("--host requires a value");
-    } else throw new Error("usage: cli-remote usage [cc|codex|grok] [--host <host>] [--json] [--refresh]");
+    } else throw new Error("usage: cli-remote usage [cc|codex|grok|dsh] [--host <host>] [--json] [--refresh]");
   }
   const data = !flag && machine()?.role === "center"
     ? await localUsage(name, refresh)

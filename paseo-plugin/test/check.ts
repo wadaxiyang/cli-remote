@@ -13,7 +13,7 @@ import { provider } from "../index.server";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { dashboard, maintenance } from "../server/dashboard";
 import { selections } from "../server/selections";
-import { linkSchema, work, links, transferPercent, type Report } from "../shared/dashboard";
+import { quotaSchema, linkSchema, work, links, transferPercent, type Report } from "../shared/dashboard";
 import { canOfferFullAccess, confirmFullAccess } from "../shared/permissions";
 import { quotaAlerts, usageSource } from "../server/usage";
 import { backends, meteredBackends, connectionSchema, ids } from "../shared/settings";
@@ -57,6 +57,17 @@ if (args[0] === "status") {
   if (host === "no-plan") {
     console.log(JSON.stringify({[backend]:{status:"unavailable",reason:"no_quota"}}));
     process.exit(1);
+  }
+  if (backend === "dsh") {
+    console.log(JSON.stringify({dsh:{status:"available",observedAt:"2026-01-02T00:00:00.000Z",windows:[],totals:[
+      {currency:"CNY",balance:host==="bad" ? "invalid" : refresh ? "0" : "1234.56"},
+      {currency:"USD",balance:"-0.01"},
+    ],balances:[
+      {kind:"recharge",currency:"CNY",formatted:refresh ? "¥0.00" : "¥1,234.56",secret:"private"},
+      {kind:"bonus",currency:"CNY",formatted:refresh ? "¥0.00" : "<¥0.01"},
+      {kind:"recharge",currency:"USD",formatted:"-$0.01"},
+    ]}}));
+    process.exit(0);
   }
   const weekly = {id:"week",label:"Weekly",summary:true,usedPct:80,remainingPct:20,
     resetsAt:null,durationSeconds:604800};
@@ -314,6 +325,37 @@ for (const backend of backends)
     }
   });
 
+test("DSH account balances populate native Usage and the panel without percentage windows", async t => {
+  const { command, cleanup } = fixture();
+  t.after(cleanup);
+  const c = connectionSchema.parse({ command, sshCommand: "test ssh" });
+  const source = usageSource("dsh", async () => c);
+  const [account] = await source.discover({ kind: "global" });
+  assert.equal(account.provider, ids.dsh);
+  const result = await source.fetch(account.input);
+  assert.equal(result.status, "available");
+  assert.deepEqual(result.windows, []);
+  assert.deepEqual(result.balances, [
+    { id: "total-cny", label: "Total (CNY)", shortLabel: "", unit: "credits", remaining: 1234.56 },
+    { id: "total-usd", label: "Total (USD)", shortLabel: "", unit: "usd", remaining: -0.01 },
+  ]);
+  assert.deepEqual(result.details?.map(d => [d.id, d.value]), [
+    ["recharge-cny", "¥1,234.56"], ["bonus-cny", "<¥0.01"], ["recharge-usd", "-$0.01"],
+  ]);
+  assert.equal(JSON.stringify(result).includes("private"), false);
+  assert.deepEqual(quotaSchema.parse({ backend: "dsh", ...result }).details, result.details);
+  assert.deepEqual(await source.current(false), result);
+  const refreshed = await source.current(true);
+  assert.equal(refreshed.status, "available");
+  assert.equal(refreshed.details?.[0].value, "¥0.00");
+  assert.equal(refreshed.balances?.[0].remaining, 0);
+  assert.equal(refreshed.balances?.[0].id, result.balances?.[0].id);
+  c.host = "bad";
+  assert.equal((await source.current(true)).status, "error");
+  c.dsh = false;
+  assert.deepEqual(await source.discover({ kind: "global" }), []);
+});
+
 for (const backend of meteredBackends) {
   test(backend + " usage tracks the selected center and reported windows", async t => {
     const { command, cleanup } = fixture();
@@ -512,7 +554,7 @@ test("provider and usage icons share distinct, self-contained remote marks", () 
   const marks = backends.map(backend => {
     const path = provider(backend, read).icon;
     assert.ok(typeof path === "string");
-    if (backend !== "dsh") assert.equal(usageSource(backend, read).icon, path);
+    assert.equal(usageSource(backend, read).icon, path);
     const svg = readFileSync(new URL("../" + path, import.meta.url), "utf8");
     assert.equal(findSvgIconProblem(svg), null);
     assert.match(svg, /currentColor/);

@@ -117,7 +117,7 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 
 在 **Settings → Plugins → cli-remote** 中可以分别启停后端和开启额度预警。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)
 
-打开 Paseo 的 **Usage** 面板，或运行 `paseo usage`，可查看 Claude、Codex 和 Grok 的中心机订阅额度。DSH 暂无额度展示。也可以直接运行 `cli-remote usage`。[额度查询与刷新](docs/usage.md#订阅额度)
+打开 Paseo 的 **Usage** 面板，或运行 `paseo usage`，可查看 Claude、Codex 和 Grok 的中心机订阅额度。在 **Usage → DeepSeek Harness (Remote)** 点按 **Total (CNY)** 旁的图钉，可把人民币余额固定到侧栏。详情保留充值和赠送余额，也可运行 `cli-remote usage dsh` 查看。[额度查询与刷新](docs/usage.md#订阅额度)
 
 ## 接入编辑器
 
@@ -162,6 +162,7 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 | 预览可清理的缓存和残留进程 | 任一端 | `cli-remote cleanup` |
 | 执行清理 | 任一端 | `cli-remote cleanup --apply` |
 | 查看订阅额度和重置时间 | 任一端 | `cli-remote usage` |
+| 查询 DeepSeek 账号余额 | 任一端 | `cli-remote usage dsh` |
 | 单独刷新一个后端 | 任一端 | `cli-remote usage grok --refresh` |
 | 查看角色和绑定 | 任一端 | `cli-remote status` |
 | 临时使用另一台中心机 | 工作机 | `cli-remote cc --host otherbox` |

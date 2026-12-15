@@ -148,10 +148,17 @@ export async function doctor(args: string[]) {
       } catch { add(name, "fail", "run cli-remote prefetch codex " + name); }
     }
   } else add("role", "fail", "run cli-remote init center or init worker --host <host>");
-  if (online && only !== "dsh") {
+  if (online) {
     try {
       const data = host ? await remoteUsage(host, only ?? "all", true) : await localUsage("all", true);
       for (const [backend, report] of reports(only ?? "all", data)) {
+        if (backend === "dsh") {
+          if (!only && versions.dsh?.missing) continue;
+          if (report.status === "available") add("dsh account", "ok", "account balance accessible");
+          else add("dsh account", report.reason === "login" ? "fail" : "warn",
+            report.reason === "login" ? "sign in with dsh web on the center" : "balance unavailable");
+          continue;
+        }
         if (backend === "cc" && report.status !== "available") capabilities.cc = undefined;
         if (report.status === "available") add(backend + " account", "ok", "subscription accessible");
         else add(backend + " account", report.reason === "no_quota" ? "warn" : "fail", reasons[report.reason]);

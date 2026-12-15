@@ -24,6 +24,41 @@ const available = z.object({
     resetsAt: z.iso.datetime().nullable(),
   })).min(1),
 });
+const walletReport = z.object({
+  status: z.literal("available"),
+  observedAt: z.iso.datetime(),
+  windows: z.array(z.never()).length(0),
+  totals: z.array(z.object({
+    currency: z.enum(["CNY", "USD"]),
+    balance: z.string().max(80).regex(/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d{1,3})?$/i)
+      .transform(Number).pipe(z.number()),
+  })).min(1).max(2),
+  balances: z.array(z.object({
+    currency: z.enum(["CNY", "USD"]),
+    kind: z.enum(["recharge", "bonus"]),
+    formatted: z.string().max(40).regex(/^[<-]?[¥$][0-9,]+\.\d{2}$/),
+  })).min(1).max(4),
+});
+
+// Paseo 0.21 can pin balances but has no CNY unit. One credit represents
+// one yuan. Keep the currency in the card label and omit the sidebar suffix.
+function walletUsage(input: unknown): UsageReport {
+  const report = walletReport.parse(input);
+  const details = report.balances.map(({ kind, currency, formatted }) => ({
+    id: kind + "-" + currency.toLowerCase(),
+    label: kind === "recharge" ? "Recharge balance" : "Bonus balance",
+    value: formatted,
+  }));
+  const balances = report.totals.map(({ currency, balance }) => ({
+    id: "total-" + currency.toLowerCase(),
+    label: "Total (" + currency + ")",
+    shortLabel: "",
+    unit: currency === "CNY" ? "credits" as const : "usd" as const,
+    remaining: balance,
+  }));
+  return { status: "available", observedAt: report.observedAt, windows: [], balances, details };
+}
+
 const cacheTtlMs = 60_000;
 
 export function quotaAlerts(send: PluginServerContext["notifications"]["send"]) {
@@ -71,6 +106,10 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>, a
     const { output, ok } = await run(launch(current.c), args, 18_000);
     const data = JSON.parse(output)?.[backend];
     if (data?.status === "unavailable") {
+      if (backend === "dsh") {
+        const detail = data.reason === "login" ? "Sign in with dsh web on the center." : "No wallet balance reported.";
+        return { status: "unavailable", problem: { kind: "no_quota", detail } };
+      }
       const detail = data.reason === "login"
         ? "Sign in with a subscription on the center."
         : "No quota reported. Check the center's login and subscription.";
@@ -82,6 +121,7 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>, a
         : "Check the center's login, network and CLI version.";
       return { status: "error", error };
     }
+    if (backend === "dsh") return walletUsage(data);
     const report = available.parse(data);
     return {
       status: "available",

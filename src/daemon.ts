@@ -273,7 +273,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
           .finally(() => { queries--; setImmediate(reloadWhenIdle); });
         return;
       }
-      if (req.usage === "all" || req.usage === "cc" || req.usage === "codex" || req.usage === "grok") {
+      if (req.usage === "all" || req.usage === "cc" || req.usage === "codex" || req.usage === "grok" || req.usage === "dsh") {
         parser.stop();
         querying = true;
         queries++;

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { entry } from "./client";
 import { daemonControl } from "./daemon";
 import { loopback } from "./loopback";
-import { claudeReport, codexReport } from "../../src/usage/report";
+import { claudeReport, codexReport, dshReport } from "../../src/usage/report";
 import { codexPackage } from "../../src/distribution/runtime";
 import { cli, workerCodex } from "../../src/compatibility";
 
@@ -33,8 +33,8 @@ if [ "$1" = "--version" ]; then echo "${name === "claude" ? cli.cc.tested : work
 exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$@"\n`, { mode: 0o700 });
     }
     writeFileSync(join(host, ".local/bin/dsh"), `#!/bin/sh
-[ "$1" = "--version" ] || exit 1
-echo "${cli.dsh.tested}"
+if [ "$1" = "--version" ]; then echo "${cli.dsh.tested}"; exit 0; fi
+exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$@"
 `, { mode: 0o700 });
     writeFileSync(join(host, ".local/bin/grok"), `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "grok 99.1.0"; exit 0; fi
@@ -63,6 +63,16 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
     expect(Object.keys(record).sort()).toEqual(["arch", "hostname", "id", "lastSeen", "version"]);
     const { cc, codex } = JSON.parse(result.out);
     expect(JSON.parse(result.out).grok.windows[0]).toMatchObject({ label: "Weekly", remainingPct: 56.63 });
+    const { dsh } = JSON.parse(result.out);
+    expect(dsh.windows).toEqual([]);
+    expect(dsh.totals).toEqual([{ currency: "CNY", balance: "10.134", formatted: "¥10.13" }]);
+    expect(dsh.balances).toEqual([
+      { kind: "recharge", currency: "CNY", balance: "10.129", formatted: "¥10.12" },
+      { kind: "bonus", currency: "CNY", balance: "5e-3", formatted: "<¥0.01" },
+    ]);
+    expect((await run(host, "dsh")).out).toContain("¥10.12 (CNY)");
+    expect((await run(worker, "dsh")).out).toContain("<¥0.01 (CNY)");
+    expect(readFileSync(join(host, "wallet-calls"), "utf8")).toBe("1");
     expect(cc.plan).toBe("max");
     expect(cc.windows.map((w: any) => w.remainingPct)).toEqual([79.8, 20, 0]);
     expect(codex.windows.map((w: any) => w.remainingPct)).toEqual([65, 0, 100]);
@@ -122,6 +132,10 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
     const single = JSON.parse(project.out);
     expect(single.upstreams.map((row: any) => row.backend)).toEqual(["cc"]);
     expect(single.checks.map((c: any) => c.name)).toEqual(["ssh", "daemon", "cc", "cc account", "cc version"]);
+    writeFileSync(join(host, "signed-out"), "");
+    const logout = await run(worker, "dsh", "--refresh", "--json");
+    expect(logout.code).toBe(1);
+    expect(JSON.parse(logout.out).dsh).toEqual({ status: "unavailable", reason: "login" });
     writeFileSync(join(host, "fail"), "");
     const partial = await run(worker, "--refresh", "--json");
     expect(partial.code).toBe(0);
@@ -136,3 +150,23 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+test("DSH preserves decimal strings, currency and signed balances without inventing a quota", () => {
+  const read = (amount: string) => dshReport({ status: "ready", value: [{ currency: "USD", balance: amount }], bonusWallets: [] });
+  for (const [amount, formatted] of [["0E-16", "$0.00"], ["-0.001", "-$0.01"], ["-1.239", "-$1.24"],
+    ["1.239", "$1.23"], ["0.29999999999999999", "$0.29"], ["1e+3", "$1,000.00"]]) {
+    expect(read(amount)).toMatchObject({ status: "available", windows: [], balances: [{ balance: amount, formatted }] });
+  }
+  expect(read("private-data")).toEqual({ status: "error", reason: "query_failed" });
+  expect(dshReport({ status: "ready", value: [], bonusWallets: [] })).toEqual({ status: "unavailable", reason: "no_quota" });
+  expect(dshReport({ status: "failed" })).toEqual({ status: "error", reason: "query_failed" });
+});
+
+test("DSH totals add before rounding and never mix currencies", () => {
+  const data = dshReport({ status: "ready", value: [{ currency: "CNY", balance: "128.459" }],
+    bonusWallets: [{ currency: "CNY", balance: "0.101" }, { currency: "USD", balance: "1e-3" }] });
+  expect(data).toMatchObject({ status: "available", totals: [
+    { currency: "CNY", balance: "128.56", formatted: "¥128.56" },
+    { currency: "USD", balance: "0.001", formatted: "<$0.01" },
+  ] });
+});

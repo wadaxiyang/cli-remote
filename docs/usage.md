@@ -42,10 +42,10 @@ cli-remote init worker --host devbox
 | Center host | 临时指定本插件使用的中心机。留空时沿用工作机配置。 |
 | SSH command | 可选，设置 `CLI_REMOTE_SSH`。端口和密钥建议放进 SSH 配置文件。 |
 | Worker executable | 默认从 PATH、`~/.local/bin` 和 `~/.bun/bin` 寻找 `cli-remote`，也可指定绝对路径。 |
-| Providers | 分别启用 Claude Code、Codex、[Grok Build](grok.md) 和 [DeepSeek Harness](dsh.md)。DSH 暂无额度展示。 |
+| Providers | 分别启用 Claude Code、Codex、[Grok Build](grok.md) 和 [DeepSeek Harness](dsh.md)。DSH 单独展示账号余额。 |
 | Codex daemon mode | 默认开启。关闭后 Codex 改用 SSH 反向转发。Claude、Grok 和 DSH 始终通过守护进程运行。 |
 | Default Codex permissions | 预设此工作机新会话的 [Codex 权限](#codex-权限)。默认沿用上游设置。选择完全访问后需点击“确认默认完全访问”才会保存。 |
-| Quota alerts | 默认关闭。开启后每 5 分钟检查已启用的后端，也会在查询额度时检查。剩余比例阈值默认为 20%，可设为 1 至 99 的整数。 |
+| Quota alerts | 默认关闭。开启后每 5 分钟检查已启用且提供百分比额度的后端，也会在查询额度时检查。剩余比例阈值默认为 20%，可设为 1 至 99 的整数。 |
 | Check | 设置页的单项检查在工作机用户主目录运行。要验证项目实际使用的环境，请从工作区打开控制面板。 |
 | Sync | 仅已绑定的工作机可用。按插件指定的中心机同步版本，保留原绑定。缺失的程序优先从 GitHub 和 npm 下载，失败时回退到 SSH。启动文件版本与会话实际使用的签名版本可能不同。 |
 
@@ -75,7 +75,7 @@ paseo provider models cli-remote-dsh --thinking
 
 - **连接** 显示工作机绑定、实际使用的中心机、两端 ID 和版本。每分钟检查一次 SSH 与中心机守护进程，也可手动检查。**从中心机同步** 显示同步、验证、激活等阶段和下载速度。已知大小时显示进度条、百分比与预计剩余时间，等待响应或总大小未知时显示旋转指示器。按需安装的工作机跳过执行包同步。
 - **一键诊断项目** 依次检查启用的后端。核对已安装版本和测试版本、账号状态与执行环境，按照当前设置测试 Codex 的守护模式或 SSH 反向转发。单项失败时保留诊断信息并继续检查其他后端。
-- **订阅额度** 按厂商返回的窗口显示剩余额度、重置时间和查询时间。开启预警后，达到阈值时通过 Paseo 提醒，耗尽时再提醒一次。去重按工作机插件进程、后端和额度窗口生效，重载插件会重置记录。
+- **订阅额度与余额** 展示 DSH 的充值余额和赠送余额。其他后端按厂商返回的窗口显示剩余额度、重置时间和查询时间。开启预警后，达到阈值时通过 Paseo 提醒，耗尽时再提醒一次。去重按工作机插件进程、后端和额度窗口生效，重载插件会重置记录。
 - **日志** 可按事件类型和失败结果筛选工作机最近 100 条事件。**清理** 先预览工作机上的候选项，60 秒内确认才会执行。过期、候选项变化或确认已用过时需重新预览。日志与清理的范围是整台工作机上运行 Paseo 的用户。
 
 ### 会话连接
@@ -143,15 +143,17 @@ paseo provider diagnostic cli-remote-dsh
 cli-remote usage
 cli-remote usage cc
 cli-remote usage grok
+cli-remote usage dsh
 cli-remote usage codex --host devbox
 cli-remote usage --json
 cli-remote usage --refresh
 ```
 
-- 每个后端显示套餐名、读取时间、已用与剩余百分比，以及上游提供的重置时间。终端按本地时区显示重置时间。仅有周额度时只显示周额度，同时有 5 小时和一周两个周期时分别显示。模型或功能单独计量时可能还有额外的行。不同周期、模型和工作机之间的百分比不能相加。
+- Claude、Codex 和 Grok 显示套餐名、读取时间、已用与剩余百分比，以及上游提供的重置时间。终端按本地时区显示重置时间。仅有周额度时只显示周额度，同时有 5 小时和一周两个周期时分别显示。模型或功能单独计量时可能还有额外的行。不同周期、模型和工作机之间的百分比不能相加。
+- [DSH 账号余额](dsh.md#账号余额)由官方账号服务返回。在 Paseo 的 **Usage → DeepSeek Harness (Remote)** 中点击 **Total (CNY)** 或 **Total (USD)** 旁的图钉，固定对应币种的合计金额。详情保留分项。金额没有订阅周期或百分比，不参与阈值通知。
 - 数据来自中心机登录账号。Claude 使用 Agent SDK 的实验性 `get_usage` 接口并跳过历史扫描，Codex 使用 App Server 的 `account/rateLimits/read`，Grok Build 使用官方 `grok usage --json`。查询不发送提示词，不创建项目任务。API Key、未登录、旧版 CLI 或不返回额度的订阅可能无法提供数据。
 - 中心机按后端合并并发请求，成功结果在内存中最多缓存 60 秒，到达重置时间提前失效。切换账号后可用 `--refresh` 立即重查。Paseo 的 **Usage** 面板或 `paseo usage` 只列出插件已启用的远程后端，使用插件配置的主机和 SSH 设置。可在面板刷新或运行 `paseo usage --refresh`。
-- `--json` 按请求返回 `cc`、`codex`、`grok` 中指定的后端，默认返回全部。当 `status` 为 `available` 时，`windows` 中包含 `usedPct`、`remainingPct` 和 `resetsAt`（UTC 或 `null`）。`observedAt` 是中心机读取时间。无法获取额度时返回 `unavailable` 或 `error` 和 `reason`。只要一个后端可用就退出 0，全部不可用时退出 1。连接失败时检查标准错误和 `cli-remote daemon status`。
+- `--json` 按请求返回 `cc`、`codex`、`grok`、`dsh` 中指定的后端，默认返回全部。当 `status` 为 `available` 时，DSH 的 `totals` 按币种汇总，`balances` 按钱包类型和币种提供金额，`windows` 为空数组。其他后端的 `windows` 中包含 `usedPct`、`remainingPct` 和 `resetsAt`（UTC 或 `null`）。`observedAt` 是中心机读取时间。无法获取额度时返回 `unavailable` 或 `error` 和 `reason`。只要一个后端可用就退出 0，全部不可用时退出 1。连接失败时检查标准错误和 `cli-remote daemon status`。
 
 ## 守护进程与断线重连
 
@@ -232,7 +234,7 @@ cli-remote cleanup --apply
 
 - Claude Code 要求至少 `2.1.248`。工作机检查中心机守护进程能否启动 CLI，并通过 SDK 读取订阅。工具替换、审批和恢复由模拟模型回归测试覆盖。
 - Codex 的中心机 App Server 与工作机 Exec Server 使用同一版本。已识别的版本不一致时，在发送执行端点之前停止连接。请核对中心机 `codex --version` 和报告中的 `workerCodex`。升级 cli-remote 不会改动已安装的官方 CLI。
-- DSH 检查中心机工具配置、账号模型、HTTP MCP 和恢复能力。中心机未安装 DSH 时，综合诊断给出警告，指定 DSH 诊断会失败。
+- DSH 检查中心机工具配置、账号模型、HTTP MCP、恢复能力和余额接口。中心机未安装 DSH 时，综合诊断给出警告，指定 DSH 诊断会失败。
 - Grok Build 检查 ACP 版本、恢复能力、HTTP MCP、可拒绝的阻塞工具钩子和中心机工作目录。发行渠道与程序内部使用两套版本号，诊断按内部版本比较。
 
 报告中的 `bundled` 和 `paseo` 来自[兼容性清单](../compatibility.json)。Paseo 字段标明插件要求和测试版本，不要求在中心机安装 Paseo。

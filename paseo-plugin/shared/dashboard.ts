@@ -52,6 +52,7 @@ export const work = defineSubscription({
 export const quotaSchema = z.object({
   backend, status: z.enum(["available", "unavailable", "error"]), planLabel: z.string().optional(),
   observedAt: z.string().optional(),
+  details: z.array(z.object({ id: z.string(), label: z.string(), value: z.string() })).optional(),
   windows: z.array(z.object({
     id: z.string(), label: z.string(), remainingPct: z.number(), resetsAt: z.string().nullable().optional(),
     summary: z.boolean().optional(),

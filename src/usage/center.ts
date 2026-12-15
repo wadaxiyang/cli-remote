@@ -1,6 +1,7 @@
 import { promisify } from "node:util";
 import { spawn, execFile } from "node:child_process";
 import { join } from "node:path";
+import { dshBalance } from "../dsh/balance";
 import { home } from "../platform";
 import { createLineParser } from "../wire";
 import { serviceEnv } from "../daemon";
@@ -69,6 +70,7 @@ async function read(backend: Backend, cwd: string, controller: AbortController):
     controller.abort();
   }, 12_000);
   try {
+    if (backend === "dsh") return await dshBalance(binary, cwd, env, controller.signal);
     if (backend === "grok") {
       const { stdout } = await promisify(execFile)(binary, ["usage", "--json"], {
         cwd, env, signal: controller.signal, maxBuffer: 64 * 1024,
