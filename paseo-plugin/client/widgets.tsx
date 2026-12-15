@@ -4,6 +4,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useSubscription } from "@getpaseo/plugin/client";
 import { labels, type Backend } from "../shared/settings";
 import { quotas, type Link, type Quota } from "../shared/dashboard";
+import { useForeground } from "./health";
 import type { useWords } from "./locale";
 
 export type Colors = PluginTheme["colors"];
@@ -44,13 +45,15 @@ export function stateText(t: Texts, { state, attempts }: Link) {
 }
 
 export function useQuotas() {
+  const visible = useForeground();
   const [input, setInput] = useState({ nonce: 0, refresh: false });
   const [reports, setReports] = useState<Partial<Record<Backend, Quota>>>({});
   const subscription = useSubscription(quotas, input, row => setReports(all => ({ ...all, [row.backend]: row })));
   useEffect(() => {
+    if (!visible) return;
     const timer = setInterval(() => setInput(v => ({ nonce: v.nonce + 1, refresh: false })), 65_000);
     return () => clearInterval(timer);
-  }, []);
+  }, [visible]);
   const loading = subscription.status === "connecting" || subscription.status === "live";
   return { reports, loading, error: subscription.status === "error",
     refresh: () => setInput(v => ({ nonce: v.nonce + 1, refresh: true })) };

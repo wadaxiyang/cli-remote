@@ -5,33 +5,12 @@ import {
   type PluginComposerItemProps, type PluginPopoverProps, type PluginSidebarItemProps, type PluginSurfaceProps,
 } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { backends, connectionSettings, statusRpc, type Backend, type Connection } from "../shared/settings";
+import { backends, connectionSettings, type Backend, type Connection } from "../shared/settings";
 import { workerLinks, type Link } from "../shared/dashboard";
 import { health, remoteDraft, summaryWindows, walletTotals } from "../shared/overview";
 import { Button, Card, Detail, line, name, stateText, time, useQuotas, type Colors, type Texts } from "./widgets";
 import { useWords } from "./locale";
-
-// All surfaces on a host share the same check, including failures. Typing in a
-// composer or reopening the popover must not launch another SSH connection.
-export function useHealth(id: string, revision?: string, direct = false) {
-  const inspect = useRpc(statusRpc);
-  const query = useQuery({
-    queryKey: ["cli-remote", id, revision, "health"], enabled: revision !== undefined,
-    staleTime: 45_000, refetchInterval: 60_000, retry: false,
-    queryFn: async () => {
-      try {
-        const local = await inspect({ remote: false });
-        if (!local.host) return { worker: local };
-        try { return { worker: await inspect({ remote: true }) }; }
-        catch { return { worker: local, remoteError: true }; }
-      } catch { return { localError: true }; }
-    },
-  });
-  const { worker, localError, remoteError } = query.data ?? {};
-  return { worker, localError, remoteError, connected: !!worker?.host && !remoteError,
-    state: health(worker, localError || remoteError, direct), checked: query.dataUpdatedAt,
-    checking: query.isFetching, refresh: () => { void query.refetch({ cancelRefetch: false }); } } as const;
-}
+import { useForeground, useHealth } from "./health";
 
 type State = ReturnType<typeof health> | "disabled" | "settings";
 function label(t: Texts, state: State) {
@@ -55,7 +34,7 @@ function Indicator({ c, id, backend }: { c: Colors; id: string; backend?: Backen
   const settings = useSettings(connectionSettings);
   const ready = settings.status === "ready";
   const disabled = ready && backend && !settings.values[backend];
-  const check = useHealth(id, ready && !disabled ? settings.revision : undefined,
+  const check = useHealth(id, ready && !disabled ? settings.revision : undefined, backend ? "draft" : "sidebar",
     ready && backend === "codex" && !settings.values.codexDaemon);
   const state = disabled ? "disabled" : ready || settings.status === "loading" ? check.state : "settings";
   const text = [check.worker?.host, label(t, state)].filter(Boolean).join(" · ");
@@ -73,7 +52,7 @@ function Indicator({ c, id, backend }: { c: Colors; id: string; backend?: Backen
 export function Preflight({ host, theme }: PluginComposerItemProps) {
   const composer = useComposer();
   const backend = remoteDraft(composer.context, composer.agent.provider);
-  return backend ? <Indicator c={theme.colors} id={host.id} backend={backend} /> : null;
+  return backend ? <Indicator key={backend} c={theme.colors} id={host.id} backend={backend} /> : null;
 }
 
 export function Sidebar({ host, theme, currentScreen, openPopover }: PluginSidebarItemProps) {
@@ -82,9 +61,10 @@ export function Sidebar({ host, theme, currentScreen, openPopover }: PluginSideb
 }
 
 function useConnections(id: string, revision: string, host?: string) {
+  const visible = useForeground();
   const read = useRpc(workerLinks);
   const query = useQuery({
-    queryKey: ["cli-remote", id, revision, "links", host], enabled: !!host,
+    queryKey: ["cli-remote", id, revision, "links", host], enabled: visible && !!host,
     queryFn: () => read({}), staleTime: 5_000, refetchInterval: 15_000, retry: false,
   });
   const rows = query.isError ? [] : query.data?.connections.filter(row => row.host === host) ?? [];
@@ -114,7 +94,7 @@ function QuickPanel(props: PluginPopoverProps) {
 
 function Summary({ id, c, saved, revision }: { id: string; c: Colors; saved: Connection; revision: string }) {
   const t = useWords();
-  const check = useHealth(id, revision);
+  const check = useHealth(id, revision, "quick");
   const { worker, state } = check;
   const links = useConnections(id, revision, worker?.host);
   return <>

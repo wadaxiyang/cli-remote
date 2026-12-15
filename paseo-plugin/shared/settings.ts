@@ -67,3 +67,18 @@ export const operation = defineSubscription({
   input: z.object({ action: z.enum([...backends, "sync"]) }),
   event: resultSchema,
 });
+
+const healthView = z.enum(["sidebar", "quick", "draft", "dashboard", "paused"]);
+export type HealthView = z.infer<typeof healthView>;
+const healthEvent = z.object({
+  worker: workerSchema.optional(),
+  error: z.enum(["local", "remote"]).optional(),
+  checkedAt: z.number(),
+  checking: z.boolean(),
+});
+export type HealthEvent = z.infer<typeof healthEvent>;
+export const healthStream = defineSubscription({
+  name: "connection.health",
+  input: z.object({ view: healthView, revision: z.string().optional(), retry: z.number().int().nonnegative() }).strict(),
+  event: healthEvent,
+});

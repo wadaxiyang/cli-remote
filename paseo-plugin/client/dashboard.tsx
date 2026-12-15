@@ -15,7 +15,8 @@ import { ConnectionSettings } from "./connection-settings";
 import { useWords } from "./locale";
 import { Card, Button, Detail, line, name, time, stateText, useQuotas, type Colors, type Texts } from "./widgets";
 import { walletTotals } from "../shared/overview";
-import { useHealth, WorkerConnections } from "./overview";
+import { WorkerConnections } from "./overview";
+import { useHealth } from "./health";
 
 type Task = "sync" | "doctor";
 type Progress = SubscriptionEvent<typeof work>;
@@ -263,7 +264,7 @@ function Control({ panel, saved, revision, directory }: {
   const t = useWords();
   const c = panel.theme.colors;
   const workspaceId = "workspaceId" in panel ? panel.workspaceId : undefined;
-  const { worker, localError, remoteError, checked, checking, refresh, connected } = useHealth(panel.host.id, revision);
+  const { worker, localError, remoteError, checked, checking, refresh, connected } = useHealth(panel.host.id, revision, "dashboard");
   const enabled = backends.filter(b => saved[b]);
   const [action, setAction] = useState<Task>();
   const [progress, setProgress] = useState<Progress>();

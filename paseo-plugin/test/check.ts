@@ -1,3 +1,4 @@
+import "./health";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +11,7 @@ import {
   type ProviderConnection, type ProviderEvent, type ProviderInput,
 } from "@getpaseo/plugin/server/provider";
 import { provider } from "../index.server";
+import { healthMonitor, probe } from "../server/health";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { dashboard, maintenance } from "../server/dashboard";
 import { selections } from "../server/selections";
@@ -30,6 +32,7 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "status") {
   fs.appendFileSync(__filename+".reads",args.join(" ")+"\\n");
+  if (args[3] === "offline") process.exit(1);
   console.log(JSON.stringify({role:"worker",version:"1.2.0",host:"default",centerVersion:args[2] ? "1.3.0" : undefined,features:fs.existsSync(__filename+".legacy") ? undefined : ["backend-doctor","connections","codex-mode"]}));
 } else if (args[0] === "connections") {
   const watch = args.includes("--watch");
@@ -701,4 +704,32 @@ test("simultaneous status requests share reads without retaining stale results",
   writeFileSync(f.command + ".legacy", "");
   assert.equal((await status(c, false)).features, undefined);
   assert.equal(reads().length, 3);
+});
+
+test("each shared probe resolves the current binding once and preserves local details on SSH failure", async t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const c = connectionSchema.parse({ command: f.command });
+  const monitor = healthMonitor(() => probe(async () => c));
+  t.after(monitor.close);
+  const events: string[] = [];
+  const listen = async (e: { checking: boolean; worker?: { host?: string } }) => {
+    if (!e.checking) events.push(e.worker?.host ?? "");
+  };
+  monitor.subscribe("sidebar", listen);
+  monitor.subscribe("quick", listen);
+  const result = await monitor.refresh();
+  assert.equal(result.worker?.centerVersion, "1.3.0");
+  assert.deepEqual(events, ["default", "default"]);
+  c.host = "offline";
+  monitor.invalidate();
+  const failed = await monitor.refresh();
+  assert.equal(failed.error, "remote");
+  assert.equal(failed.worker?.host, "offline");
+  assert.equal(failed.worker?.binding, "default");
+  assert.equal(failed.worker?.centerVersion, undefined);
+  assert.deepEqual(events.slice(2), ["offline", "offline"]);
+  assert.deepEqual(readFileSync(f.command + ".reads", "utf8").trim().split("\n"), [
+    "status --json", "status --json --host default", "status --json", "status --json --host offline",
+  ]);
 });

@@ -116,11 +116,16 @@ export async function status(c: Connection, remote: boolean, env?: ProviderLaunc
   if (!result.ok) throw new Error("Cannot read worker status. Update the cli-remote executable.");
   const worker = workerSchema.parse(JSON.parse(result.output));
   const host = c.host || plan.env.CLI_REMOTE_HOST || worker.host;
-  if (!remote) return { ...worker, binding: worker.host, host };
+  const local = { ...worker, binding: worker.host, host };
+  return remote ? centerStatus(c, local, env) : local;
+}
+
+export async function centerStatus(c: Connection, local: { host?: string; binding?: string }, env?: ProviderLaunch["env"]) {
+  const { host, binding } = local;
   if (!host) throw new Error("Run cli-remote init worker --host <host> or set the center host.");
-  const check = await readStatus(plan, host, !!env);
+  const check = await readStatus(launch(c, undefined, env), host, !!env);
   if (!check.ok) throw new Error("Center unavailable. Check SSH and cli-remote on the center.");
-  return { ...workerSchema.parse(JSON.parse(check.output)), binding: worker.host, host };
+  return { ...workerSchema.parse(JSON.parse(check.output)), binding, host };
 }
 
 export function doctor(c: Connection, backend: Backend, signal?: AbortSignal, cwd?: string) {

@@ -49,7 +49,11 @@ Click **cli-remote** at the top of the sidebar for a quick view of your worker, 
 
 Open **Manage · Diagnostics & updates** or search for **Manage worker** in the Command Center without opening a project. Diagnostics run in the worker user’s home directory. The connection list covers the current Paseo daemon’s tracked projects on this center and refreshes every 15 seconds. Select a row to open the agent.
 
-In **New workspace**, selecting a Remote model shows a connection check next to the model picker. Tap to retry. This shares the sidebar’s one-minute check and never sends a prompt or blocks submission. Direct Codex mode does not require the daemon. Run project diagnostics for tool and permission checks.
+In **New workspace**, selecting a Remote model shows a connection check next to the model picker. Tap to retry. The check never sends a prompt or blocks submission. Direct Codex mode does not require the daemon. Run project diagnostics for tool and permission checks.
+
+Each Paseo daemon shares one in-memory connection check across clients. The first visible view checks immediately when the cache is empty. Idle sidebars check every five minutes. Open popovers and dashboards check every minute. Opening the popover or selecting a Remote provider requests a fresh check if the last reading is at least 30 seconds old.
+
+Failed checks retry after 15, 30 and then 60 seconds until recovery. **Check** requests a fresh reading for everyone. A check already in progress is shared. Polling stops when all clients disconnect or move to the background. Returning to the foreground checks for an expired reading. Optional quota alerts run independently.
 
 ## Dashboard and session connection
 

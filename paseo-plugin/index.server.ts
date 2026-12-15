@@ -5,10 +5,12 @@ import { isAbsolute } from "node:path";
 import { doctor, launch, status, sync } from "./server/launch";
 import { catalogKey, withCatalog } from "./server/catalog";
 import { selections } from "./server/selections";
+import { healthMonitor, probe } from "./server/health";
 import { dashboard } from "./server/dashboard";
 import {
   backends,
   connectionSettings,
+  healthStream,
   icons,
   ids,
   labels,
@@ -87,11 +89,28 @@ export default function contribute(server: PluginServerContext) {
   for (const backend of backends) {
     server.registerProvider(provider(backend, read, active));
   }
-  server.handle(statusRpc, async ({ remote }) => status(await read(), remote));
+  const monitor = healthMonitor(() => probe(read));
+  const unsubscribe = settings.subscribe(() => monitor.invalidate());
+  server.handle(healthStream, ({ view }, { push }) => {
+    if (view !== "paused") return monitor.subscribe(view, push);
+  });
+  server.handle(statusRpc, async ({ remote }) => {
+    if (!remote) return status(await read(), false);
+    // Explicit checks from Settings and the dashboard bypass the freshness window.
+    const result = await monitor.refresh();
+    if (!result.worker || result.error) throw new Error("Cannot check the worker and center. Check the CLI and SSH settings.");
+    if (!result.worker.host) throw new Error("No center configured.");
+    return result.worker;
+  });
   server.handle(operation, async ({ action }, { signal, push }) => {
     const c = await read();
     const result = action === "sync" ? await sync(c, signal) : await doctor(c, action, signal);
     if (!signal.aborted) await push(result);
   });
-  return dashboard(server, read, active);
+  const stopDashboard = dashboard(server, read, active);
+  return () => {
+    unsubscribe();
+    monitor.close();
+    stopDashboard();
+  };
 }
