@@ -19,7 +19,7 @@ cli-remote 通过 SSH 连接两台机器。**中心机**运行已登录的官方
   └──────────────────────────┘              └──────────────────────────┘
 ```
 
-[快速开始](#快速开始) · [Paseo 插件](#paseo-插件) · [接入编辑器](#接入编辑器) · [使用指南](docs/usage.md) · [安装与更新](docs/distribution.md)
+[快速开始](#快速开始) · [Wiki 命令速查](https://github.com/wadaxiyang/cli-remote/wiki/Commands-ZH) · [Paseo 插件](#paseo-插件) · [接入编辑器](#接入编辑器) · [使用指南](docs/usage.md) · [安装与更新](docs/distribution.md)
 
 ## 快速开始
 
@@ -163,6 +163,8 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 在 Agent 面板选择 **Codex (remote)**、**Claude Code (remote)**、**Grok Build (remote)** 或 **DeepSeek Harness (remote)** 新建会话。每个进程服务一个项目，客户端传入的 `cwd` 必须与进程启动目录一致。
 
 ## 日常使用
+
+[命令与参数速查](https://github.com/wadaxiyang/cli-remote/wiki/Commands-ZH) · [常见问题与排障](https://github.com/wadaxiyang/cli-remote/wiki/Troubleshooting-ZH)
 
 | 你想做什么 | 在哪里运行 | 命令 |
 | --- | --- | --- |

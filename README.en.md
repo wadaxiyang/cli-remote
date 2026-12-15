@@ -19,7 +19,7 @@ Multiple workers can share one center. Provider credentials stay on the center. 
   └──────────────────────────┘              └──────────────────────────┘
 ```
 
-[Quick start](#quick-start) · [Paseo plugin](#paseo-plugin) · [Editor setup](#editor-setup) · [Usage guide (中文)](docs/usage.md) · [Distribution (中文)](docs/distribution.md)
+[Quick start](#quick-start) · [Wiki command reference](https://github.com/wadaxiyang/cli-remote/wiki/Commands-EN) · [Paseo plugin](#paseo-plugin) · [Editor setup](#editor-setup) · [Usage guide (中文)](docs/usage.md) · [Distribution (中文)](docs/distribution.md)
 
 ## Quick start
 
@@ -161,6 +161,8 @@ For [custom agents in Zed](https://zed.dev/docs/ai/external-agents), merge the f
 Choose **Codex (remote)**, **Claude Code (remote)**, **Grok Build (remote)** or **DeepSeek Harness (remote)** in the Agent panel to start a session. Each process serves one project. The client's `cwd` must match the directory where it starts the process.
 
 ## Common commands
+
+[Commands and flags](https://github.com/wadaxiyang/cli-remote/wiki/Commands-EN) · [Troubleshooting](https://github.com/wadaxiyang/cli-remote/wiki/Troubleshooting-EN)
 
 | Task | Where | Command |
 | --- | --- | --- |
