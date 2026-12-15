@@ -1,7 +1,7 @@
 import { release, type } from "node:os";
-import { join } from "node:path";
+import { projectInstructions } from "../instructions";
 import { LOCAL } from "./names";
-import { ancestors, home, WINDOWS } from "../platform";
+import { WINDOWS } from "../platform";
 
 async function run(argv: string[], cwd: string): Promise<string> {
   try {
@@ -11,20 +11,6 @@ async function run(argv: string[], cwd: string): Promise<string> {
   } catch {
     return "";
   }
-}
-
-async function memory(cwd: string): Promise<string> {
-  const paths = [...new Set([
-    join(home, ".claude", "CLAUDE.md"),
-    ...ancestors(cwd).flatMap((d) => [join(d, "CLAUDE.md"), join(d, ".claude", "CLAUDE.md"), join(d, "CLAUDE.local.md")]),
-  ])];
-  const found = (await Promise.all(paths.map(async (p) => {
-    const f = Bun.file(p);
-    return (await f.exists()) ? `Contents of ${p}:\n\n${(await f.text()).trim()}` : "";
-  }))).filter(Boolean);
-  return found.length
-    ? `\n\n# claudeMd\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\n${found.join("\n\n")}`
-    : "";
 }
 
 async function git(cwd: string): Promise<string> {
@@ -39,9 +25,11 @@ async function git(cwd: string): Promise<string> {
   return `\n\n# gitStatus\nThis is the git status of the working directory at the start of the conversation.\nCurrent branch: ${branch}\n\nStatus:\n${changes.slice(0, 40).join("\n") || "(clean)"}\n\nRecent commits:\n${log.trim()}`;
 }
 
-/** Supplies local cwd, git status, and CLAUDE.md sections to replace Claude Code's host-side dynamic sections. */
+/** Supplies local cwd, git status, and project instruction sections to replace Claude Code's host-side dynamic sections. */
 export async function environment(cwd: string, addDirs: string[] = []): Promise<string> {
-  const [gitStatus, claudeMd] = await Promise.all([git(cwd), memory(cwd)]);
+  const { common, claude } = projectInstructions(cwd, true);
+  const gitStatus = await git(cwd);
+  const rules = [common, claude && "# claudeMd\nAdditional Claude Code instructions:\n\n" + claude].filter(Boolean);
   const extra = addDirs.length ? `\n - Additional working directories: ${addDirs.join(", ")}` : "";
   return `# Environment (cli-remote)
 This session runs through cli-remote. Your ${LOCAL.slice(0, -1).join(", ")} and ${LOCAL.at(-1)} tools execute on the user's machine, not on the machine hosting this session. Any other working directory you are told about belongs to the host; ignore it and use this one.
@@ -49,5 +37,5 @@ This session runs through cli-remote. Your ${LOCAL.slice(0, -1).join(", ")} and 
  - Is a git repository: ${gitStatus ? "yes" : "no"}
  - Platform: ${process.platform}
  - OS version: ${type()} ${release()}
- - Shell: ${WINDOWS ? "PowerShell" : "bash"}${gitStatus}${claudeMd}`;
+ - Shell: ${WINDOWS ? "PowerShell" : "bash"}${gitStatus}${rules.map(text => "\n\n" + text).join("")}`;
 }

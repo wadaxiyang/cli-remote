@@ -1,3 +1,4 @@
+import { printInstructionCheck } from "../instructions";
 import type { CodexMode } from "./permissions";
 import { linkState } from "../connections";
 import { category, logEvent } from "../logs";
@@ -41,6 +42,7 @@ export async function serve(host: string, doctor: boolean, permission?: CodexMod
         console.log(`remote: ${frame.result.userAgent?.split(" ")[0] ?? "unknown"} via ${host}`);
         console.log("transport:", process.env.CLI_REMOTE_DAEMON === "on" ? "cli-remoted" : "SSH forwarding");
         console.log(`exec-server: authenticated, ${sessions.cwd}`);
+        printInstructionCheck(sessions.cwd, "codex");
         bridge.fromClient({ id: 2, method: "account/read", params: { refreshToken: false } });
       } else if (frame.id === 2) {
         if (!frame.result.account && frame.result.requiresOpenaiAuth) return stop(new Error("run codex login on the SSH host"));

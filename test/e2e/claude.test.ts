@@ -35,6 +35,7 @@ for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted
   const marker = crypto.randomUUID();
   let workerShell = false;
   let calls = 0;
+  const rules: number[][] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(req) {
@@ -43,6 +44,9 @@ for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted
       if (!body.stream) return Response.json({ id: "msg_aux", type: "message", role: "assistant", model: body.model,
         content: [{ type: "text", text: "Fixture" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
       if (!body.tools?.length || body.output_config?.format) return stream(body.model);
+      const system = JSON.stringify(body.system ?? "");
+      rules.push(["COMMON_WORKER_RULE", "CLAUDE_WORKER_RULE", "NEW_WORKER_RULE", "CENTER_ONLY_RULE"]
+        .map(rule => system.split(rule).length - 1));
       if (++calls === 2) return stream(body.model, {
         name: "mcp__cc__Bash", input: { command: 'printf "%s" "$WORKER_TEST_MARKER"' },
       });
@@ -55,6 +59,9 @@ for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted
   });
   try {
     for (const path of [home, work, join(host, ".local/bin")]) mkdirSync(path, { recursive: true });
+    writeFileSync(join(work, "AGENTS.md"), "COMMON_WORKER_RULE");
+    if (shared) writeFileSync(join(work, "CLAUDE.md"), "@AGENTS.md\nCOMMON_WORKER_RULE\n\nCLAUDE_WORKER_RULE");
+    writeFileSync(join(host, "AGENTS.md"), "CENTER_ONLY_RULE");
     writeFileSync(ssh, `#!/bin/sh
 [ "$1" = "-T" ] && [ "$2" = ${quote(target)} ] || exit 42
 cd ${quote(host)} || exit 1
@@ -82,20 +89,28 @@ exec ${quote(cli)} "$@"
     const doctor = Bun.spawnSync([...entry, "claude", "doctor"], {
       cwd: work, env,
     });
+    expect(doctor.stdout.toString()).toContain("AGENTS.md");
+    expect(doctor.stdout.toString()).not.toContain("COMMON_WORKER_RULE");
     expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
     const expected = process.env.CLI_REMOTE_TEST_CLAUDE_VERSION ?? "2.1.341";
     expect(doctor.stdout.toString()).toContain("remote claude: " + expected);
     expect(doctor.stdout.toString()).toContain(shared ? "transport: cli-remoted" : "transport: direct SSH");
     let sessionId: string;
-    const acp = client("cc", work, env, true);
+    const acp = client("cc", work, env, true, shared ? ["--mode", "acceptEdits"] : []);
     try {
       await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
-      sessionId = (await acp.call("session/new", { cwd: work, mcpServers: [] })).sessionId;
+      const opened = await acp.call("session/new", { cwd: work, mcpServers: [] });
+      sessionId = opened.sessionId;
+      if (shared) {
+        expect(opened.configOptions.find((o: any) => o.category === "mode").currentValue).toBe("acceptEdits");
+        await acp.call("session/set_config_option", { sessionId, configId: "mode", value: "default" });
+      }
       if (shared) expect(daemonControl(host, env.PATH!, "status").stdout.toString()).toContain("running");
       const result = await acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "write worker.txt" }] });
       expect(result.stopReason).toBe("end_turn");
       expect(connections(work, env)).toMatchObject([{ backend: "cc", state: "connected", transport: shared ? "daemon" : "ssh" }]);
       expect(calls).toBe(3);
+      expect(rules[0]).toEqual([1, Number(shared), 0, 0]);
       expect(workerShell).toBeTrue();
       expect(acp.events).toContain("session/request_permission");
       expect(readFileSync(join(work, "worker.txt"), "utf8")).toBe("local write");
@@ -116,6 +131,10 @@ exec ${quote(cli)} "$@"
     } finally {
       await other.close();
     }
+    writeFileSync(join(work, "AGENTS.md"), "COMMON_WORKER_RULE\n\nNEW_WORKER_RULE");
+    if (shared) writeFileSync(join(work, "CLAUDE.md"), "@AGENTS.md\nCLAUDE_WORKER_RULE");
+    const listing = Bun.spawnSync([...entry, "sessions", "--backend", "cc", "--all", "--json"], { env, cwd: home });
+    expect(JSON.parse(listing.stdout.toString()).sessions).toContainEqual(expect.objectContaining({ sessionId, cwd: work }));
     const resumed = client("cc", work, env, false);
     try {
       await resumed.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
@@ -123,6 +142,7 @@ exec ${quote(cli)} "$@"
       expect(list.sessions.map((s: any) => s.sessionId)).toContain(sessionId);
       await resumed.call("session/load", { sessionId, cwd: work, mcpServers: [] });
       await resumed.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "write denied.txt" }] });
+      expect(rules[3]).toEqual([1, Number(shared), 1, 0]);
       expect(resumed.events).toContain("session/request_permission");
       expect(existsSync(join(work, "denied.txt"))).toBeFalse();
     } finally {

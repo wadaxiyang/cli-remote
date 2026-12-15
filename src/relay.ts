@@ -1,14 +1,16 @@
 import { spawn } from "node:child_process";
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { createConnection, createServer, type Socket } from "node:net";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { channel } from "./channel";
 import { createLineParser } from "./wire";
 
+const reviewSecret = (key: Buffer) => createHmac("sha256", key).update("dsh-review/v1").digest("hex");
+
 type Service = "exec" | "mcp";
 type Ports = { exec?: number; mcp: number };
 type Packet =
-  | { type: "ready"; ports: Ports; cwd?: string; version?: string }
+  | { type: "ready"; ports: Ports; cwd?: string; version?: string; autoReview?: boolean }
   | { type: "unavailable"; reason: "missing" | "profile" }
   | { type: "open"; id: number; service: Service }
   | { type: "data"; id: number; data: string }
@@ -86,7 +88,11 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
     sendPacket(process.stdout, key, "center", { type: "unavailable", reason: dsh.reason });
     return;
   }
+  // DSH's companion uses the existing authenticated MCP tunnel.
+  let index = 0, connected = false;
+  const reviewPort = dsh?.autoReview ? await listen("mcp") : undefined;
   const app = backend !== "codex" ? spawn(dsh?.bin ?? backend, dsh?.args ?? ["agent", "--no-leader", "stdio"], {
+    ...(reviewPort && { env: { ...process.env, CLI_REMOTE_REVIEW_PORT: String(reviewPort), CLI_REMOTE_REVIEW_SECRET: reviewSecret(key) } }),
     stdio: ["pipe", "pipe", "ignore"],
   }) : spawn("codex", ["app-server", "--stdio"], {
     env: { ...process.env, CODEX_EXEC_SERVER_URL: "none" }, stdio: ["pipe", "pipe", "inherit"],
@@ -108,10 +114,10 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
     const { guardedOutput } = await import("./grok/policy");
     mux.forward(0, guardedOutput(app, stop));
   } else mux.forward(0, app.stdout);
-  let index = 0;
   function listen(service: Service) {
     return new Promise<number>((resolve, reject) => {
       const server = createServer(socket => {
+        if (!connected) return socket.destroy();
         const id = ++index;
         mux.send({ type: "open", id, service });
         mux.bind(id, socket);
@@ -125,8 +131,9 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
     });
   }
   try {
-    const [exec, mcp] = await Promise.all([backend !== "codex" ? undefined : listen("exec"), listen("mcp")]);
-    mux.send({ type: "ready", ports: { exec, mcp }, cwd: backend !== "codex" ? process.cwd() : undefined, version: dsh?.version });
+    const [exec, mcp] = await Promise.all([backend !== "codex" ? undefined : listen("exec"), reviewPort ?? listen("mcp")]);
+    connected = true;
+    mux.send({ type: "ready", ports: { exec, mcp }, cwd: backend !== "codex" ? process.cwd() : undefined, version: dsh?.version, autoReview: backend === "grok" || dsh?.autoReview });
     await new Promise<void>(resolve => {
       if (controller.signal.aborted) resolve();
       else controller.signal.addEventListener("abort", () => resolve(), { once: true });
@@ -141,7 +148,7 @@ export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, f
     spawn: { argv: ["cli-remoted", (acp?.backend ?? "codex") + "-relay"], cwd: acp?.cwd ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
   });
   const stdin = new PassThrough(), stdout = new PassThrough();
-  return new Promise<{ stdin: Writable; stdout: Readable; ports: Ports; cwd?: string; version?: string }>((resolve, reject) => {
+  return new Promise<{ stdin: Writable; stdout: Readable; ports: Ports; cwd?: string; version?: string; autoReview?: boolean; reviewSecret: string }>((resolve, reject) => {
     function stop(error: Error) {
       reject(error);
       if (!signal.aborted) fail(error);
@@ -153,7 +160,7 @@ export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, f
         ? "DSH not installed on the center" : "DSH profile check failed. Verify the center DSH version and ACP profile."));
       if (msg.type === "ready") {
         if (!msg.ports?.mcp || (local.exec && !msg.ports.exec)) return stop(new Error("missing relay port"));
-        resolve({ stdin, stdout, ports: msg.ports, cwd: msg.cwd, version: msg.version });
+        resolve({ stdin, stdout, reviewSecret: reviewSecret(key), ports: msg.ports, cwd: msg.cwd, version: msg.version, autoReview: msg.autoReview });
       }
       else if (msg.type === "open" && ((msg.service === "exec" && local.exec) || msg.service === "mcp")) {
         mux.bind(msg.id, createConnection(local[msg.service]!, "127.0.0.1"));

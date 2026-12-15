@@ -11,12 +11,18 @@ type Session = { route: Route; transport: Http; controller: AbortController };
 // Codex ACP normalizes stdio and HTTP into config.mcp_servers. Keep the
 // original commands, environment and HTTP credentials on this worker.
 export function mcpGateway(signal: AbortSignal) {
+  let review: { secret: string; handle: (body: unknown) => Promise<unknown> } | undefined;
   const routes = new Map<string, Route>();
   const sessions = new Map<string, Session>();
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     async fetch(request) {
-      const route = routes.get(new URL(request.url).pathname);
+      const path = new URL(request.url).pathname;
+      if (path === "/dsh-review" && review && request.method === "POST" &&
+          request.headers.get("x-cli-remote-token") === review.secret) {
+        return Response.json(await review.handle(await request.json()));
+      }
+      const route = routes.get(path);
       if (!route || request.headers.get("x-cli-remote-token") !== route.secret) return new Response(null, { status: 403 });
       const id = request.headers.get("mcp-session-id");
       if (id) {
@@ -83,5 +89,7 @@ export function mcpGateway(signal: AbortSignal) {
       return [name, expose(remotePort, signal => bridge(name, config, process.cwd(), signal).instance)];
     }));
   }
-  return { port: server.port!, publish, expose };
+  return { port: server.port!, publish, expose,
+    onReview(secret: string, handle: (body: unknown) => Promise<unknown>) { review = { secret, handle }; },
+  };
 }

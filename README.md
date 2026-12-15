@@ -85,6 +85,10 @@ cli-remote init worker --host devbox
 
 守护模式下，完整检查结果应包含 `transport: cli-remoted`。Codex 还会在工作机实际运行沙箱命令。若系统拒绝执行，请查看[沙箱诊断](docs/distribution.md#沙箱诊断)。受信任项目可显式使用 `cli-remote codex --daemon --full-access`。这会关闭该会话的 Codex 沙箱和命令审批。[权限模式与会话切换](docs/usage.md#codex-权限)
 
+### 项目指令
+
+在工作机的项目根目录写一份 `AGENTS.md`，四个 ACP 后端都能使用。Claude Code 还会读取 `CLAUDE.md`，只需在里面补充 Claude 专属规则。运行 `cli-remote doctor` 可查看当前目录匹配的文件和加载方式。[目录范围、去重与会话恢复](docs/usage.md#工作机项目指令)
+
 ### 查看机器与绑定
 
 在任一端运行 `cli-remote status`。工作机会显示绑定的 SSH 地址、中心机名称、版本和守护进程状态。中心机会列出已登记的工作机、活跃连接数、等待重连的实例数和最近联系时间。
@@ -112,6 +116,8 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)**、**Codex (Remote)**、**Grok Build (Remote)** 或 **DeepSeek Harness (Remote)**。四个后端默认使用守护模式。
 
 新建会话时，打开模型选择器即可查看各远程后端的模型和可用的思考强度。可以先选模型，再选工作机项目。首次读取需要连接中心机，后续由 Paseo 缓存。[模型选择与排查](docs/usage.md#模型与思考强度)
+
+在插件设置中为四个后端分别选择[新会话默认权限](docs/usage.md#会话权限)，也可以在 Paseo 的权限选择器里单独切换。从 CLI v0.1.11 和插件 v1.1.8 起，Grok 和 DSH 的新会话默认开启 Auto，恢复会话时沿用上次选择的权限。官方审查可能消耗额外额度。使用原生[导入会话](docs/usage.md#导入工作机会话)可以找回本工作机的 Remote 历史。
 
 点击侧栏顶部的 **cli-remote**，不用打开项目就能查看中心机状态、活跃连接、剩余额度与余额。进入 **工作机管理** 可以诊断、同步和维护工作机。新建工作区时选中 Remote 模型，输入框旁会显示中心机连接状态。[状态灯与预检](docs/usage.md#侧栏与工作机管理)
 
@@ -159,6 +165,7 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 | 你想做什么 | 在哪里运行 | 命令 |
 | --- | --- | --- |
 | 诊断各后端与当前机器环境 | 任一端 | `cli-remote doctor` |
+| 列出当前项目或全部本机项目的会话 | 工作机 | `cli-remote sessions` 或 `cli-remote sessions --all` |
 | 持续查看当前项目的连接变化 | 工作机 | `cli-remote connections --json --watch` |
 | 查看最近 50 条本机事件 | 任一端 | `cli-remote logs` |
 | 预览可清理的缓存和残留进程 | 任一端 | `cli-remote cleanup` |

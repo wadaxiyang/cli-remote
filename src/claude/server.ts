@@ -1,3 +1,4 @@
+import { printInstructionCheck } from "../instructions";
 import { category, logEvent } from "../logs";
 import acpPkg from "@agentclientprotocol/claude-agent-acp/package.json";
 import pkg from "../../package.json";
@@ -27,6 +28,7 @@ export async function doctor(target: string) {
   console.log(`remote claude: ${probe.claude}`);
   if (probe.root) console.log(`remote user: root (${probe.sandbox ? "IS_SANDBOX=1" : "bypassPermissions disabled"})`);
   console.log(`daemon: ${probe.version ? `${probe.version} (${probe.ms}ms)` : "disabled"}`);
+  printInstructionCheck(process.cwd(), "cc");
   console.log("ok");
 }
 

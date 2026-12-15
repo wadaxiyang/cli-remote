@@ -15,6 +15,7 @@ export function client(backend: "cc" | "codex" | "grok" | "dsh", work: string, e
   let log = "";
   const pending = new Map<number, (reply: Frame) => void>();
   const events: string[] = [];
+  const messages: string[] = [];
   child.stderr.on("data", c => { log += c; });
   const send = (message: Frame) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
   const exited = new Promise<void>(resolve => child.on("close", () => {
@@ -25,6 +26,9 @@ export function client(backend: "cc" | "codex" | "grok" | "dsh", work: string, e
     const msg = JSON.parse(line);
     if (!msg.method) return pending.get(msg.id)?.(msg);
     events.push(msg.method);
+    const update = msg.params?.update;
+    if (msg.method === "session/update" && ["agent_message_chunk", "user_message_chunk"].includes(update?.sessionUpdate) &&
+        update.content?.type === "text") messages.push(update.content.text);
     if (msg.method === "session/request_permission") {
       const opt = msg.params.options.find((o: any) => o.kind === "allow_once");
       send({ id: msg.id, result: { outcome: approve && opt ?
@@ -42,7 +46,7 @@ export function client(backend: "cc" | "codex" | "grok" | "dsh", work: string, e
     if (reply.error) throw new Error(JSON.stringify(reply.error) + log);
     return reply.result;
   }
-  return { call, events, send, close: async () => {
+  return { call, events, messages, send, close: async () => {
     child.stdin.end();
     const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
     await exited;

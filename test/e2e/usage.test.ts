@@ -131,7 +131,7 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
     expect(project.code, project.err).toBe(0);
     const single = JSON.parse(project.out);
     expect(single.upstreams.map((row: any) => row.backend)).toEqual(["cc"]);
-    expect(single.checks.map((c: any) => c.name)).toEqual(["ssh", "daemon", "cc", "cc account", "cc version"]);
+    expect(single.checks.map((c: any) => c.name)).toEqual(["cc instructions", "ssh", "daemon", "cc", "cc account", "cc version"]);
     writeFileSync(join(host, "signed-out"), "");
     const logout = await run(worker, "dsh", "--refresh", "--json");
     expect(logout.code).toBe(1);

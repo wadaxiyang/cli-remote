@@ -9,8 +9,9 @@ export function requireGrok(init: InitializeResponse, cwd: string) {
   }
 }
 
-export function grokProfile(instructions: string) {
+export function grokProfile(instructions: string, autoMode: boolean) {
   return {
+    autoMode, yoloMode: false,
     "x.ai/hooks": { PreToolUse: [{ hookCallbackIds: ["cli-remote"] }] },
     agentProfile: { name: "cli-remote", description: instructions, injectDefaultTools: false,
       discoverSkills: false, inheritSkills: false, agentsMd: false,

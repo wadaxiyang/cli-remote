@@ -146,6 +146,23 @@ function Form({ theme, saved, saving, saveError, save }: FormProps) {
             hint={t("Reconnect after SSH interruptions. Turning this off uses SSH reverse forwarding. Claude, Grok and DSH always use the daemon.", "开启后 SSH 中断可重连。关闭后使用 SSH 反向转发。Claude、Grok 和 DSH 始终使用守护进程。")}
             onValueChange={(codexDaemon) => setDraft((d) => ({ ...d, codexDaemon }))}
           />
+          <SettingsSelect<Connection["ccMode"]>
+            label={t("Default Claude permissions", "Claude 默认权限")}
+            disabled={!draft.cc}
+            value={draft.ccMode}
+            options={[
+              { value: "upstream", label: t("Claude default", "沿用 Claude 默认值") },
+              { value: "default", label: t("Manual", "手动审批") },
+              { value: "acceptEdits", label: t("Accept edits", "自动接受编辑") },
+              { value: "auto", label: t("Auto review", "自动审查") },
+              { value: "plan", label: t("Plan", "计划模式") },
+              { value: "bypassPermissions", label: t("Bypass permissions", "跳过审批") },
+            ]}
+            onValueChange={ccMode => setDraft(d => ({ ...d, ccMode }))}
+            hint={draft.ccMode === "bypassPermissions"
+              ? t("Claude may execute commands and edit files without asking.", "Claude 可直接执行命令和修改文件。")
+              : t("Available modes depend on Claude policy and model.", "实际可用模式受 Claude 策略和模型限制。")}
+          />
           <SettingsSelect<Connection["codexMode"]>
             label={t("Default Codex permissions", "Codex 默认权限")}
             disabled={!draft.codex}
@@ -163,6 +180,28 @@ function Form({ theme, saved, saving, saveError, save }: FormProps) {
                 "保存后，此工作机的新 Codex 会话默认关闭沙箱和命令审批，可访问当前用户的所有文件和网络。")
               : t("Applies to new Codex sessions on this worker. A session can select another mode.", "作为本工作机新会话的默认值，单个会话可另选权限。")}
           />
+          {(["grok", "dsh"] as const).map(backend => {
+            const field = `${backend}Mode` as const;
+            return <SettingsSelect<Connection[typeof field]> key={field}
+              label={backend === "dsh" ? t("Default DSH permissions", "DSH 默认权限") : t("Default Grok permissions", "Grok 默认权限")}
+              disabled={!draft[backend]}
+              value={draft[field]}
+              options={[
+                { value: "manual", label: t("Manual", "手动审批") },
+                { value: "accept-edits", label: t("Accept edits", "自动接受项目编辑") },
+                { value: "auto", label: backend === "dsh" ? t("Auto review (experimental)", "自动审查（实验性）") : t("Auto review (Grok)", "自动审查（Grok）") },
+                { value: "full-access", label: t("Full access", "完全访问") },
+              ]}
+              onValueChange={value => setDraft(d => ({ ...d, [field]: value }))}
+              hint={draft[field] === "full-access"
+                ? t("Worker files, shell and external MCP tools run without approval.", "工作机文件、命令和外部 MCP 工具均免审批。")
+                : draft[field] === "auto" && backend === "dsh"
+                  ? t("DSH review uses additional tokens. If unavailable, worker rules apply.", "DSH 官方审查会额外消耗 Token。未提供时使用工作机规则。")
+                  : draft[field] === "auto"
+                    ? t("Grok Auto may use additional tokens. Unverified calls require approval.", "Grok 官方审查可能额外消耗 Token。无法确认的调用需要手动审批。")
+                    : t("Applies to new sessions. Worker rules do not provide a sandbox.", "仅影响新会话。工作机审批规则不提供系统沙箱。")}
+            />;
+          })}
           <SettingsSwitch
             label={t("Quota alerts", "额度预警")}
             hint={t("Check every five minutes and notify on low or exhausted windows. Shared by this worker.", "每五分钟检查一次，额度不足或耗尽时通知。设置由工作机共享。")}
@@ -180,7 +219,8 @@ function Form({ theme, saved, saving, saveError, save }: FormProps) {
             hint={t("Changes apply to new sessions on this worker.", "仅影响此工作机上的新会话。")}
             error={saveError}
             actionLabel={saving ? t("Saving…", "保存中…")
-              : draft.codexMode === "full-access" && saved.codexMode !== "full-access"
+              : (draft.ccMode === "bypassPermissions" && saved.ccMode !== "bypassPermissions") ||
+                (["codexMode", "grokMode", "dshMode"] as const).some(k => draft[k] === "full-access" && saved[k] !== "full-access")
                 ? t("Confirm full access", "确认默认完全访问") : t("Save", "保存")}
             disabled={!dirty || !parsed.success || saving || active !== null}
             onPress={() => parsed.success && void save(parsed.data)}

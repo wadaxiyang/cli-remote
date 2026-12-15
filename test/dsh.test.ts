@@ -23,7 +23,7 @@ test("DSH validates the composed profile before starting ACP", async () => {
       writeFileSync(bin, `#!/bin/sh
 if [ "$1" = --version ]; then echo 0.3.0-rc.2; exit 0; fi
 [ "$5" = --dump-config ] || exit 1
-${dump}
+{ ${dump}; } | sed -e '/^- insert:/d' -e 's/^    - id:/- id:/' -e 's/^      name:/  name:/'
 `, { mode: 0o700 });
       return prepare(dir, { PATH: "/usr/bin:/bin" }, bin);
     };

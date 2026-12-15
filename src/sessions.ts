@@ -1,5 +1,9 @@
-import { appendFileSync, existsSync, readdirSync } from "node:fs";
+import { appendFileSync, createReadStream, existsSync, readdirSync, readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { join } from "node:path";
+import type { WorkerMode } from "./worker-acp/permissions";
+import { shortTitle } from "./history";
+import { atomicWrite } from "./distribution/files";
 import { workspaceState } from "./platform";
 
 // Only a thread created in this workspace can be resumed. The remote
@@ -16,6 +20,40 @@ export class Sessions {
 
   owns(id: string) {
     return typeof id === "string" && /^[\w-]+$/.test(id) && existsSync(join(this.dir, id + ".jsonl"));
+  }
+
+  metadata(id: string): { title?: string; instructionHash?: string; mode?: WorkerMode } {
+    if (!this.owns(id)) return {};
+    try { return JSON.parse(readFileSync(join(this.dir, "meta", id + ".json"), "utf8")); }
+    catch { return {}; }
+  }
+
+  // Persist changes immediately, including switches made after the last turn.
+  saveMode(id: string, mode: WorkerMode) {
+    if (!this.owns(id)) throw new Error("unknown session");
+    atomicWrite(join(this.dir, "meta", id + ".json"), JSON.stringify({ ...this.metadata(id), mode }));
+  }
+
+  finish(id: string, user: string, assistant: string | undefined, hash?: string | null) {
+    if (!this.owns(id)) throw new Error("unknown session");
+    const meta = this.metadata(id);
+    if (!meta.title) meta.title = shortTitle(user);
+    if (hash !== undefined) meta.instructionHash = hash ?? undefined;
+    // DSH resumes without history. Keep visible text only. Grok replays its own transcript.
+    this.record(id, { updatedAt: new Date().toISOString(), ...(assistant !== undefined && { user, assistant }) });
+    atomicWrite(join(this.dir, "meta", id + ".json"), JSON.stringify(meta));
+  }
+
+  async *history(id: string) {
+    if (!this.owns(id)) return;
+    const reader = createInterface({ input: createReadStream(join(this.dir, id + ".jsonl")), crlfDelay: Infinity });
+    for await (const line of reader) {
+      try {
+        const turn = JSON.parse(line);
+        if (typeof turn.user === "string" && turn.user) yield { sessionUpdate: "user_message_chunk" as const, content: { type: "text" as const, text: turn.user as string } };
+        if (typeof turn.assistant === "string" && turn.assistant) yield { sessionUpdate: "agent_message_chunk" as const, content: { type: "text" as const, text: turn.assistant as string } };
+      } catch { /* incomplete append */ }
+    }
   }
 
   record(id: string, entry: object) {

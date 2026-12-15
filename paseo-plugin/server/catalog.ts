@@ -21,7 +21,7 @@ export function catalogKey(backend: Backend, read: () => Promise<Connection>): N
     // A daemon restart should reuse the same catalog for the same binding.
     const { command, args, env } = plan;
     return createHash("sha256").update(JSON.stringify([
-      "cli-remote/catalog/2", backend, command, args, worker.host, worker.workerId, worker.version,
+      "cli-remote/catalog/3", backend, command, args, worker.host, worker.workerId, worker.version,
       env.HOME, env.CLI_REMOTE_SSH, env.CLI_REMOTE_DAEMON, env.CLI_REMOTE_PIN,
       ...(backend === "cc" ? [env.CC_REMOTE_HOST, env.CC_REMOTE_SSH] : []),
       options.scope === "workspace" ? options.cwd : null,

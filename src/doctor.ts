@@ -14,6 +14,7 @@ import { assess, bundled, parseVersion, paseo, workerCodex, type Version } from 
 import { localUsage, reasons, remoteUsage, reports } from "./usage/cli";
 import { backends, type Backend } from "./backends";
 import { PROTOCOL } from "./wire";
+import { instructionCheck } from "./instructions";
 import { contact } from "./workers";
 
 const execute = promisify(execFile);
@@ -108,6 +109,7 @@ export async function doctor(args: string[]) {
   const capabilities: Partial<Record<Backend, boolean>> = {};
   let online = false, reached = false;
   if (host) {
+    for (const backend of selected) checks.push(instructionCheck(process.cwd(), backend));
     try {
       const remote = await contact(validHost(host));
       reached = true;

@@ -12,12 +12,15 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 | `patches/` | 根目录保留查询转换补丁，Bun 按锁定版本应用。 |
 | `test/*.test.ts`、`test/e2e/` | `test/claude/` 和 `test/e2e/`，适配本项目路径和命令，两个后端共享模拟 ACP 客户端和 SSH 回环环境。 |
 
+工作机项目指令由 `src/instructions.ts` 读取。Claude 在恢复时设置 SDK 的 `systemPrompt.snapshot: false`，避免旧快照覆盖本次工作机规则。升级 SDK 时用 `test/e2e/claude.test.ts` 核对新建和恢复后的实际系统提示词。Codex 保留原生加载，用 `test/e2e/codex.test.ts` 核对工作机标记只出现一次。Grok 和 DSH 的首轮传递及恢复去重见 `test/e2e/worker-acp.test.ts`。
+
 ## Paseo 插件
 
 `paseo-plugin/` 与上表采用同一 [cc-remote 源码基线](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2/paseo-plugin)。保留 MIT 声明、图标、Settings 界面、Command Center 入口、主机级配置和诊断逻辑。独立的 npm 锁文件固定开发依赖。部署不拉取 cc-remote 或其插件。
 
 - SDK 从 `@getpaseo/plugin@0.10.3` 升至 `0.21.3`。使用 [命令式 ACP Provider](https://github.com/getpaseo/paseo/blob/main/docs/plugins.md#contribute-a-provider) 分别注册四个后端，SDK 负责启动子进程和传递会话目录。移除原插件的手写 ACP 流转接。
 - 连接由 Paseo 复用。启动新项目进程前重新读取设置，现有会话保留原来的启动参数。升级 SDK 时验证启动参数是否仍按会话读取，保留四个后端的目录校验。
+- Paseo SDK 0.21.3 在[列举会话](https://github.com/getpaseo/paseo/blob/78ce8ef31e010c3aaa8045b946b644d2a57e6db1/packages/plugin/src/server/acp-internal/connection.ts#L472-L499)时将目录传给 ACP 请求，但没有传给启动进程。插件通过工作机 `sessions` 处理列表，按 SDK 的 `{version: 1, data: {sessionId}}` 返回原生句柄。恢复仍用 `runAcpProvider`。升级时核对句柄格式、`session.load` 回放、配置更新和[已导入会话过滤](https://github.com/getpaseo/paseo/blob/78ce8ef31e010c3aaa8045b946b644d2a57e6db1/packages/server/src/server/agent/import-sessions.ts#L126-L176)。`npm test` 验证离线列举、导入历史、模式切换和新会话默认值。
 - 插件 1.1.7 的自适应连接检查使用 Paseo 的 `defineSubscription`、订阅清理回调和 React Native `AppState`。升级时用两个独立客户端验证共用同一工作机缓存、设置切换、全员后台暂停和前台恢复。
 - 插件 1.1.6 通过 SDK 0.21.3 的 `addSidebarHeaderItem`、`openPopover` 和 `addScreen` 提供主机入口。新建工作区的预检由 `addComposerItem` 读取 `useComposer().agent.provider`，普通会话和其他 Provider 不显示。用隔离的 Paseo 0.21.3 Daemon、网页客户端和模拟工作机验证侧栏、管理页、手动诊断、设置和切换 Provider。窄屏测试使用浏览器，未做原生移动端验收。
 - 插件 1.1.3 的 Provider 与 Usage 共用 `icons/` 下的 SVG。主图形取自 [Lobe Icons 的 Claude、OpenAI 和 Grok](https://github.com/lobehub/lobe-icons/tree/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons)，重新排版并添加远程角标。保留 [MIT 声明](../paseo-plugin/icons/LICENSE)。Paseo 0.21.3 使用缓存目录渲染菜单，连接面板按工作区、Agent 和后端展示实时 `session.config`，关闭连接后清除。
@@ -41,9 +44,13 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 [官方 ACP](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/acp/acp) 使用 `deepseek-account`。工作机与 Grok 共用 `src/worker-acp/server.ts`。升级时核对插件名、合并配置、模型值中的账号标识和 `session/resume`，再按[验证记录](dsh.md)测试实际执行位置。Paseo 使用与其他后端同一来源的 [DeepSeek 图标](https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/deepseek.svg)，保留 MIT 许可并添加 Remote 箭头。
 
+DSH 0.3.0-rc.2 通过 Cordis 插件挂载官方实验性审查。升级时核对 `permissionPresets`、`tools/pre-execute` 顺序、MCP 工具名和参数。用 `CLI_REMOTE_TEST_DSH=/absolute/path/to/dsh bun test test/e2e/dsh-review.test.ts` 运行真实 ACP 和本地模拟模型，指定的启动器需要在隔离 HOME 下可执行。已在 Linux x64 验证源码和编译版，并用真实 Paseo SDK、编译版和 DSH 在模拟 SSH 下验证检索、导入、文本回放及权限切换。
+
 ## Grok Build
 
 `src/worker-acp/server.ts` 使用 `@agentclientprotocol/sdk@2.14.0` 的 AgentApp 和 ClientApp 对接官方 ACP。复用 `src/relay.ts`、`src/mcp/gateway.ts`、`src/sessions.ts` 和 `src/claude/tools.ts`。Paseo 复用命令式 Provider 和用量接口，Grok 额度来自 `grok usage --json`。支持范围及测试见 [Grok Build](grok.md#会话与升级)。
+
+官方 Auto 通过 [Grok ACP](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) 的 `_meta.autoMode` 启用，始终显式关闭 `yoloMode`。Grok 2.0.21 实测 `_x.ai/yolo_mode_changed` 通知无法可靠按客户端标识限定范围，因此一个 ACP 客户端同时打开多个 Grok 会话时，每个会话独立启动上游进程和中继。升级时核对 `permissionMode`、`toolUseId`、`toolInputTruncated` 和 `use_tool` 参数封装。ACP 没有单独返回分类器判定，工作机以实际 Auto 回调和后续匹配的 MCP 调用共同确认。用 `test/e2e/worker-acp.test.ts` 核对权限切换、人工审批和跨会话隔离。
 
 ## 比对上游
 

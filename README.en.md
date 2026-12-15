@@ -85,6 +85,10 @@ If you used `--lazy` and see `worker runtime: missing`, run the check again afte
 
 In daemon mode, look for `transport: cli-remoted`. Codex also runs a sandbox check on the worker. If the OS blocks it, `doctor` fails by default. For a trusted project, `cli-remote codex --daemon --full-access` explicitly disables the Codex sandbox and command approvals. Run `cli-remote doctor --backend codex --full-access` to check that mode. [Sandbox diagnostics](docs/distribution.md#沙箱诊断)
 
+### Project instructions
+
+Put shared rules in `AGENTS.md` at the project root on the worker. All four ACP backends can use it. Claude Code also reads `CLAUDE.md` for Claude-specific guidance. Run `cli-remote doctor` in the project directory to see matching files and how each backend loads them. [Directory scope, deduplication and session restore (Chinese)](docs/usage.md#工作机项目指令)
+
 ### Check machines and bindings
 
 Run `cli-remote status` on either machine. A worker shows its configured SSH destination and checks the center's hostname, version and daemon. A center lists registered workers, active connections, detached instances and the last contact time.
@@ -112,6 +116,8 @@ The CLI uses `0.x.x` and the Paseo plugin uses `1.x.x`. Each updates independent
 For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)**, **Codex (Remote)**, **Grok Build (Remote)** or **DeepSeek Harness (Remote)**. All four default to daemon mode.
 
 The model picker lists remote models and their available thinking levels before you select a project. Paseo caches the results after the first connection to the center.
+
+Set per-provider defaults in plugin settings and change individual sessions with Paseo’s permission picker. Use **Import session** to reopen Remote sessions from the same worker and center. From CLI v0.1.11 and plugin v1.1.8, Grok and DSH default to Auto and restore the last saved permission mode on import. Reviews may use additional model tokens.
 
 Click **cli-remote** at the top of the sidebar for center status, active connections, remaining usage and wallet balances. Open **Manage worker** for diagnostics, sync and maintenance without a project. Choosing a Remote provider in **New workspace** shows a connection check beside the model picker.
 
@@ -162,6 +168,7 @@ Choose **Codex (remote)**, **Claude Code (remote)**, **Grok Build (remote)** or 
 | Show DeepSeek account balances | Either | `cli-remote usage dsh` |
 | Bypass the center’s 60-second cache | Either | `cli-remote usage grok --refresh` |
 | Check all backends and the local environment | Either | `cli-remote doctor` |
+| List project history or all projects on this worker | Worker | `cli-remote sessions` or `cli-remote sessions --all` |
 | Follow connections for this project | Worker | `cli-remote connections --json --watch` |
 | Read the last 50 local events | Either | `cli-remote logs` |
 | Preview stale caches and orphaned processes | Either | `cli-remote cleanup` |
@@ -207,6 +214,6 @@ cli-remote maintains its own copy of the SSH transport, process management, and 
 | Codex CLI | [codex-acp](https://github.com/agentclientprotocol/codex-acp) connects to [OpenAI Codex](https://github.com/openai/codex). The center runs App Server and the worker runs Exec Server. See the [design notes](docs/codex.md). |
 | Claude Code | [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) and the [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) handle sessions and tool dispatch. See the [upstream tracking notes](docs/upstream.md). |
 | Grok Build | [Grok Build](https://github.com/xai-org/grok-build) runs its official ACP agent on the center. The worker serves MCP tools through the encrypted daemon channel. [Integration notes (中文)](docs/grok.md). |
-| DeepSeek Harness | [Official ACP](https://github.com/deepseek-ai/deepseek-harness) uses the center’s DeepSeek account and the same worker MCP bridge as Grok. Context resumes without transcript replay. |
+| DeepSeek Harness | [Official ACP](https://github.com/deepseek-ai/deepseek-harness) uses the center’s DeepSeek account and the same worker MCP bridge as Grok. The worker replays saved text on import. |
 
 [MIT License](LICENSE)

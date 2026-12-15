@@ -40,13 +40,17 @@ export function nodeId() {
   return z.uuidv4().parse(readFileSync(file, "utf8").trim());
 }
 
+export function workspaceId(host: string, machine: string, project: string) {
+  return createHash("sha256").update(JSON.stringify(["uuid", host, machine, project])).digest("hex");
+}
+
 export function workspaceState(backend: "codex" | "cc" | "grok" | "dsh", host: string, cwd: string, machine?: string,
   state = process.env.XDG_STATE_HOME || join(home, ".local/state")) {
   if (!isAbsolute(cwd) || !statSync(cwd).isDirectory()) throw new Error("invalid project directory");
   const project = realpathSync(cwd);
   const path = (parts: string[]) => join(state, "cli-remote", backend,
     createHash("sha256").update(JSON.stringify(parts)).digest("hex"));
-  const dir = path(["uuid", host, machine ?? nodeId(), project]);
+  const dir = join(state, "cli-remote", backend, workspaceId(host, machine ?? nodeId(), project));
   // Adopt only the exact local pre-UUID workspace, never a directory on the
   // center, another project, or a symlink. Never merge two existing histories.
   if (!machine && !existsSync(dir)) {
@@ -56,5 +60,10 @@ export function workspaceState(backend: "codex" | "cc" | "grok" | "dsh", host: s
     } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
   }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Only the directory is needed to rediscover this scope. Never trust it
+  // without checking the UUID, current SSH target and canonical path again.
+  const marker = join(dir, ".project");
+  try { writeFileSync(marker, project, { mode: 0o600, flag: "wx" }); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
   return dir;
 }

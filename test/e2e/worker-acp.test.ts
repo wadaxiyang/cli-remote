@@ -19,13 +19,16 @@ test(backend + " uses worker MCP, guards center tools, scopes history, forwards 
     mkdirSync(join(center, ".local/bin"), { recursive: true });
     mkdirSync(work);
     mkdirSync(other);
+    writeFileSync(join(work, "AGENTS.md"), "WORKER_RULE_V1");
+    writeFileSync(join(center, "AGENTS.md"), "CENTER_ONLY_RULE");
+    const counts = () => readFileSync(join(center, "rule-counts"), "utf8").trim().split("\n").map(row => JSON.parse(row));
     writeFileSync(join(work, "marker"), "worker-data");
     writeFileSync(join(center, ".local/bin", backend), `#!/bin/sh
 if [ "${backend}" = dsh ]; then
   if [ "$1" = --version ]; then echo "0.3.0-rc.2"; exit 0; fi
   [ "$1 $2 $3" = "--profile acp --patch" ] || exit 1
   if [ "$5" = --dump-config ]; then
-    cat "$4"
+    sed -e '/^- insert:/d' -e 's/^    - id:/- id:/' -e 's/^      name:/  name:/' "$4"
     if [ -e "$HOME/bad-profile" ]; then echo "- id: tool-new"; fi
     exit 0
   fi
@@ -53,17 +56,20 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     const wrapper = join(dir, "transport");
     writeFileSync(wrapper, `#!/bin/sh\necho $$ > ${quote(pid)}\nexec ${env.CLI_REMOTE_SSH} "$@"\n`, { mode: 0o700 });
     env.CLI_REMOTE_SSH = wrapper;
-    const open = async (root: string, approve: boolean) => {
+    const open = async (root: string, approve: boolean, args: string[] = []) => {
       await peer?.close();
-      peer = client(backend, root, env, approve);
+      peer = client(backend, root, env, approve, args);
       await peer.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
       return peer;
     };
     const params = { cwd: work, _meta: { yoloMode: true }, mcpServers: [{ name: "test", command: process.execPath,
       args: ["--no-env-file", join(import.meta.dir, "worker-mcp.ts")], env: [{ name: "FIXTURE_ID", value: "only-on-worker" }] }] };
-    const first = await open(work, true);
+    const first = await open(work, true, ["--mode", "manual"]);
     expect((await first.call("session/list", { cwd: work })).sessions).toEqual([]);
     const { sessionId, configOptions } = await first.call("session/new", params);
+    const mode = configOptions.find((o: any) => o.category === "mode");
+    expect(mode.currentValue).toBe("manual");
+    expect(mode.options.map((o: any) => o.value)).toEqual(["manual", "accept-edits", "auto", "full-access"]);
     if (backend === "dsh") {
       const value = JSON.stringify(["deepseek-account", "deepseek-flash"]);
       expect(configOptions[0].options).toEqual([{ name: "Flash", value }]);
@@ -86,24 +92,97 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     expect(readFileSync(join(work, "output.txt"), "utf8")).toBe("hello");
     expect(readFileSync(join(work, "cwd.txt"), "utf8").trim()).toBe(work);
     expect(readFileSync(join(work, "mcp-calls.txt"), "utf8").trim()).toBe("worker/only-on-worker/" + work);
+    expect(counts()).toEqual([[1, 0, 0, 0]]);
+    await first.call("session/prompt", prompt("inspect"));
+    expect(counts().at(-1)).toEqual([0, 0, 0, 0]);
     rmSync(join(work, "output.txt"));
     const wrong = await open(other, true);
     expect((await wrong.call("session/list", { cwd: other })).sessions).toEqual([]);
     await expect(wrong.call("session/load", { ...params, sessionId, cwd: other })).rejects.toThrow("unknown " + (backend === "grok" ? "Grok" : "DSH"));
     await expect(wrong.call("session/new", params)).rejects.toThrow("unknown " + (backend === "grok" ? "Grok" : "DSH"));
     const next = await open(work, false);
-    expect((await next.call("session/list", { cwd: work })).sessions[0].sessionId).toBe(sessionId);
-    await next.call("session/load", { ...params, sessionId });
+    const item = (await next.call("session/list", { cwd: work })).sessions[0];
+    expect(item).toMatchObject({ sessionId, title: "run", cwd: work });
+    expect(Date.parse(item.updatedAt)).toBeGreaterThan(0);
+    const listing = Bun.spawnSync([...entry, "sessions", "--all", "--json", "--backend", backend], { env, cwd: other });
+    expect(JSON.parse(listing.stdout.toString()).sessions).toEqual([{ ...item, backend }]);
+    expect((await next.call("session/load", { ...params, sessionId })).configOptions.at(-1).currentValue).toBe("manual");
+    if (backend === "dsh") expect(next.messages).toEqual(["run", "complete", "inspect"]);
     expect((await next.call("session/prompt", prompt("run"))).stopReason).toBe("cancelled");
+    expect(counts().at(-1)).toEqual([0, 0, 0, 0]);
     expect(existsSync(join(work, "output.txt"))).toBe(false);
     const pending = next.call("session/prompt", prompt("wait"));
     for (let i = 0; i < 100 && !existsSync(join(center, "waiting")); i++) await Bun.sleep(30);
+    await expect(next.call("session/set_mode", { sessionId, modeId: "full-access" })).rejects.toThrow("between turns");
     next.send({ method: "session/cancel", params: { sessionId } });
     expect((await pending).stopReason).toBe("cancelled");
-    if (backend === "dsh") {
-      const resumed = await open(work, false);
-      const result = await resumed.call("session/resume", { ...params, sessionId });
-      expect(result.configOptions).toEqual(configOptions);
+    writeFileSync(join(work, "AGENTS.md"), "WORKER_RULE_V2");
+    const resumed = await open(work, false);
+    const result = await resumed.call(backend === "dsh" ? "session/resume" : "session/load", { ...params, sessionId });
+    expect(result.configOptions).toEqual(configOptions);
+    if (backend === "dsh") expect(resumed.messages).toEqual([]);
+    await resumed.call("session/prompt", prompt("inspect"));
+    expect(counts().at(-1)).toEqual([0, 1, 0, 1]);
+    rmSync(join(work, "AGENTS.md"));
+    const cleared = await open(work, false);
+    await cleared.call("session/load", { ...params, sessionId });
+    await cleared.call("session/prompt", prompt("inspect"));
+    expect(counts().at(-1)).toEqual([0, 0, 0, 1]);
+    const change = (value: string) => cleared.call("session/set_config_option", { sessionId, configId: "mode", value });
+    await expect(change("invalid")).rejects.toThrow("unsupported");
+    const enabled = await change("full-access");
+    expect(enabled.configOptions.at(-1).currentValue).toBe("full-access");
+    expect((await cleared.call("session/prompt", prompt("run"))).stopReason).toBe("end_turn");
+    expect(cleared.events).not.toContain("session/request_permission");
+    // Both import and native resume use the session's last selection, even
+    // before another turn has run and despite a different startup preference.
+    const load = async (expected: string) => {
+      const peer = await open(work, false, ["--mode", "accept-edits"]);
+      const result = await peer.call(backend === "dsh" ? "session/resume" : "session/load", { ...params, sessionId });
+      expect(result.configOptions.at(-1).currentValue).toBe(expected);
+      return peer;
+    };
+    const full = await load("full-access");
+    await full.call("session/set_mode", { sessionId, modeId: "manual" });
+    const manual = await load("manual");
+    expect((await manual.call("session/prompt", prompt("run"))).stopReason).toBe("cancelled");
+    expect(manual.events).toContain("session/request_permission");
+    const metadata = [...new Bun.Glob(".local/state/cli-remote/" + backend + "/*/meta/" + sessionId + ".json")
+      .scanSync({ cwd: work, absolute: true, dot: true })];
+    expect(metadata).toHaveLength(1);
+    rmSync(metadata[0]);
+    await load("auto");
+    const auto = await open(work, false);
+    const fresh = await auto.call("session/new", params);
+    expect(fresh.configOptions.at(-1).currentValue).toBe("auto");
+    if (backend === "grok") {
+      expect(mode.options[2].name).toBe("Auto review (Grok)");
+      const run = async (text: string, expected: string, count: number, id = sessionId) => {
+        const offset = auto.events.length;
+        const result = await auto.call("session/prompt", { ...prompt(text), sessionId: id });
+        expect(result.stopReason).toBe(expected);
+        expect(auto.events.slice(offset).filter(e => e === "session/request_permission")).toHaveLength(count);
+      };
+      await run("auto-read", "end_turn", 0);
+      for (const task of ["auto-ask", "auto-repeat", "auto-changed", "auto-truncated", "auto-disabled", "auto-failed"]) {
+        await run(task, "cancelled", 1);
+      }
+      writeFileSync(join(center, "second"), "");
+      const second = await auto.call("session/new", params);
+      expect(second.sessionId).not.toBe(sessionId);
+      await auto.call("session/set_mode", { sessionId, modeId: "manual" });
+      await run("auto-read", "cancelled", 1);
+      await run("auto-read", "end_turn", 0, second.sessionId);
+      await auto.call("session/set_config_option", { sessionId, configId: "mode", value: "auto" });
+      await run("auto-read", "end_turn", 0);
+      rmSync(join(center, "second"));
+      const again = await open(work, true, ["--mode", "auto"]);
+      const restored = await again.call("session/load", { ...params, sessionId });
+      expect(restored.configOptions.at(-1).currentValue).toBe("auto");
+      expect((await again.call("session/prompt", prompt("auto-read"))).stopReason).toBe("end_turn");
+      expect(again.events).not.toContain("session/request_permission");
+      expect((await again.call("session/prompt", prompt("auto-ask"))).stopReason).toBe("end_turn");
+      expect(again.events.filter(e => e === "session/request_permission")).toHaveLength(1);
     }
   } finally {
     try { await peer?.close(); } finally {

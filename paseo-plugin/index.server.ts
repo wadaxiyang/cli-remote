@@ -4,6 +4,7 @@ import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { isAbsolute } from "node:path";
 import { doctor, launch, status, sync } from "./server/launch";
 import { catalogKey, withCatalog } from "./server/catalog";
+import { localSessions } from "./server/sessions";
 import { selections } from "./server/selections";
 import { healthMonitor, probe } from "./server/health";
 import { dashboard } from "./server/dashboard";
@@ -53,20 +54,29 @@ export function provider(backend: Backend, read: () => Promise<Connection>, acti
       const plan = () => read().then((c) => launch(c, backend, base.env));
       const live = await plan();
       live.env.CLI_REMOTE_TRACK = "off";
-      const connection = active.track(backend, withCatalog(await acp.connect({ ...request, launch: live }), plan,
-        launch => acp.connect({ ...request, launch })));
+      const lazy = localSessions(backend, read, request, () => acp.connect({ ...request, launch: live }));
+      const connection = active.track(backend, withCatalog(lazy, plan, launch => acp.connect({ ...request, launch })));
       // The SDK retains this launch for the lifetime of a connection. Refresh
       // only when spawning a process. Existing sessions keep their own argv/env.
       let pending = Promise.resolve();
       return {
         ...connection,
         async send(input) {
-          if (input.type !== "session.open" && input.type !== "sessions") return connection.send(input);
-          const cwd = input.type === "session.open" ? input.config.cwd : input.cwd;
+          if (input.type !== "session.open") return connection.send(input);
+          const cwd = input.config.cwd;
           if (!cwd || !isAbsolute(cwd)) throw new Error("Select a project directory on the worker.");
           const dispatch = pending.then(async () => {
             Object.assign(live, await plan());
-            live.env.CLI_REMOTE_TRACK = input.type === "session.open" ? "on" : "off";
+            live.env.CLI_REMOTE_TRACK = "on";
+            if (input.persistence || input.config.mode) {
+              const i = live.args.indexOf("--mode");
+              if (i >= 0) live.args.splice(i, 2);
+            }
+            // The SDK reapplies config.mode after session/load. Keep the
+            // worker’s saved permission mode when importing these backends.
+            if (input.persistence && (backend === "grok" || backend === "dsh")) {
+              return connection.send({ ...input, config: { ...input.config, mode: undefined } });
+            }
             return connection.send(input);
           });
           pending = dispatch.catch(() => undefined);

@@ -31,6 +31,28 @@ cli-remote init worker --host devbox
 
 使用 `CLI_REMOTE_SSH="ssh -p 2222"` 可自定义 SSH 命令。Claude 在该变量未设置时读取 `CC_REMOTE_SSH`。
 
+## 工作机项目指令
+
+将通用规则写入工作机项目根目录的 `AGENTS.md` 即可，Claude Code 也能直接使用。需要给 Claude 单独补充规则时，再添加 `CLAUDE.md`。Paseo 和其他 ACP 客户端都使用会话的工作目录。Paseo 通过 cli-remote 为子 Agent 新建独立 ACP 会话时，子 Agent 也按自己的工作目录加载规则。`cc --cli` 是中心机登录入口，不经过这套适配。
+
+| 后端 | 如何加载 |
+| --- | --- |
+| Claude Code | 新建或恢复会话时，工作机将通用规则和 Claude 补充规则依次加入系统提示词。只有 `CLAUDE.md` 的项目也能继续使用。 |
+| Codex | 由官方 CLI 通过工作机执行环境原生读取。cli-remote 不重复注入，实际范围和大小限制由 Codex 配置决定。 |
+| Grok Build、DSH | 首次发消息时随工作机上下文传入。正常完成一轮后，工作机记录规则摘要。恢复会话时仅在规则变更后重新发送，全部删除时会提示旧规则已失效。 |
+
+### 目录范围与去重
+
+Claude、Grok 和 DSH 从最近的 Git 仓库根目录沿路径读到会话工作目录。每层优先使用非空的 `AGENTS.override.md`，否则使用 `AGENTS.md`，更深目录的规则优先。没有 Git 仓库时只检查当前目录。不会递归扫描子目录，也会跳过指向项目外的通用规则软链接。通用文件共用 32 KiB 的读取上限，按从根到当前目录的顺序读取。
+
+Claude 另行读取工作机的 `~/.claude/CLAUDE.md`，以及从文件系统根目录到工作目录各层的 `CLAUDE.md`、`.claude/CLAUDE.md` 和 `CLAUDE.local.md`。这些文件不占用通用规则的读取额度。指向同一文件的软链接、相同正文、复制的完整普通段落，以及单独一行指向已加载文件的 `@AGENTS.md` 引用会去重。措辞不同的规则会保留，请自行消除相互矛盾的要求。
+
+修改规则后，在 Claude、Grok 或 DSH 中新建或重新加载会话即可。普通追问和网络重连不会触发重新加载。规则会发给对应的上游，并可能留在会话历史里，请勿写入凭据。
+
+### 查看匹配结果
+
+在工作机的项目目录运行 `cli-remote doctor --backend cc --json`，查看 `cc instructions`。也可以运行 `cli-remote cc doctor`。结果列出加载方式、文件名和原始字节数，标注重复、截断或跳过的文件，不打印正文。项目指令这一项只检查本地文件，无法证明模型已收到或遵循规则。Codex 的诊断仅按默认路径预览。
+
 ## Paseo 插件
 
 按 [README](../README.md#paseo-插件) 在工作机安装插件。每台工作机各安装一次，连接到同一台 Paseo Daemon 的设备共享插件配置。中心机只需要 cli-remote 和所用的官方 CLI。
@@ -121,6 +143,41 @@ cli-remote connections --json --watch
 
 v0.1.3 及更早的工作机没有连接状态接口。升级工作机 CLI 后重新打开会话，正在运行的旧进程不会补报状态。旧版诊断按可用能力显示汇总检查或基本结果。
 
+### 会话权限
+
+在 **Settings → Plugins → cli-remote** 里分别设置四个后端的新会话默认权限。设置由同一工作机的客户端共享。新建时显式选择的权限优先，导入历史时不追加默认权限参数。切换当前会话请使用 Paseo 原生权限选择器，Grok 和 DSH 需要等当前轮结束。
+
+Claude 默认遵循上游，启动参数支持 `cli-remote cc --mode auto`，以及 `default`（手动）、`acceptEdits`、`plan` 和 `bypassPermissions`。实际可用模式由官方 ACP、账号和策略决定。Codex 见下表。
+
+从 Paseo 插件 v1.1.8 起，Grok 和 DSH 的新会话默认选择 **Auto**。已保存的权限设置继续生效。直接运行 `cli-remote grok` 或 `cli-remote dsh` 也默认开启 Auto，可用 `--mode manual` 等参数选择新会话的权限。
+
+工作机在会话创建和权限切换时保存模式。导入或恢复 Grok 和 DSH 时优先使用该会话最后保存的权限，包括手动审批和完全访问。旧会话没有记录时使用 Auto。修改新会话默认值不会覆盖历史选择。
+
+| 值 | 工作机工具如何审批 |
+| --- | --- |
+| `manual` | 每次确认。 |
+| `accept-edits` | 自动接受普通项目文件的读写和搜索。命令、项目外路径和外部 MCP 仍需确认。 |
+| `auto` | Grok 使用官方 Auto，无法确认该调用处于 Auto 时要求手动审批。DSH 优先使用官方实验性审查。 |
+| `full-access` | 工作机文件、Shell 和外部 MCP 免审批。命令拥有工作机当前用户的权限，仅用于可信项目。 |
+
+在 Paseo 选择 **Auto review (Grok)** 或运行 `cli-remote grok`。Grok 负责选择审查模型，可能产生额外的 Token 消耗。工作机仍会转交 Grok 的确认请求。[Grok 审批与回退](grok.md#官方自动审查)
+
+DSH 0.3.0-rc.2 的官方审查使用当前账号和模型，可能增加 Token 消耗。审查要求人工确认时交给客户端，技术失败时不执行该调用。未接入官方审查的 DSH 版本使用工作机规则，选择器显示 `Auto (worker rules)`。在项目中运行 `cli-remote dsh doctor` 检查实际通道。所有模式都保留中心机工具限制。工作机规则不提供系统沙箱。
+
+### 导入工作机会话
+
+打开 Paseo 的 **导入会话**，选择相应的 Remote 后端。工作区内默认只列出当前目录，首页或“显示全部目录”可查本机其他已索引项目。Paseo 会排除已在管理的活跃会话。列举读取工作机本地索引，选定记录后由 Paseo 在原项目目录通过 ACP 恢复，需要中心机在线且仍持有原生会话。
+
+```sh
+cli-remote sessions
+cli-remote sessions --all --json
+cli-remote sessions --all --backend dsh --host devbox
+```
+
+如果 CLI 能列出会话，Paseo 重启后列表却为空，先刷新对应 Remote 后端的模型列表，再重新打开导入窗口。Paseo 0.21.3 只查询已经协商会话列表能力的 Provider。
+
+索引按中心机 SSH 目标、工作机 UUID、后端和项目真实路径隔离。新版启动项目时记录路径。旧目录只有哈希时，请在原目录运行一次 `cli-remote sessions` 或打开该项目，之后全局列表也能发现。无法认领其他工作机或中心机单独创建的历史。标题优先取首条用户文本的前 100 个字符，无可用文本时显示项目名、时间和短 ID。列表含路径和标题，请注意分享范围。
+
 ### Codex 权限
 
 **只需切换一个会话时**，在 Paseo 中选中已连接的 Codex Agent，打开 **cli-remote · 会话连接**。面板自动检查当前工作区的沙箱和完全访问能力。也可以在控制面板运行 **一键诊断项目**，再找到对应的项目连接。
@@ -201,7 +258,7 @@ cli-remote codex --daemon doctor
 ```
 
 - **Claude Code** 默认由守护进程启动 ACP 会话、辅助命令和版本检查。服务不可用时会报错，`auto` 也不会回退到直连。
-- **DeepSeek Harness** 使用中心机 `dsh web` 登录的账号和官方 ACP，工作机工具逐次审批。详见[账号通道和恢复行为](dsh.md)。
+- **DeepSeek Harness** 使用中心机 `dsh web` 登录的账号和官方 ACP，工作机工具遵循[会话权限](#会话权限)。详见[账号通道和恢复行为](dsh.md)。
 - **Grok Build** 始终通过守护模式运行，模型和历史由官方 CLI 管理，文件与命令通过 MCP 在工作机执行。详见 [Grok Build](grok.md)。
 - **Codex** 默认使用 SSH 反向转发，SSH 需要允许 `-R` 并保留端口分配提示。加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on` 即可启用守护模式，仅需 SSH 标准输入输出。
 
@@ -224,7 +281,7 @@ CLI_REMOTE_DAEMON=off cli-remote cc doctor
 
 `--daemon` 优先于 `CLI_REMOTE_DAEMON`，后者优先于 `CC_REMOTE_DAEMON`。守护模式下，SSH 负责传输，守护进程启动子进程时会移除 SSH 登录上下文和 SSH Agent 套接字，无法依赖登录时的 Agent 转发。
 
-进程隔离不会关闭 Claude Code 自身的遥测，也不保证外部服务无法识别远程使用。工作机的项目路径、平台、系统版本、Shell、Git 状态、近期提交和适用的 `CLAUDE.md` 会作为上下文发送给 Claude。详见 [Claude Code 数据使用说明](https://code.claude.com/docs/en/data-usage)。
+进程隔离不会关闭 Claude Code 自身的遥测，也不保证外部服务无法识别远程使用。工作机的项目路径、平台、系统版本、Shell、Git 状态、近期提交和适用的[项目指令](#工作机项目指令)会作为上下文发送给 Claude。详见 [Claude Code 数据使用说明](https://code.claude.com/docs/en/data-usage)。
 
 ## 诊断与维护
 
@@ -276,9 +333,9 @@ cli-remote cleanup --apply
 
 **Codex** 在 `codex/<范围哈希>/` 保存线程 ID 及已完成的用户和助手文本。继续对话依赖中心机的原生线程。目前仅提供 ACP 入口，暂不支持额外目录、会话分叉或删除。为减少额外请求，cli-remote 预设会话标题并关闭提示建议。自动审批仍可能发起模型请求，具体用量取决于任务和上游行为。
 
-**DeepSeek Harness** 在 `dsh/<范围哈希>/` 记录会话 ID 和创建时间。恢复时由中心机 DSH 继续原上下文，不重放历史。
+**DeepSeek Harness** 在 `dsh/<范围哈希>/` 记录会话 ID、标题、活动时间和已完成对话的用户与助手可见文本。导入时 `session/load` 只回放本地保存的文本给客户端，不再次发给模型。`session/resume` 只恢复中心机上下文。旧消息、附件、思考过程和工具输出不会补录。
 
-**Grok Build** 在 `grok/<范围哈希>/` 记录会话 ID 和创建时间。历史由中心机 Grok 保存并在加载时回放。
+**Grok Build** 在 `grok/<范围哈希>/` 记录会话 ID、标题和活动时间。历史由中心机 Grok 保存并在加载时回放。
 
 ## Codex 的 MCP 工具
 

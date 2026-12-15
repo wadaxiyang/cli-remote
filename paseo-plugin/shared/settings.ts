@@ -9,6 +9,7 @@ export const labels = { cc: "Claude Code (Remote)", codex: "Codex (Remote)", gro
 export const ids = { cc: "cli-remote-cc", codex: "cli-remote-codex", grok: "cli-remote-grok", dsh: "cli-remote-dsh" };
 
 export const codexMode = z.enum(["upstream", "read-only", "workspace-write", "agent", "full-access"]);
+const workerMode = z.enum(["manual", "accept-edits", "auto", "full-access"]);
 export const connectionSchema = z.object({
   host: z
     .string()
@@ -33,6 +34,9 @@ export const connectionSchema = z.object({
   threshold: z.number().int().min(1).max(99).default(20),
   codexDaemon: z.boolean().default(true),
   codexMode: codexMode.default("upstream"),
+  ccMode: z.enum(["upstream", "default", "acceptEdits", "auto", "plan", "bypassPermissions"]).default("upstream"),
+  grokMode: workerMode.default("auto"),
+  dshMode: workerMode.default("auto"),
 });
 export type Connection = z.infer<typeof connectionSchema>;
 export const connectionSettings = defineSettings({

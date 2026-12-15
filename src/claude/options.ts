@@ -10,12 +10,17 @@ import { localTools, type ToolStash } from "./tools";
 type SystemPrompt = Options["systemPrompt"];
 const joinParts = (...parts: (string | undefined)[]) => parts.filter(Boolean).join("\n\n");
 
-function withEnvironment(prompt: SystemPrompt, env: string): SystemPrompt {
-  if (prompt === undefined) return { type: "preset", preset: "claude_code", excludeDynamicSections: true, append: env };
-  if (typeof prompt === "string") return joinParts(prompt, env);
-  if (Array.isArray(prompt)) return [...prompt, env];
-  if (prompt.type === "preset") return { ...prompt, excludeDynamicSections: true, append: joinParts(prompt.append, env) };
-  return { ...prompt, prompt: Array.isArray(prompt.prompt) ? [...prompt.prompt, env] : joinParts(prompt.prompt, env) };
+// Claude Code otherwise reuses the original system prompt on resume, even
+// when the worker has changed or removed its project instructions.
+function withEnvironment(prompt: SystemPrompt, env: string, resumed: boolean): SystemPrompt {
+  const snapshot = resumed ? { snapshot: false } : {};
+  if (prompt === undefined) return { type: "preset", preset: "claude_code", ...snapshot, excludeDynamicSections: true, append: env };
+  if (typeof prompt === "string" || Array.isArray(prompt)) {
+    const value = typeof prompt === "string" ? joinParts(prompt, env) : [...prompt, env];
+    return resumed ? { type: "custom", prompt: value, ...snapshot } : value;
+  }
+  if (prompt.type === "preset") return { ...prompt, ...snapshot, excludeDynamicSections: true, append: joinParts(prompt.append, env) };
+  return { ...prompt, ...snapshot, prompt: Array.isArray(prompt.prompt) ? [...prompt.prompt, env] : joinParts(prompt.prompt, env) };
 }
 
 const widenHooks = (hooks: Options["hooks"]): Options["hooks"] => hooks && Object.fromEntries(
@@ -48,7 +53,7 @@ export function remote(host: string) {
       pathToClaudeCodeExecutable: "claude",
       spawnClaudeCodeProcess: spawner(host, cwd, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }, viaDaemon, transcript ? resume : undefined, stash),
       additionalDirectories: [],
-      systemPrompt: withEnvironment(options.systemPrompt, env),
+      systemPrompt: withEnvironment(options.systemPrompt, env, !!(resume || options.continue)),
       mcpServers: { ...bridgeAll({ ...local, ...options.mcpServers }, cwd, options.abortController?.signal), cc: localTools(cwd, stash) },
       toolAliases: { ...options.toolAliases, ...Object.fromEntries(LOCAL.map((t) => [t, PREFIX + t])) },
       disallowedTools: [...(options.disallowedTools ?? []), ...REMOVED],

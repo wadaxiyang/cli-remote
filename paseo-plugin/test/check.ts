@@ -34,6 +34,11 @@ if (args[0] === "status") {
   fs.appendFileSync(__filename+".reads",args.join(" ")+"\\n");
   if (args[3] === "offline") process.exit(1);
   console.log(JSON.stringify({role:"worker",version:"1.2.0",host:"default",centerVersion:args[2] ? "1.3.0" : undefined,features:fs.existsSync(__filename+".legacy") ? undefined : ["backend-doctor","connections","codex-mode"]}));
+} else if (args[0] === "sessions") {
+  const backend=args[args.indexOf("--backend")+1];
+  const cwd=require("node:path").dirname(__filename);
+  if (!args.includes("--all") && cwd!==process.cwd()) process.exit(1);
+  console.log(JSON.stringify({sessions:[{backend,sessionId:"session-1",title:"Project notes",cwd,updatedAt:"2026-01-01T00:00:00.000Z"}]}));
 } else if (args[0] === "connections") {
   const watch = args.includes("--watch");
   if (args.join(" ") !== (watch ? "connections --json --watch --host default" : "connections --host default --json") || process.cwd() !== require("node:path").dirname(__filename)) process.exit(1);
@@ -100,8 +105,11 @@ if (args[0] === "status") {
     process.exitCode = 1;
   }
 } else {
-  let model="first", effort="low";
+  let model="first", effort="low", mode="manual";
+  if (process.env.LAUNCHES) fs.appendFileSync(process.env.LAUNCHES,JSON.stringify({args,cwd:process.cwd()})+"\\n");
   const options=()=>[
+    ...(process.env.LAUNCHES ? [{id:"mode",name:"Mode",type:"select",category:"mode",currentValue:mode,
+      options:["manual","auto","full-access"].map(value => ({ value, name:value }))}] : []),
     {id:"model",name:"Model",type:"select",category:"model",currentValue:model,
       options:[...["first","denied","second","basic"].map(value=>({value,name:value})),
         ...(process.env.ALIAS ? [{value:"default",name:process.env.ALIAS}] : [])]},
@@ -112,7 +120,15 @@ if (args[0] === "status") {
     const {id,method,params} = JSON.parse(line);
     if (id === undefined) return;
     let result = {};
-    if (method === "initialize") result = {protocolVersion:1,agentCapabilities:{}};
+    if (method === "initialize") result = {protocolVersion:1,agentCapabilities:{loadSession:true,sessionCapabilities:{list:{}}}};
+    if (method === "session/load") {
+      if(params.sessionId!=="session-1" || params.cwd!==process.cwd()) process.exit(2);
+      for(const [sessionUpdate,text] of [["user_message_chunk","Question"],["agent_message_chunk","Answer"]]) {
+        console.log(JSON.stringify({jsonrpc:"2.0",method:"session/update",params:{sessionId:params.sessionId,
+          update:{sessionUpdate,content:{type:"text",text}}}}));
+      }
+      result={configOptions:options()};
+    }
     if (method === "session/new") {
       fs.appendFileSync(process.env.TRACE,JSON.stringify({
         args, cwd:process.cwd(), requested:params.cwd, ssh:process.env.CLI_REMOTE_SSH,
@@ -128,7 +144,7 @@ if (args[0] === "status") {
       if (params.configId==="model") {
         model=params.value;
         effort=model==="first"?"low":"medium";
-      } else if (params.configId==="effort") effort=params.value;
+      } else if (params.configId==="effort") effort=params.value; else if (params.configId==="mode") mode=params.value;
       result={configOptions:options()};
     }
     console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
@@ -147,7 +163,7 @@ test("validate settings, enable only selected backends, keep Claude on the daemo
   }
   assert.equal(connectionSchema.safeParse({ command: "./project-script" }).success, false);
   assert.deepEqual(launch(settings, "cc").args, ["cc", "--daemon"]);
-  assert.deepEqual(launch(settings, "dsh").args, ["dsh", "--daemon"]);
+  assert.deepEqual(launch(settings, "dsh").args, ["dsh", "--daemon", "--mode", "auto"]);
   assert.deepEqual(launch(settings, "codex").args, ["codex", "--daemon"]);
   const direct = launch({ ...settings, codexDaemon: false }, "codex", { CLI_REMOTE_DAEMON: "on" });
   assert.deepEqual(direct.args, ["codex"]);
@@ -183,7 +199,7 @@ function request(connection: ProviderConnection, input: ProviderInput & {request
   return new Promise<ProviderEvent>((resolve, reject) => {
     const off = connection.onEvent(event => {
       if (!("requestId" in event) || event.requestId !== input.requestId) return;
-      if (event.type === "catalog" || event.type === "session.ready" || event.type === "request.completed") {
+      if (event.type === "catalog" || event.type === "sessions" || event.type === "session.ready" || event.type === "request.completed") {
         off();
         resolve(event);
       } else if (event.type === "request.failed") {
@@ -249,7 +265,11 @@ for (const backend of backends)
     await request(connection, { type: "catalog", requestId: "project", cwd: dir });
     assert.equal(events.filter(e => e.type === "session.config").length, 1);
     await assert.rejects(connection.send({ type: "catalog", requestId: "bad", cwd: "." }), /project directory/);
-    await assert.rejects(connection.send({ type: "sessions", requestId: "missing" }), /project directory/);
+    await assert.rejects(connection.send({ type: "sessions", requestId: "bad-dir", cwd: "." }), /project directory/);
+    const local = await request(connection, { type: "sessions", requestId: "scoped", cwd: dir, query: "project" });
+    assert.equal(local.type, "sessions");
+    assert.deepEqual(local.sessions, [{ persistence: { version: 1, data: { sessionId: "session-1" } },
+      title: "Project notes", cwd: dir, updatedAt: "2026-01-01T00:00:00.000Z" }]);
     const [probe, user, project] = readFileSync(trace, "utf8").trim().split("\n").map(row => JSON.parse(row));
     assert.equal(probe.cwd, probe.requested);
     assert.notEqual(probe.cwd, dir);
@@ -323,7 +343,8 @@ for (const backend of backends)
           cwd,
           requested: cwd,
           ssh: "ssh -p 2222",
-          args: [backend, "--host", i ? "second" : "first", "--daemon"],
+          args: [backend, "--host", i ? "second" : "first", "--daemon",
+            ...(backend === "grok" || backend === "dsh" ? ["--mode", "auto"] : [])],
         })),
       );
     } finally {
@@ -533,7 +554,7 @@ test("Codex permission defaults are explicit and scoped to Codex launches", () =
   for (const codexMode of ["read-only", "workspace-write", "agent", "full-access"] as const) {
     assert.deepEqual(launch({ ...c, codexMode }, "codex").args, ["codex", "--daemon", "--mode", codexMode]);
     assert.deepEqual(launch({ ...c, codexMode }, "cc").args, ["cc", "--daemon"]);
-    assert.deepEqual(launch({ ...c, codexMode }, "grok").args, ["grok", "--daemon"]);
+    assert.deepEqual(launch({ ...c, codexMode }, "grok").args, ["grok", "--daemon", "--mode", "auto"]);
   }
 });
 
@@ -732,4 +753,69 @@ test("each shared probe resolves the current binding once and preserves local de
   assert.deepEqual(readFileSync(f.command + ".reads", "utf8").trim().split("\n"), [
     "status --json", "status --json --host default", "status --json", "status --json --host offline",
   ]);
+});
+
+test("global imports use only worker metadata and do not start an ACP agent", async t => {
+  const { command, dir, cleanup } = fixture();
+  t.after(cleanup);
+  const c = connectionSchema.parse({ command, host: "offline" });
+  const connection = await provider("dsh", async () => c).connect({
+    launch: { command, args: [], env: {} }, capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION],
+  });
+  t.after(() => connection.close());
+  assert.ok(connection.capabilities.includes("session.list"));
+  const all = await request(connection, { type: "sessions", requestId: "list" });
+  assert.equal(all.type, "sessions");
+  assert.equal(all.sessions[0]?.cwd, dir);
+  const empty = await request(connection, { type: "sessions", requestId: "query", query: "absent" });
+  assert.equal(empty.type, "sessions");
+  assert.deepEqual(empty.sessions, []);
+});
+
+test("Grok and DSH default to Auto unless a worker saved a different preference", () => {
+  const existing = connectionSchema.parse({ command: process.execPath, codexMode: "read-only" });
+  const manual = connectionSchema.parse({ ...existing, grokMode: "manual", dshMode: "manual" });
+  for (const backend of ["grok", "dsh"] as const) {
+    assert.equal(existing[`${backend}Mode`], "auto");
+    assert.deepEqual(launch(existing, backend).args, [backend, "--daemon", "--mode", "auto"]);
+    assert.deepEqual(launch(manual, backend).args, [backend, "--daemon", "--mode", "manual"]);
+  }
+});
+
+test("permission preferences are validated independently", () => {
+  const c = connectionSchema.parse({ ccMode: "acceptEdits", grokMode: "auto", dshMode: "full-access" });
+  assert.equal(launch(c, "codex").args.includes("--mode"), false);
+  for (const [name, mode] of [["cc", "acceptEdits"], ["grok", "auto"], ["dsh", "full-access"]] as const)
+    assert.deepEqual(launch(c, name).args.slice(-2), ["--mode", mode]);
+  assert.equal(connectionSchema.safeParse({ dshMode: "bypassPermissions" }).success, false);
+});
+
+test("native import replays history in the original project, then uses ACP mode selection", { timeout: 15000 }, async t => {
+  const { command, dir, cleanup } = fixture();
+  t.after(cleanup);
+  const launches = join(dir, "starts");
+  const c = connectionSchema.parse({ command, dshMode: "full-access" });
+  const connection = await provider("dsh", async () => c).connect({
+    launch: { command, args: [], env: { LAUNCHES: launches, TRACE: join(dir, "trace") } },
+    capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION],
+  });
+  t.after(() => connection.close());
+  const events: ProviderEvent[] = [];
+  connection.onEvent(event => events.push(event));
+  const result = await request(connection, { type: "sessions", requestId: "list" });
+  assert.equal(result.type, "sessions");
+  assert.equal(existsSync(launches), false);
+  const { persistence, cwd } = result.sessions[0];
+  await request(connection, { type: "session.open", sessionId: "import", requestId: "open", history: "replay",
+    persistence, config: { cwd, env: {}, settings: {}, mcpServers: {}, persist: true, mode: "auto" } });
+  assert.ok(!readFileSync(launches, "utf8").includes("full-access"));
+  const replay = JSON.stringify(events.filter(e => e.type === "timeline.item"));
+  assert.match(replay, /Question/);
+  assert.match(replay, /Answer/);
+  const current = () => events.filter(e => e.type === "session.config").at(-1)?.config;
+  assert.equal(current()?.mode, "manual");
+  await request(connection, { type: "session.configure", sessionId: "import", requestId: "switch", changes: { mode: "auto" } });
+  assert.equal(current()?.mode, "auto");
+  await open(connection, dir, "new");
+  assert.ok(readFileSync(launches, "utf8").includes("full-access"));
 });

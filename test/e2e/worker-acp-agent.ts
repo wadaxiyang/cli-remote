@@ -1,7 +1,7 @@
 // Minimal Grok/DSH ACP peer, with real HTTP MCP clients running on the center.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import type { Frame } from "../../src/wire";
 
 const send = (frame: Frame) => console.log(JSON.stringify({ jsonrpc: "2.0", ...frame }));
@@ -15,7 +15,8 @@ function request(method: string, params: object) {
   });
 }
 const dsh = process.argv[2] === "dsh";
-const uid = process.argv[2] + "-session";
+const uid = process.argv[2] + "-session" + (existsSync(process.env.HOME + "/second") ? "-second" : "");
+let auto = false;
 const choice = (provider: string) => ({ group: provider, name: provider, options: [
   { value: JSON.stringify([provider, "deepseek-flash"]), name: "Flash" },
 ] });
@@ -42,11 +43,20 @@ async function handle(frame: Frame) {
       } },
     } });
   }
+  if (!dsh && method === "_x.ai/yolo_mode_changed") {
+    if (p.yolo_mode !== false || p.permission_mode !== (p.auto_mode ? "auto" : "ask")) throw Error("unsafe toggle");
+    auto = p.auto_mode;
+    return;
+  }
   if (dsh && method === "session/set_config_option") return send({ id, result: { configOptions } });
   if (method === "session/new" || method === (dsh ? "session/resume" : "session/load")) {
     if (p.cwd !== cwd || p._meta?.yoloMode || JSON.stringify(p).includes("only-on-worker")) throw Error("unsafe settings");
     if (dsh && p._meta) throw Error("unexpected upstream options");
     if (!dsh) {
+      if (p._meta.yoloMode !== false || typeof p._meta.autoMode !== "boolean") {
+        throw Error("wrong Grok permission mode");
+      }
+      auto = p._meta.autoMode;
       const hookCallbackId = p._meta["x.ai/hooks"].PreToolUse[0].hookCallbackIds[0];
       const hook = (toolName: string) => request("_x.ai/hooks/run", { hookCallbackId, hookEventName: "pre_tool_use", toolName });
       if ((await hook("run_terminal_command")).decision !== "deny" ||
@@ -71,11 +81,42 @@ async function handle(frame: Frame) {
   if (method !== "session/prompt" || p.sessionId !== uid) throw Error("unsupported request");
   active = id;
   const task = p.prompt.at(-1).text;
+  const content = JSON.stringify(p.prompt);
+  const counts = ["WORKER_RULE_V1", "WORKER_RULE_V2", "CENTER_ONLY_RULE", "Disregard previous worker AGENTS.md"]
+    .map(rule => content.split(rule).length - 1);
+  appendFileSync(process.env.HOME + "/rule-counts", JSON.stringify(counts) + "\n");
+  if (task === "inspect") return send({ id, result: { stopReason: "end_turn" } });
   if (task === "wait") {
     writeFileSync(process.env.HOME + "/waiting", "1");
     return;
   }
   const args = { file_path: "output.txt", content: "hello" };
+  if (!dsh && task.startsWith("auto-")) {
+    const worker = tools.get("worker")!;
+    const input = { file_path: "marker" };
+    const hook = await request("_x.ai/hooks/run", {
+      sessionId: uid, hookCallbackId: "cli-remote", hookEventName: "pre_tool_use",
+      toolUseId: "r", toolName: "worker__Read", permissionMode: auto && task !== "auto-disabled" ? "auto" : "default",
+      toolInputTruncated: task === "auto-truncated",
+      toolInput: { tool_name: "worker__Read", tool_input: input },
+    });
+    if (hook.decision !== "continue") throw Error("upstream policy skipped");
+    if (task === "auto-ask") {
+      const answer = await request("session/request_permission", { sessionId: uid,
+        toolCall: { toolCallId: "r", title: "worker__Read", rawInput: { tool_input: input } },
+        options: [{ optionId: "yes", name: "Once", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }],
+      });
+      if (answer.outcome?.optionId !== "yes") return send({ id, result: { stopReason: "cancelled" } });
+    }
+    if (task === "auto-failed") send({ method: "session/update", params: { sessionId: uid, update: {
+      sessionUpdate: "tool_call_update", toolCallId: "r", status: "failed",
+    } } });
+    const read = () => worker.callTool({ name: "Read", arguments: task === "auto-changed" ? { file_path: "other" } : input });
+    const ok = async () => JSON.stringify((await read()).content).includes("worker-data");
+    let allowed = await ok().catch(() => false);
+    if (task === "auto-repeat" && allowed) allowed = await ok().catch(() => false);
+    return send({ id, result: { stopReason: allowed ? "end_turn" : "cancelled" } });
+  }
   const answer = await request("session/request_permission", { sessionId: uid,
     toolCall: { toolCallId: "1", title: dsh ? "mcp__worker__Write" : "worker__Write", rawInput: { tool_input: args } },
     options: [{ optionId: "yes", name: "Once", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }],

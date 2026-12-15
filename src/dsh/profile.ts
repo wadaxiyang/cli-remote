@@ -1,3 +1,4 @@
+import review from "./review.mjs" with { type: "text" };
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -37,10 +38,24 @@ export async function prepare(cwd = process.cwd(), env: NodeJS.ProcessEnv = proc
   const args = ["--profile", "acp", "--patch", patch];
   const run = (args: string[]) => promisify(execFile)(bin, args, { cwd, env, timeout: 10000 });
   try {
-    atomicWrite(patch, Bun.YAML.stringify(overlay, null, 2));
     const version = parseVersion((await run(["--version"])).stdout);
+    // This DSH distribution ships Auto Review but does not include it in
+    // the ACP profile. Unknown versions keep the worker rules until verified.
+    const adapter = join(cwd, "cli-remote-review.mjs");
+    const enable = version === "0.3.0-rc.2";
+    if (enable) atomicWrite(adapter, review);
+    const extra = enable ? [{ insert: [
+      { id: "auto-review", name: "@deepseek-ai/dsh-experimental-auto-review" },
+      { id: "cli-remote-review", name: adapter },
+    ] }] : [];
+    atomicWrite(patch, Bun.YAML.stringify([...overlay, ...extra], null, 2));
     const { stdout } = await run([...args, "--dump-config"]);
-    if (restricted(Bun.YAML.parse(stdout) as Entry[])) return { bin, args, version };
+    const entries = Bun.YAML.parse(stdout) as Entry[];
+    if (restricted(entries)) {
+      const autoReview = enable && entries.some(e => e.id === "auto-review" &&
+        e.name === "@deepseek-ai/dsh-experimental-auto-review" && !e.disabled);
+      return { bin, args, version, autoReview };
+    }
   } catch { /* The resolved profile and CLI errors may contain center secrets. */ }
   return { reason: "profile" } as const;
 }

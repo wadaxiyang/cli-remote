@@ -10,16 +10,17 @@ const usage = `Usage: cli-remote init center
        cli-remote init worker --host <host> [--lazy]
        cli-remote status [--json [--host <host>]]
        cli-remote doctor [--host <host>] [--backend cc|codex|grok|dsh] [--codex-direct] [--codex-mode <mode> | --full-access] [--json]
+       cli-remote sessions [--host <host>] [--backend cc|codex|grok|dsh] [--all] [--json]
        cli-remote connections [--host <host>] [--json [--watch]]
        cli-remote logs [--lines <1..1000>] [--json]
        cli-remote cleanup [--apply] [--json]
        cli-remote workers [--json | remove <id>]
        cli-remote unbind
        cli-remote usage [cc|codex|grok|dsh] [--host <host>] [--json] [--refresh]
-       cli-remote dsh [--host <host>] [--daemon] [doctor]
-       cli-remote grok [--host <host>] [--daemon] [doctor]
+       cli-remote dsh [--host <host>] [--daemon] [--mode <mode>] [doctor]
+       cli-remote grok [--host <host>] [--daemon] [--mode <mode>] [doctor]
        cli-remote codex [--host <host>] [--daemon] [--mode <mode> | --full-access] [doctor]
-       cli-remote cc [--host <host>] [--daemon] [doctor]
+       cli-remote cc [--host <host>] [--daemon] [--mode <mode>] [doctor]
        cli-remote cc [--host <host>] --cli <claude arguments...>
        cli-remote update [--from <directory|https-url> | --rollback]
        cli-remote update --host <host>  (worker only, does not change the binding)
@@ -30,6 +31,8 @@ Run from the project directory. Default transport: ACP over stdio.
 "claude" is an alias for "cc". Claude ACP and doctor require cli-remoted by default.
 Set CLI_REMOTE_DAEMON=off for direct SSH diagnostics. cc --cli uses direct SSH.
 Grok requires cli-remoted. Codex defaults to SSH forwarding. Use --daemon or CLI_REMOTE_DAEMON=on to require cli-remoted.
+Grok and DSH modes: auto (default), manual, accept-edits, full-access. Restored sessions use their saved mode or auto.
+Claude modes: default, acceptEdits, plan, auto, bypassPermissions.
 Codex modes: read-only, workspace-write, agent (auto review), full-access.
 --full-access disables the Codex sandbox and command approvals for this invocation.
 Host: --host, CLI_REMOTE_HOST, configured worker center, or ~/.config/cli-remote/host.
@@ -75,10 +78,11 @@ async function main(args: string[]) {
     // Pre-0.1.8 launchers invoke this hook before activation. Worker packages are lazy.
     return;
   }
-  if (["doctor", "logs", "cleanup", "connections"].includes(backend!) && args.length === 1 && ["--help", "-h"].includes(args[0])) {
+  if (["doctor", "logs", "cleanup", "connections", "sessions"].includes(backend!) && args.length === 1 && ["--help", "-h"].includes(args[0])) {
     return console.log(usage);
   }
   if (backend === "doctor") return (await import("./doctor")).doctor(args);
+  if (backend === "sessions") return (await import("./history")).listHistory(args, host);
   if (backend === "connections") return (await import("./connections")).connections(args);
   if (backend === "logs") return logs(args);
   if (backend === "cleanup") return (await import("./cleanup")).cleanup(args);
@@ -125,6 +129,7 @@ async function main(args: string[]) {
   if (!cc && backend !== "codex" && backend !== "grok" && backend !== "dsh") fail(usage);
 
   let flag: string | undefined, permission: CodexMode | undefined;
+  let initial: string | undefined;
   let mode: "acp" | "doctor" | "shim" | "serve" = "acp";
   while (args.length) {
     const arg = args.shift()!;
@@ -133,6 +138,10 @@ async function main(args: string[]) {
     else if (arg === "--daemon") process.env.CLI_REMOTE_DAEMON = "on";
     else if (backend === "codex" && (arg === "--mode" || arg === "--full-access")) {
       permission = parseMode(arg === "--full-access" ? "full-access" : args.shift(), permission);
+    }
+    else if (arg === "--mode" && !initial) {
+      initial = args.shift() || fail("--mode requires a value");
+      if (cc && !["default", "acceptEdits", "plan", "auto", "bypassPermissions"].includes(initial)) fail("unknown Claude permission mode");
     }
     else if (arg === "doctor") mode = "doctor";
     else if (arg === "--help" || arg === "-h") return console.log(usage);
@@ -187,11 +196,14 @@ async function main(args: string[]) {
     await (await import("./distribution/release")).commitWorker(target);
   }
   if (mode === "acp") logEvent(cc ? "cc" : backend, "started");
-  if (backend === "grok" || backend === "dsh") return (await import("./worker-acp/server")).serve(backend, target, mode === "doctor");
+  if (backend === "grok" || backend === "dsh") {
+    const start = initial === undefined ? undefined : (await import("./worker-acp/permissions")).workerMode(initial);
+    return (await import("./worker-acp/server")).serve(backend, target, mode === "doctor", start);
+  }
   if (cc) {
     if (mode === "doctor") return (await import("./claude/server")).doctor(target);
     if (mode === "serve") return (await import("./claude/server")).serve(target);
-    return (await import("./claude/client")).runClaude(target);
+    return (await import("./claude/client")).runClaude(target, initial);
   }
   if (mode === "acp") (await import("./codex/client")).start(target, permission);
   else await (await import("./codex/server")).serve(target, mode === "doctor", permission);

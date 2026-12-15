@@ -18,6 +18,8 @@ for (const reconnect of [false, true]) test(reconnect
   const work = join(dir, "worker project"), home = join(dir, "worker");
   const host = join(dir, "host");
   for (const path of [work, home, host]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(work, "AGENTS.md"), "CODEX_WORKER_RULE");
+  let initialRules = 0;
   const env = {
     CLI_REMOTE_DOWNLOAD: "ssh", PASEO_AGENT_ID: "codex-agent", PASEO_WORKSPACE_ID: "test-workspace",
     HOME: home, CODEX_HOME: home, SIDE: "worker", SHELL: "/bin/bash",
@@ -37,6 +39,7 @@ for (const reconnect of [false, true]) test(reconnect
       if (!req.url.endsWith("/responses")) return new Response(null, { status: 404 });
       const body = await req.json() as any;
       const last = body.input.at(-1);
+      if (!inputs.length) initialRules = JSON.stringify(body).split("CODEX_WORKER_RULE").length - 1;
       inputs.push(last);
       if (onPrompt) {
         onPrompt();
@@ -228,6 +231,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
     }
     if (binary) expect(readFileSync(join(host, ".cli-remote/packages", codexPackage(target()).name), "utf8")).toBe("not an archive");
     expect(inputs).toHaveLength(5);
+    expect(initialRules).toBe(1);
     expect(JSON.stringify(inputs[2])).toContain("worker/worker-only/");
     expect(readFileSync(join(work, "mcp-calls.txt"), "utf8")).toBe(`worker/worker-only/${work}\n`);
     expect(existsSync(join(work, "edit-4.txt"))).toBe(false);
@@ -254,6 +258,8 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       await limited.call("session/set_mode", { sessionId, modeId: "workspace-write" });
       expect(inputs).toHaveLength(before);
     } finally { await limited.close(); }
+    const listing = Bun.spawnSync([...entry, "sessions", "--all", "--backend", "codex", "--json"], { cwd: home, env });
+    expect(JSON.parse(listing.stdout.toString()).sessions).toContainEqual(expect.objectContaining({ sessionId, cwd: work }));
     const files = [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: home, absolute: true, dot: true })];
     const transcript = files.find(f => f.endsWith(sessionId + ".jsonl"))!;
     expect(readFileSync(transcript, "utf8")).toContain("done");
