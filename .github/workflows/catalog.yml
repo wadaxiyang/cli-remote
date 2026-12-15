@@ -1,6 +1,8 @@
 name: Signed CLI recommendations
 
 on:
+  push:
+    tags: ["recommend/v*/*/*"]
   workflow_call:
     secrets:
       CLI_REMOTE_SIGNING_KEY:
@@ -21,15 +23,41 @@ permissions:
   contents: read
 
 concurrency:
-  group: cli-catalog-${{ github.ref }}
+  group: cli-catalog-${{ github.repository }}
   cancel-in-progress: false
 
-env:
-  AGENT: ${{ inputs.agent || 'all' }}
-  AGENT_VERSION: ${{ inputs.version || '' }}
-
 jobs:
+  select:
+    runs-on: ubuntu-24.04
+    outputs:
+      lite: ${{ steps.select.outputs.lite }}
+      agent: ${{ steps.select.outputs.agent }}
+      version: ${{ steps.select.outputs.version }}
+    steps:
+      - id: select
+        env:
+          AGENT: ${{ inputs.agent || 'all' }}
+          AGENT_VERSION: ${{ inputs.version || '' }}
+        run: |
+          lite="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF" == refs/tags/recommend/* ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^recommend/(v0[.][0-9]+[.][0-9]+)/(cc|grok|dsh)/([^/]+)$ ]]
+            lite="${BASH_REMATCH[1]}"
+            AGENT="${BASH_REMATCH[2]}"
+            AGENT_VERSION="${BASH_REMATCH[3]}"
+          fi
+          [[ "$GITHUB_REF_TYPE" == tag && "$lite" =~ ^v0[.][0-9]+[.][0-9]+$ ]]
+          if [[ "$AGENT" != all ]]; then
+            [[ "$AGENT_VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-(alpha|beta|rc)[.][0-9]+)?$ ]]
+          fi
+          printf 'lite=%s\nagent=%s\nversion=%s\n' "$lite" "$AGENT" "$AGENT_VERSION" >> "$GITHUB_OUTPUT"
+
   probe:
+    needs: select
+    env:
+      LITE: ${{ needs.select.outputs.lite }}
+      AGENT: ${{ needs.select.outputs.agent }}
+      AGENT_VERSION: ${{ needs.select.outputs.version }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     strategy:
@@ -38,6 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ needs.select.outputs.lite }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
@@ -47,7 +76,7 @@ jobs:
           node-version: "24"
       - name: Verify selected Lite tag and test exact payloads
         run: |
-          test "$GITHUB_REF" = "refs/tags/v$(bun -p 'require("./package.json").version')"
+          test "$LITE" = "v$(bun -p 'require("./package.json").version')"
           bun install --frozen-lockfile --ignore-scripts
           bun scripts/catalog.ts prepare
       - name: Exercise adapters, approvals and model discovery
@@ -63,13 +92,18 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: probe
+    needs: [select, probe]
+    env:
+      LITE: ${{ needs.select.outputs.lite }}
+      AGENT: ${{ needs.select.outputs.agent }}
+      AGENT_VERSION: ${{ needs.select.outputs.version }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ needs.select.outputs.lite }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
@@ -88,11 +122,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="cli-$GITHUB_REF_NAME"
-          gh release view "$GITHUB_REF_NAME" >/dev/null
+          tag="cli-$LITE"
+          gh release view "$LITE" >/dev/null
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "CLI recommendations for $GITHUB_REF_NAME" --notes "Signed center CLI recommendations. Install with cli-remote cli update."
+            gh release create "$tag" --target "$(git rev-parse HEAD)" --prerelease --latest=false \
+              --title "CLI recommendations for $LITE" --notes "Signed center CLI recommendations. Run cli-remote cli check to see recommendations."
           fi
           shopt -s nullglob
           for bundle in dist/catalog/dsh-*.tgz; do

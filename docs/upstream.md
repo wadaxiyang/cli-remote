@@ -92,7 +92,15 @@ git diff "$base" "$tip" -- src patches test paseo-plugin package.json bun.lock
 
 [签名清单工作流](../.github/workflows/catalog.yml)在 Lite 发布成功后为对应标签制作初始清单。后续只变更 Claude Code、Grok 或 DSH 推荐时，在 GitHub Actions 的 **Signed CLI recommendations** 选择目标本体的 `v0.x.x` 标签，填写单个后端和精确发行版本。工作流要求检出该标签，在两种 Linux 架构上解包、运行模拟会话与能力测试。DSH 还必须通过官方实验性 Auto Review 测试。未知 DSH 版本须先验证并更新适配代码。
 
+通过 Git 维护清单时，也可以推送带注释的标签 `recommend/v<本体版本>/<cc|grok|dsh>/<发行版本>`。例如 `recommend/v0.1.12/cc/2.1.347` 只更新 v0.1.12 的 Claude Code 推荐。工作流从指定的 Lite 发行标签检出源码，在两个平台测试目标 CLI，然后只发布该后端的签名文件。无需创建新的 Lite 发行版。推送前核对目标版本和既有清单，避免重复发布或降级。
+
 签名任务独立检出可信代码，检查候选元数据和 DSH 包摘要，不启动候选程序。Ed25519 签名覆盖用途、本体版本、平台、后端、发行版本和 SHA-256。签名清单独立保存在 `cli-v<版本>` 预发布中，不改变 Lite 的 latest。相同版本的包必须保持相同摘要。日常扫描不会直接将未经确认的新版本推给用户。Codex、更换 SDK、协议或审批适配需要发布新版 Lite。
+
+### 2026-12-15 Claude Code 2.1.347
+
+- 核对 [Claude Code v2.1.347 发布说明](https://github.com/anthropics/claude-code/releases/tag/v2.1.347) 中的 Auto 与上下文压缩改动。测试基线从 2.1.346 更新至 2.1.347，最低支持版本仍为 2.1.248。Claude ACP、Agent SDK 和补丁版本未变。
+- Linux x64 实际安装的 Claude Code 2.1.347 通过隔离 HOME 下的 OpenSSH 回环测试，覆盖直连和守护模式的工作机文件与 Shell 工具、审批允许与拒绝、项目指令和恢复。模型使用模拟响应。中心机实际账号查询通过，未进行跨物理主机的真实模型会话测试。
+- v0.1.12 中心机执行 `cli-remote cli check cc` 刷新该版本的签名推荐，再运行 `cli-remote doctor`。报告中的 `tested` 为 Lite 构建时的基线，`recommended` 随清单独立更新。
 
 ### 2026-12-15 托管安装验证
 
