@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { findSvgIconProblem } from "@getpaseo/plugin";
 import { join } from "node:path";
 import {
   PROVIDER_CAPABILITIES,
@@ -11,7 +12,8 @@ import {
 import { provider } from "../index.server";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { dashboard, maintenance } from "../server/dashboard";
-import { work, links, transferPercent, type Report } from "../shared/dashboard";
+import { selections } from "../server/selections";
+import { linkSchema, work, links, transferPercent, type Report } from "../shared/dashboard";
 import { canOfferFullAccess, confirmFullAccess } from "../shared/permissions";
 import { quotaAlerts, usageSource } from "../server/usage";
 import { backends, connectionSchema, ids } from "../shared/settings";
@@ -84,7 +86,8 @@ if (args[0] === "status") {
   let model="first", effort="low";
   const options=()=>[
     {id:"model",name:"Model",type:"select",category:"model",currentValue:model,
-      options:["first","denied","second","basic"].map(value=>({value,name:value}))},
+      options:[...["first","denied","second","basic"].map(value=>({value,name:value})),
+        ...(process.env.ALIAS ? [{value:"default",name:process.env.ALIAS}] : [])]},
     ...(model==="basic" ? [] : [{id:"effort",name:"Effort",type:"select",category:"thought_level",currentValue:effort,
       options:(model==="first"?["low"]:["medium","high"]).map(value=>({value,name:value}))}]),
   ];
@@ -211,6 +214,9 @@ for (const backend of backends)
     const global = await request(connection, { type: "catalog", requestId: "global" });
     assert.equal(global.type, "catalog");
     assert.equal(global.catalog.defaultModel, "first");
+    assert.equal(global.catalog.models[0].label, "Default (first)");
+    assert.equal(global.catalog.models[0].thinkingOptions?.[0].label, "Default (low)");
+    assert.equal(global.catalog.models[1].thinkingOptions?.[0].label, "medium");
     assert.deepEqual(global.catalog.models.map(m => [m.id, m.thinkingOptions?.map(o => o.id), m.defaultThinkingOptionId]), [
       ["first", ["low"], "low"], ["second", ["medium", "high"], "medium"], ["basic", [], undefined],
     ]);
@@ -498,4 +504,60 @@ test("full access requires a matching session and successful capability check, n
   const denied = { ...target, async setMode(mode: string) { calls.push(mode); throw new Error("denied"); } };
   await assert.rejects(confirmFullAccess(denied, report, "read-only"), /denied/);
   assert.equal(calls.length, 2);
+});
+
+test("provider and usage icons share distinct, self-contained remote marks", () => {
+  const read = async () => connectionSchema.parse({});
+  const marks = backends.map(backend => {
+    const path = provider(backend, read).icon;
+    assert.ok(typeof path === "string");
+    assert.equal(usageSource(backend, read).icon, path);
+    const svg = readFileSync(new URL("../" + path, import.meta.url), "utf8");
+    assert.equal(findSvgIconProblem(svg), null);
+    assert.match(svg, /currentColor/);
+    return svg;
+  });
+  assert.equal(new Set(marks).size, backends.length);
+});
+
+test("model aliases stay distinct from a concrete startup model", async t => {
+  const { command, dir, cleanup } = fixture();
+  t.after(cleanup);
+  for (const [backend, alias] of [["cc", "Default (Opus)"], ["grok", "Auto"]] as const) {
+    const agent = provider(backend, async () => connectionSchema.parse({ command, host: "first" }));
+    const launch = { command, args: [], env: { TRACE: join(dir, "trace"), ALIAS: alias } };
+    const connection = await agent.connect({ launch, capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION] });
+    t.after(() => connection.close());
+    const event = await request(connection, { type: "catalog", requestId: "aliases" });
+    assert.equal(event.type, "catalog");
+    assert.equal(event.catalog.models.find(m => m.id === "default")?.label, alias);
+    assert.equal(event.catalog.models[0].label, backend === "cc" ? "first" : "Default (first)");
+  }
+});
+
+test("connection panel follows live choices only for the owning workspace and agent", async t => {
+  const { command, dir, cleanup } = fixture();
+  t.after(cleanup);
+  const active = selections();
+  const agent = provider("cc", async () => connectionSchema.parse({ command, host: "first" }), active);
+  const launch = { command, args: [], env: { TRACE: join(dir, "trace") } };
+  const connection = await agent.connect({ launch, capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION] });
+  t.after(() => connection.close());
+  const row = linkSchema.parse({ id: "link", backend: "cc", workspaceId: "w", agentId: "a", host: "first",
+    workerId: "worker", version: "0.1.7", state: "connected", transport: "daemon", started: 1, changed: 1, attempts: 0 });
+  let updates = 0;
+  const watch = active.watch([row, { ...row, workspaceId: "other" }, { ...row, agentId: "other" },
+    { ...row, backend: "grok" }], () => updates++);
+  t.after(watch.stop);
+  const env = { PASEO_AGENT_ID: "a", PASEO_WORKSPACE_ID: "w" };
+  await request(connection, { type: "session.open", requestId: "start", sessionId: "s", history: "skip",
+    config: { cwd: dir, env, mcpServers: {}, settings: {}, persist: true } });
+  assert.equal(watch.snapshot()[0].effort, "low");
+  await request(connection, { type: "session.configure", requestId: "switch", sessionId: "s",
+    changes: { model: "second", thinkingOption: "high" } });
+  assert.equal(watch.snapshot()[0].model, "second");
+  assert.deepEqual(watch.snapshot().map(r => r.effort), ["high", undefined, undefined, undefined]);
+  assert.ok(updates >= 2);
+  await connection.close();
+  assert.equal(watch.snapshot()[0].model, undefined);
 });

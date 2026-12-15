@@ -21,7 +21,7 @@ export function catalogKey(backend: Backend, read: () => Promise<Connection>): N
     // A daemon restart should reuse the same catalog for the same binding.
     const { command, args, env } = plan;
     return createHash("sha256").update(JSON.stringify([
-      "cli-remote/catalog/1", backend, command, args, worker.host, worker.workerId, worker.version,
+      "cli-remote/catalog/2", backend, command, args, worker.host, worker.workerId, worker.version,
       env.HOME, env.CLI_REMOTE_SSH, env.CLI_REMOTE_DAEMON, env.CLI_REMOTE_PIN,
       ...(backend === "cc" ? [env.CC_REMOTE_HOST, env.CC_REMOTE_SSH] : []),
       options.scope === "workspace" ? options.cwd : null,
@@ -61,6 +61,15 @@ function configure(connection: ProviderConnection, input: Probe, signal: AbortSi
   });
 }
 
+// Some agents start on a concrete ID. Mark that row in the new-session
+// picker without inventing an ACP value. Grok's "default" ID means Auto,
+// which is distinct from a configured startup model.
+function startupLabels<T extends { id: string; label: string }>(rows: readonly T[], selected?: string): T[] {
+  const native = rows.find(row => row.id === "default");
+  if (!selected || selected === "default" || (native && native.label !== "Auto")) return [...rows];
+  return rows.map(row => row.id === selected ? { ...row, label: `Default (${row.label})` } : row);
+}
+
 async function discover(connection: ProviderConnection, cwd: string, signal: AbortSignal): Promise<ProviderCatalog> {
   const sessionId = "catalog";
   const initial = await configure(connection, {
@@ -69,13 +78,17 @@ async function discover(connection: ProviderConnection, cwd: string, signal: Abo
   }, signal);
   if (!initial?.models.length) throw new Error("The remote agent returned no models.");
   const models: ProviderModel[] = [];
-  for (const [index, model] of initial.models.entries()) {
+  const thinkingOptions = startupLabels(initial.thinkingOptions, initial.thinkingOption);
+  for (const [index, model] of startupLabels(initial.models, initial.model).entries()) {
     const config = model.id === initial.model ? initial : await configure(connection, {
       type: "session.configure", requestId: "model-" + index, sessionId,
       changes: { model: model.id },
     }, signal);
     if (config?.model !== model.id) continue;
-    models.push({ ...model, thinkingOptions: [...config.thinkingOptions], defaultThinkingOptionId: config.thinkingOption });
+    // A model switch can inherit the preceding effort. Only the initial
+    // selection is evidence of a concrete startup default.
+    models.push({ ...model, thinkingOptions: config === initial ? thinkingOptions : [...config.thinkingOptions],
+      defaultThinkingOptionId: config.thinkingOption });
   }
   if (!models.length) throw new Error("No selectable remote models.");
   if (initial.model && models.some(model => model.id !== initial.model)) {
@@ -84,7 +97,7 @@ async function discover(connection: ProviderConnection, cwd: string, signal: Abo
     }, signal);
   }
   return { models, defaultModel: initial.model, modes: initial.modes, defaultMode: initial.mode,
-    thinkingOptions: initial.thinkingOptions, defaultThinkingOption: initial.thinkingOption };
+    thinkingOptions, defaultThinkingOption: initial.thinkingOption };
 }
 
 type CatalogInput = Extract<ProviderInput, { type: "catalog" }>;

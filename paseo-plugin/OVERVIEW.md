@@ -28,6 +28,8 @@ Connect to the worker in Paseo. Open a project there and select **Claude Code (R
 
 You can browse remote models before selecting a project. Pick a model to see its supported thinking levels. The first lookup connects to the center and may install the worker runtime on a lazy Codex setup. Discovery uses an isolated session without sending a prompt. If a model rejects selection, it is skipped.
 
+With plugin 1.1.3 and CLI 0.1.7, a blue arrow identifies remote providers in the picker and Usage. Claude's Default rows include the model and effort when the SDK can resolve them. For concrete startup choices, Codex and Grok keep their IDs and show the default next to the selected value. Grok Auto remains separate. The picker shows the last catalog snapshot. Check Session connection for the live selection after switching models or resetting effort.
+
 Paseo caches global and project catalogs separately. Refresh providers after changing accounts on the center. To inspect the list on the worker, run `paseo provider models cli-remote-codex --thinking`, replacing the ID with `cli-remote-cc` or `cli-remote-grok` for the other providers.
 
 Under **Settings → Plugins → cli-remote**, leave **Center host** empty to use the worker's binding. Use an SSH alias in `~/.ssh/config` for a custom port or key. An explicit host only affects this plugin and does not change the saved worker binding. The executable defaults to `cli-remote` on PATH, with `~/.local/bin` and `~/.bun/bin` as fallbacks.

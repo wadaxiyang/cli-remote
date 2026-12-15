@@ -6,7 +6,7 @@ import {
 } from "@getpaseo/plugin/server/usage";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { ids, labels, type Backend, type Connection } from "../shared/settings";
+import { icons, ids, labels, type Backend, type Connection } from "../shared/settings";
 import { launch, run, status } from "./launch";
 
 const input = z.object({ key: z.string() }).strict();
@@ -126,7 +126,7 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>, a
   const source: UsageSourceRegistration = {
     id,
     label: labels[backend],
-    icon: "icon.svg",
+    icon: icons[backend],
     providers: [id],
     input,
     cacheTtlMs,

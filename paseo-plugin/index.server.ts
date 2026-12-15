@@ -4,10 +4,12 @@ import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { isAbsolute } from "node:path";
 import { doctor, launch, status, sync } from "./server/launch";
 import { catalogKey, withCatalog } from "./server/catalog";
+import { selections } from "./server/selections";
 import { dashboard } from "./server/dashboard";
 import {
   backends,
   connectionSettings,
+  icons,
   ids,
   labels,
   operation,
@@ -16,12 +18,12 @@ import {
   type Connection,
 } from "./shared/settings";
 
-export function provider(backend: Backend, read: () => Promise<Connection>): ProviderRegistration {
+export function provider(backend: Backend, read: () => Promise<Connection>, active = selections()): ProviderRegistration {
   const acp = runAcpProvider({
     id: ids[backend],
     label: labels[backend],
     description: "Use the center's login and run project tools on this worker.",
-    icon: "icon.svg",
+    icon: icons[backend],
     // Paseo resolves the static command before reading plugin settings. Use env as
     // the launcher so a custom binary outside the daemon PATH can still be selected.
     command: ["/usr/bin/env", "cli-remote", backend],
@@ -49,8 +51,8 @@ export function provider(backend: Backend, read: () => Promise<Connection>): Pro
       const plan = () => read().then((c) => launch(c, backend, base.env));
       const live = await plan();
       live.env.CLI_REMOTE_TRACK = "off";
-      const connection = withCatalog(await acp.connect({ ...request, launch: live }), plan,
-        launch => acp.connect({ ...request, launch }));
+      const connection = active.track(backend, withCatalog(await acp.connect({ ...request, launch: live }), plan,
+        launch => acp.connect({ ...request, launch })));
       // The SDK retains this launch for the lifetime of a connection. Refresh
       // only when spawning a process. Existing sessions keep their own argv/env.
       let pending = Promise.resolve();
@@ -81,8 +83,9 @@ export default function contribute(server: PluginServerContext) {
     return current.values;
   }
 
+  const active = selections();
   for (const backend of backends) {
-    server.registerProvider(provider(backend, read));
+    server.registerProvider(provider(backend, read, active));
   }
   server.handle(statusRpc, async ({ remote }) => status(await read(), remote));
   server.handle(operation, async ({ action }, { signal, push }) => {
@@ -90,5 +93,5 @@ export default function contribute(server: PluginServerContext) {
     const result = action === "sync" ? await sync(c, signal) : await doctor(c, action, signal);
     if (!signal.aborted) await push(result);
   });
-  return dashboard(server, read);
+  return dashboard(server, read, active);
 }

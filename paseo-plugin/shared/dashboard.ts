@@ -6,6 +6,7 @@ const backend = z.enum(backends);
 const workspace = z.string().min(1).max(256);
 export const linkSchema = z.object({
   id: z.string(), backend, host: z.string(), version: z.string(), workerId: z.string(),
+  model: z.string().optional(), effort: z.string().optional(),
   workspaceId: z.string().optional(), agentId: z.string().optional(),
   transport: z.enum(["daemon", "ssh"]), started: z.number(), changed: z.number(),
   state: z.enum(["connecting", "connected", "reconnecting", "failed", "closed"]),

@@ -9,6 +9,7 @@ import {
   cleanup, cleanupSchema, eventSchema, links, linkSchema, quotas, quotaSchema, recentLogs, reportSchema, work,
 } from "../shared/dashboard";
 import { doctor, launch, run, status, sync } from "./launch";
+import { selections } from "./selections";
 import { quotaAlerts, usageSource } from "./usage";
 
 type Read = () => Promise<Connection>;
@@ -47,7 +48,7 @@ export function maintenance(read: Read) {
   };
 }
 
-export function dashboard(server: PluginServerContext, read: Read) {
+export function dashboard(server: PluginServerContext, read: Read, active = selections()) {
   const alert = quotaAlerts(input => server.notifications.send(input));
   const meters = backends.map(backend => {
     const source = usageSource(backend, read, alert);
@@ -92,14 +93,22 @@ export function dashboard(server: PluginServerContext, read: Read) {
     const stop = () => { lines.close(); child.kill(); };
     signal.addEventListener("abort", stop, { once: true });
     child.on("error", stop);
+    let unsubscribe: (() => void) | undefined;
     try {
       for await (const line of lines) {
         if (signal.aborted) return;
         const rows = z.array(linkSchema).parse(JSON.parse(line).connections).filter(row =>
           row.host === host && row.agentId && row.workspaceId === workspaceId && (!agentId || row.agentId === agentId));
-        await push({ connections: rows, unavailable: false });
+        unsubscribe?.();
+        const publish = async () => {
+          if (!signal.aborted) await push({ connections: watch.snapshot(), unavailable: false });
+        };
+        const watch = active.watch(rows, () => { void publish().catch(stop); });
+        unsubscribe = watch.stop;
+        await publish();
       }
     } finally {
+      unsubscribe?.();
       signal.removeEventListener("abort", stop);
       stop();
       if (!signal.aborted) await push({ connections: [], unavailable: true });

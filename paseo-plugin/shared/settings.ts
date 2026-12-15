@@ -3,6 +3,7 @@ import { z } from "zod";
 
 export const backends = ["cc", "codex", "grok"] as const;
 export type Backend = (typeof backends)[number];
+export const icons = { cc: "icons/claude.svg", codex: "icons/codex.svg", grok: "icons/grok.svg" };
 export const labels = { cc: "Claude Code (Remote)", codex: "Codex (Remote)", grok: "Grok Build (Remote)" };
 export const ids = { cc: "cli-remote-cc", codex: "cli-remote-codex", grok: "cli-remote-grok" };
 
