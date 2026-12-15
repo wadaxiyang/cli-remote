@@ -219,6 +219,16 @@ paseo provider diagnostic cli-remote-dsh
 
 若插件显示 `disabled`，请确认 Paseo 已启用第三方插件。若出现 `ACP connection closed`，请用运行 Paseo Daemon 的用户检查 `cli-remote status`、SSH 和相应后端的 `doctor`。
 
+若更新后 Grok 无法列出模型，请在工作机以运行 Paseo Daemon 的用户执行以下命令。
+
+```sh
+cli-remote --version
+CLI_REMOTE_PIN=1 cli-remote --version
+cli-remote grok doctor
+```
+
+第一条查看已激活版本，第二条仅查看入口文件版本。Paseo 配置了自定义路径时，请用该路径执行。若已激活 v0.1.11 或更高版本，但入口仍为 v0.1.10 或更早，旧入口可能在启动 ACP 前拒绝 `--mode`。更新插件后刷新模型列表。若需要直接使用新的命令行参数，请同时[更新启动文件](distribution.md#部署)。
+
 ## 订阅额度
 
 在已初始化的中心机或工作机运行。工作机通过 SSH 查询绑定的中心机，可用 `--host` 临时指定另一台。两端都需要支持额度查询的版本，中心机需要运行新版 `cli-remoted`。即使 Codex 会话使用 SSH 直连，额度查询仍走守护进程。
@@ -302,7 +312,7 @@ cli-remote cleanup --apply
 - 工作机使用 `--backend cc|codex|grok|dsh` 可将版本、账号和执行检查限定到一个后端。`--codex-direct` 用于诊断 Codex SSH 反向转发，账号查询仍依赖中心机守护进程。
 - 有失败项时退出码为非零，其他可执行的检查仍会继续。订阅接口没有提供额度时显示警告。只安装了部分后端时，使用 `cli-remote cc doctor`、`cli-remote codex --daemon doctor`、`cli-remote grok doctor` 或 `cli-remote dsh doctor` 单独排查。
 - **日志**只读取当前用户在本机的 `~/.local/state/cli-remote/logs/`。默认显示最近 50 条，`--lines` 可选 1 到 1000。每条记录仅含 UTC 时间、版本、事件、结果和可选的错误类别。约 1 MiB 时轮换，保留上一份。不导入系统日志或厂商原始输出。
-- **清理**默认只预览。加 `--apply` 才会删除超过 7 天的废弃下载目录、断点文件、轮换日志和可确认不再使用的签名版本及 Codex 缓存。保留当前版、上一版、运行中程序、会话、机器配置和凭据。旧清单未声明 Codex 版本时保留相关缓存。中心机有活动实例、等待重连的实例或守护进程状态不明时跳过版本缓存清理。
+- **清理**默认只预览。加 `--apply` 会删除不再使用的托管版本、未预留的 Codex 安装包，以及超过 7 天的废弃下载目录、断点文件、轮换日志和旧版程序。预览和执行均显示估算大小，JSON 字段为 `reclaimableBytes`。详见[磁盘清理](distribution.md#磁盘清理)。保留当前版、上一版、运行中程序、会话、机器配置和凭据。旧清单未声明 Codex 版本时保留相关缓存。中心机有活动实例、等待重连的实例或守护进程状态不明时跳过版本缓存清理。
 - 在 Linux 上还会检查本用户创建超过 60 秒的 Codex 执行端点。只有记录、启动时间、程序和端点路径匹配且原父进程已经离开时，才会向残留的 `exec-server` 发送终止信号。进程退出后可再次清理端点目录。不会按进程名批量结束程序。
 
 ### 上游兼容性
@@ -311,15 +321,17 @@ cli-remote cleanup --apply
 
 | 状态 | 含义 |
 | --- | --- |
-| `verified` | 版本与本次发布的测试基线一致。 |
+| `verified` | 版本与本次发布的测试基线或中心机已验证的推荐一致。 |
 | `compatible` | 版本不同，当前工作机的必要探测通过。尚未覆盖完整会话流程。 |
 | `untested` | 版本未知，或版本不同且尚未完成探测。只警告。 |
 | `incompatible` | 缺少 CLI、版本不满足要求，或必要协议能力未通过检查。 |
 
 - Claude Code 要求至少 `2.1.248`。工作机检查中心机守护进程能否启动 CLI，并通过 SDK 读取订阅。工具替换、审批和恢复由模拟模型回归测试覆盖。
-- Codex 的中心机 App Server 与工作机 Exec Server 使用同一版本。已识别的版本不一致时，在发送执行端点之前停止连接。请核对中心机 `codex --version` 和报告中的 `workerCodex`。升级 cli-remote 不会改动已安装的官方 CLI。
+- Codex 的中心机 App Server 与工作机 Exec Server 使用同一版本。版本不一致或无法确认时，在发送执行端点之前停止连接。请核对中心机 `cli-remote cli list` 和报告中的 `workerCodex`。升级 cli-remote 不会改动已安装的官方 CLI。
 - DSH 检查中心机工具配置、账号模型、HTTP MCP、恢复能力和余额接口。中心机未安装 DSH 时，综合诊断给出警告，指定 DSH 诊断会失败。
-- Grok Build 检查 ACP 版本、恢复能力、HTTP MCP、可拒绝的阻塞工具钩子和中心机工作目录。发行渠道与程序内部使用两套版本号，诊断按内部版本比较。
+- Grok Build 检查 ACP 版本、恢复能力、HTTP MCP、可拒绝的阻塞工具钩子和中心机工作目录。发行渠道与程序内部使用两套版本号，诊断显示运行版本，托管升级按公开版本比较。
+
+中心机的 `upstreams` 还会报告 `source`、`recommended` 和 `updateAvailable`。诊断只读本机的已验签推荐或内嵌基线。要发现新的推荐，执行 `cli-remote cli check`。工作机与中心机的本体版本不一致会导致诊断失败，先执行 `cli-remote update` 同步工作机。[托管安装和单独升级](distribution.md#中心机托管安装)
 
 报告中的 `bundled` 和 `paseo` 来自[兼容性清单](../compatibility.json)。Paseo 字段标明插件要求和测试版本，不要求在中心机安装 Paseo。
 

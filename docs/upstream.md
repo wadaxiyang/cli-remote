@@ -20,6 +20,7 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 - SDK 从 `@getpaseo/plugin@0.10.3` 升至 `0.21.3`。使用 [命令式 ACP Provider](https://github.com/getpaseo/paseo/blob/main/docs/plugins.md#contribute-a-provider) 分别注册四个后端，SDK 负责启动子进程和传递会话目录。移除原插件的手写 ACP 流转接。
 - 连接由 Paseo 复用。启动新项目进程前重新读取设置，现有会话保留原来的启动参数。升级 SDK 时验证启动参数是否仍按会话读取，保留四个后端的目录校验。
+- 旧版 Linux 入口可能先解析参数再选择工作机已缓存的签名版本。Claude、Grok 和 DSH 的默认权限通过 Paseo 的 `session.open.config.mode` 应用。模型探测只标记上游实际提供的默认选项。升级 SDK 时核对新建、显式覆盖和导入。以官方 v0.1.10 入口、v0.1.11 工作机和中心机、Grok 2.0.21 以及 Paseo SDK 0.21.3 在 Linux x64 复现旧版拒绝启动，并验证修复后的模型列表、Auto 和 Manual 权限与真实回复。
 - Paseo SDK 0.21.3 在[列举会话](https://github.com/getpaseo/paseo/blob/78ce8ef31e010c3aaa8045b946b644d2a57e6db1/packages/plugin/src/server/acp-internal/connection.ts#L472-L499)时将目录传给 ACP 请求，但没有传给启动进程。插件通过工作机 `sessions` 处理列表，按 SDK 的 `{version: 1, data: {sessionId}}` 返回原生句柄。恢复仍用 `runAcpProvider`。升级时核对句柄格式、`session.load` 回放、配置更新和[已导入会话过滤](https://github.com/getpaseo/paseo/blob/78ce8ef31e010c3aaa8045b946b644d2a57e6db1/packages/server/src/server/agent/import-sessions.ts#L126-L176)。`npm test` 验证离线列举、导入历史、模式切换和新会话默认值。
 - 插件 1.1.7 的自适应连接检查使用 Paseo 的 `defineSubscription`、订阅清理回调和 React Native `AppState`。升级时用两个独立客户端验证共用同一工作机缓存、设置切换、全员后台暂停和前台恢复。
 - 插件 1.1.6 通过 SDK 0.21.3 的 `addSidebarHeaderItem`、`openPopover` 和 `addScreen` 提供主机入口。新建工作区的预检由 `addComposerItem` 读取 `useComposer().agent.provider`，普通会话和其他 Provider 不显示。用隔离的 Paseo 0.21.3 Daemon、网页客户端和模拟工作机验证侧栏、管理页、手动诊断、设置和切换 Provider。窄屏测试使用浏览器，未做原生移动端验收。
@@ -86,6 +87,17 @@ git diff "$base" "$tip" -- src patches test paseo-plugin package.json bun.lock
 正式发布和候选试装都在安装后运行 `bun run check:deps`。它从 Claude ACP 和 Codex ACP 的实际入口解析公共 ACP SDK、Claude Agent SDK 和 Codex CLI，核对根依赖、适配器要求的版本范围、安装路径和 `bun.lock`。若适配器仍加载旧 SDK、存在重复安装或锁文件不一致，检查会返回非零状态。Actions 摘要列出各适配器的声明范围、实际版本与根版本。工作机启动时不执行此检查。
 
 每个有变化的组使用独立检出，依赖检查通过后运行类型检查、模拟模型测试和签名独立版 SSH 回环测试。测试密钥临时生成。失败时另一个任务创建或更新同一条 GitHub Issue，列出变化、失败步骤和运行链接。工作流不会提交依赖变更、发布版本或使用真实订阅。上游测试通过后，仍需人工检查变更、真实账号与双机执行位置，再决定是否更新基线。
+
+### 独立发布推荐版本
+
+[签名清单工作流](../.github/workflows/catalog.yml)在 Lite 发布成功后为对应标签制作初始清单。后续只变更 Claude Code、Grok 或 DSH 推荐时，在 GitHub Actions 的 **Signed CLI recommendations** 选择目标本体的 `v0.x.x` 标签，填写单个后端和精确发行版本。工作流要求检出该标签，在两种 Linux 架构上解包、运行模拟会话与能力测试。DSH 还必须通过官方实验性 Auto Review 测试。未知 DSH 版本须先验证并更新适配代码。
+
+签名任务独立检出可信代码，检查候选元数据和 DSH 包摘要，不启动候选程序。Ed25519 签名覆盖用途、本体版本、平台、后端、发行版本和 SHA-256。签名清单独立保存在 `cli-v<版本>` 预发布中，不改变 Lite 的 latest。相同版本的包必须保持相同摘要。日常扫描不会直接将未经确认的新版本推给用户。Codex、更换 SDK、协议或审批适配需要发布新版 Lite。
+
+### 2026-12-15 托管安装验证
+
+- Linux x64 在隔离 HOME、临时 Ed25519 密钥和离线目录下运行签名独立版，依次安装 Claude Code 2.1.346、Codex 0.177.4、Grok 公开版 1.0.112 和 DSH 0.3.0-rc.2。守护进程识别四个托管版本，重复执行 `cli update --all` 无重复下载。
+- 验证签名范围、损坏包、旧清单、回滚、无交互确认、预取保留、并发传输校验和清理。使用实际 Claude CLI 与 DSH 审批插件接入模拟模型。四个后端通过签名独立版 SSH 回环测试。ARM64 仅交叉编译，尚未运行 GitHub 发布任务或跨主机验收。
 
 ### 2026-12-14 验证记录
 

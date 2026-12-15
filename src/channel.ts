@@ -1,3 +1,4 @@
+import pkg from "../package.json";
 import { linkState } from "./connections";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -108,7 +109,7 @@ export function channel(opts: ChannelOptions): SpawnLike {
     let worker;
     try { worker = opts.workerHost ? boundWorker(opts.workerHost) : undefined; }
     catch { console.error("cli-remote: worker identity unavailable"); }
-    proc.stdin!.write(encodeMsg({ type: "hello", worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
+    proc.stdin!.write(encodeMsg({ type: "hello", clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
 
     const detach = () => {
       parser.stop();

@@ -1,8 +1,7 @@
 import { promisify } from "node:util";
 import { spawn, execFile } from "node:child_process";
-import { join } from "node:path";
+import { agentEnv, command } from "../managed/paths";
 import { dshBalance } from "../dsh/balance";
-import { home } from "../platform";
 import { createLineParser } from "../wire";
 import { serviceEnv } from "../daemon";
 import { claudeReport, codexReport, grokReport, selected, type Backend, type Report, type Selection } from "./report";
@@ -61,8 +60,8 @@ function codex({ binary, cwd, env, controller }: Options): Promise<Report> {
 }
 
 async function read(backend: Backend, cwd: string, controller: AbortController): Promise<Report> {
-  const env = serviceEnv({ PATH: `${join(home, ".local/bin")}:${process.env.PATH ?? ""}` });
-  const binary = Bun.which(backend === "cc" ? "claude" : backend, { PATH: env.PATH });
+  const env = agentEnv(backend, serviceEnv());
+  const binary = Bun.which(command(backend), { PATH: env.PATH });
   if (!binary) return { status: "error", reason: "missing_cli" };
   let timedOut = false;
   const timer = setTimeout(() => {

@@ -76,7 +76,10 @@ test("registration separates same-name workers, respects overrides, aliases and 
     expect(ok(a, "status")).toContain("center: other-alias");
     ok(b, "unbind");
     expect(rows()).toHaveLength(1);
-    expect(bind(b, "old")).toContain("center version: 0.1.0");
+    const mismatch = run(b, "init", "worker", "--host", "old", "--lazy");
+    expect(mismatch.success).toBeFalse();
+    expect(mismatch.stderr.toString()).toContain("worker version differs");
+    expect(ok(b, "status")).toContain("unconfigured");
     writeFileSync(ssh, "#!/bin/sh\nexit 1\n");
     expect(ok(a, "status")).toContain("connection: unavailable");
     expect(JSON.parse(ok(a, "status", "--json")).host).toBe("other-alias");

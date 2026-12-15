@@ -87,13 +87,14 @@ jobs:
           version=$(jq -r '.grok' <<<"$CANDIDATE_VERSIONS")
           curl --retry 3 -fsSL "https://x.ai/cli/grok-$version-linux-x86_64" -o "$RUNNER_TEMP/grok"
           chmod u+x "$RUNNER_TEMP/grok"
-          bun scripts/check-worker-acp.ts grok "$RUNNER_TEMP/grok"
+          bun scripts/check-worker-acp.ts grok "$RUNNER_TEMP/grok" "$version"
       - name: Probe DSH restricted profile and ACP without login
         if: matrix.group == 'dsh'
         run: |
           version=$(jq -r '.["@deepseek-ai/dsh"]' <<<"$CANDIDATE_VERSIONS")
           npm install --prefix "$RUNNER_TEMP/dsh" --ignore-scripts --no-audit --no-fund --no-save "@deepseek-ai/dsh@$version"
-          bun scripts/check-worker-acp.ts dsh "$RUNNER_TEMP/dsh/node_modules/.bin/dsh"
+          bun scripts/check-worker-acp.ts dsh "$RUNNER_TEMP/dsh/node_modules/.bin/dsh" "$version"
+          echo "CLI_REMOTE_TEST_DSH=$RUNNER_TEMP/dsh/node_modules/.bin/dsh" >> "$GITHUB_ENV"
       - name: Check Paseo CLI and plugin
         if: matrix.group == 'paseo'
         working-directory: paseo-plugin

@@ -13,6 +13,11 @@ const usage = `Usage: cli-remote init center
        cli-remote sessions [--host <host>] [--backend cc|codex|grok|dsh] [--all] [--json]
        cli-remote connections [--host <host>] [--json [--watch]]
        cli-remote logs [--lines <1..1000>] [--json]
+       cli-remote cli list [--json]
+       cli-remote cli check [cc|codex|grok|dsh] [--json] [--from <directory>]
+       cli-remote cli install <backend> [--yes] [--from <directory>]
+       cli-remote cli update <backend|--all> [--yes] [--from <directory>]
+       cli-remote cli rollback <backend> [--yes]
        cli-remote cleanup [--apply] [--json]
        cli-remote workers [--json | remove <id>]
        cli-remote unbind
@@ -85,6 +90,7 @@ async function main(args: string[]) {
   if (backend === "sessions") return (await import("./history")).listHistory(args, host);
   if (backend === "connections") return (await import("./connections")).connections(args);
   if (backend === "logs") return logs(args);
+  if (backend === "cli") return (await import("./managed/manage")).manage(args);
   if (backend === "cleanup") return (await import("./cleanup")).cleanup(args);
   if (backend === "init") return (await import("./distribution/setup")).init(args, selected);
   if (backend === "workers") return (await import("./workers")).workers(args);
@@ -165,8 +171,7 @@ async function main(args: string[]) {
     // should fetch or activate new software.
     await (await import("./distribution/release")).selectCachedWorker(target);
   }
-  if (standalone && !selected && mode === "acp" &&
-      (!cc || (await import("./claude/ssh")).daemonEnabled())) {
+  if (standalone && !selected && mode === "acp") {
     await (await import("./distribution/release")).selectWorker(target, cc);
   }
   // Daemon channels carry metadata in hello. Direct sessions and probes
@@ -179,6 +184,7 @@ async function main(args: string[]) {
     if (state === "damaged") fail("worker runtime damaged. Start Codex to repair it.");
     if (state === "missing") {
       const center = await (await import("./workers")).contact(target);
+      if (center.version !== pkg.version) fail("worker and center versions differ. Run cli-remote update");
       if (!direct && center.daemon === false) fail("center daemon unavailable");
       console.log("worker runtime: missing (not installed, will install on first Codex use)");
       console.log("exec-server, sandbox and full access: not tested");
@@ -188,7 +194,8 @@ async function main(args: string[]) {
   if (mode === "doctor" || (mode === "acp" && direct)) {
     const m = machine();
     if (m?.role === "worker" && m.host === target) {
-      await (await import("./workers")).contact(target).catch(() => console.error("cli-remote: could not refresh worker registration"));
+      const center = await (await import("./workers")).contact(target);
+      if (center.version !== pkg.version) fail("worker and center versions differ. Run cli-remote update");
     }
   }
   if (standalone && mode === "acp") {

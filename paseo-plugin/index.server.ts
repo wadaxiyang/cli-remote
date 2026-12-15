@@ -51,8 +51,12 @@ export function provider(backend: Backend, read: () => Promise<Connection>, acti
     async connect(request) {
       const base = request.launch;
       if (!base) throw new Error("Paseo did not provide a sanitized launch environment");
-      const plan = () => read().then((c) => launch(c, backend, base.env));
-      const live = await plan();
+      const plan = async () => {
+        const c = await read();
+        const mode = c[`${backend}Mode`];
+        return { command: launch(c, backend, base.env), mode: backend === "codex" || mode === "upstream" ? undefined : mode };
+      };
+      const { command: live } = await plan();
       live.env.CLI_REMOTE_TRACK = "off";
       const lazy = localSessions(backend, read, request, () => acp.connect({ ...request, launch: live }));
       const connection = active.track(backend, withCatalog(lazy, plan, launch => acp.connect({ ...request, launch })));
@@ -66,11 +70,17 @@ export function provider(backend: Backend, read: () => Promise<Connection>, acti
           const cwd = input.config.cwd;
           if (!cwd || !isAbsolute(cwd)) throw new Error("Select a project directory on the worker.");
           const dispatch = pending.then(async () => {
-            Object.assign(live, await plan());
+            const { command, mode } = await plan();
+            Object.assign(live, command);
             live.env.CLI_REMOTE_TRACK = "on";
-            if (input.persistence || input.config.mode) {
+            if (backend === "codex" && (input.persistence || input.config.mode)) {
               const i = live.args.indexOf("--mode");
               if (i >= 0) live.args.splice(i, 2);
+            }
+            // Apply the default through Paseo after ACP startup. This also
+            // lets an explicit selection take precedence without changing argv.
+            if (!input.persistence && !input.config.mode && mode) {
+              return connection.send({ ...input, config: { ...input.config, mode } });
             }
             // The SDK reapplies config.mode after session/load. Keep the
             // worker’s saved permission mode when importing these backends.

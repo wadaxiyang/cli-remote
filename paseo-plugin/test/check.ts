@@ -30,6 +30,8 @@ function fixture() {
     `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
+// The official v0.1.10 launcher parses flags before running the newer build.
+if (args[0] !== "codex" && args.includes("--mode")) process.exit(2);
 if (args[0] === "status") {
   fs.appendFileSync(__filename+".reads",args.join(" ")+"\\n");
   if (args[3] === "offline") process.exit(1);
@@ -108,7 +110,7 @@ if (args[0] === "status") {
   let model="first", effort="low", mode="manual";
   if (process.env.LAUNCHES) fs.appendFileSync(process.env.LAUNCHES,JSON.stringify({args,cwd:process.cwd()})+"\\n");
   const options=()=>[
-    ...(process.env.LAUNCHES ? [{id:"mode",name:"Mode",type:"select",category:"mode",currentValue:mode,
+    ...((process.env.LAUNCHES || ["grok","dsh"].includes(args[0])) ? [{id:"mode",name:"Mode",type:"select",category:"mode",currentValue:mode,
       options:["manual","auto","full-access"].map(value => ({ value, name:value }))}] : []),
     {id:"model",name:"Model",type:"select",category:"model",currentValue:model,
       options:[...["first","denied","second","basic"].map(value=>({value,name:value})),
@@ -163,7 +165,7 @@ test("validate settings, enable only selected backends, keep Claude on the daemo
   }
   assert.equal(connectionSchema.safeParse({ command: "./project-script" }).success, false);
   assert.deepEqual(launch(settings, "cc").args, ["cc", "--daemon"]);
-  assert.deepEqual(launch(settings, "dsh").args, ["dsh", "--daemon", "--mode", "auto"]);
+  assert.deepEqual(launch(settings, "dsh").args, ["dsh", "--daemon"]);
   assert.deepEqual(launch(settings, "codex").args, ["codex", "--daemon"]);
   const direct = launch({ ...settings, codexDaemon: false }, "codex", { CLI_REMOTE_DAEMON: "on" });
   assert.deepEqual(direct.args, ["codex"]);
@@ -343,8 +345,7 @@ for (const backend of backends)
           cwd,
           requested: cwd,
           ssh: "ssh -p 2222",
-          args: [backend, "--host", i ? "second" : "first", "--daemon",
-            ...(backend === "grok" || backend === "dsh" ? ["--mode", "auto"] : [])],
+          args: [backend, "--host", i ? "second" : "first", "--daemon"],
         })),
       );
     } finally {
@@ -554,7 +555,7 @@ test("Codex permission defaults are explicit and scoped to Codex launches", () =
   for (const codexMode of ["read-only", "workspace-write", "agent", "full-access"] as const) {
     assert.deepEqual(launch({ ...c, codexMode }, "codex").args, ["codex", "--daemon", "--mode", codexMode]);
     assert.deepEqual(launch({ ...c, codexMode }, "cc").args, ["cc", "--daemon"]);
-    assert.deepEqual(launch({ ...c, codexMode }, "grok").args, ["grok", "--daemon", "--mode", "auto"]);
+    assert.deepEqual(launch({ ...c, codexMode }, "grok").args, ["grok", "--daemon"]);
   }
 });
 
@@ -777,16 +778,16 @@ test("Grok and DSH default to Auto unless a worker saved a different preference"
   const manual = connectionSchema.parse({ ...existing, grokMode: "manual", dshMode: "manual" });
   for (const backend of ["grok", "dsh"] as const) {
     assert.equal(existing[`${backend}Mode`], "auto");
-    assert.deepEqual(launch(existing, backend).args, [backend, "--daemon", "--mode", "auto"]);
-    assert.deepEqual(launch(manual, backend).args, [backend, "--daemon", "--mode", "manual"]);
+    assert.equal(manual[`${backend}Mode`], "manual");
+    for (const prefs of [existing, manual]) assert.deepEqual(launch(prefs, backend).args, [backend, "--daemon"]);
   }
 });
 
 test("permission preferences are validated independently", () => {
   const c = connectionSchema.parse({ ccMode: "acceptEdits", grokMode: "auto", dshMode: "full-access" });
   assert.equal(launch(c, "codex").args.includes("--mode"), false);
-  for (const [name, mode] of [["cc", "acceptEdits"], ["grok", "auto"], ["dsh", "full-access"]] as const)
-    assert.deepEqual(launch(c, name).args.slice(-2), ["--mode", mode]);
+  for (const name of ["cc", "grok", "dsh"] as const)
+    assert.deepEqual(launch(c, name).args, [name, "--daemon"]);
   assert.equal(connectionSchema.safeParse({ dshMode: "bypassPermissions" }).success, false);
 });
 
@@ -817,5 +818,37 @@ test("native import replays history in the original project, then uses ACP mode 
   await request(connection, { type: "session.configure", sessionId: "import", requestId: "switch", changes: { mode: "auto" } });
   assert.equal(current()?.mode, "auto");
   await open(connection, dir, "new");
-  assert.ok(readFileSync(launches, "utf8").includes("full-access"));
+  assert.equal(current()?.mode, "full-access");
+  assert.ok(!readFileSync(launches, "utf8").includes("--mode"));
 });
+
+for (const backend of ["cc", "grok", "dsh"] as const)
+  test(backend + " loads the catalog through legacy launchers and applies permissions via ACP", async t => {
+    const { command, dir, cleanup } = fixture();
+    t.after(cleanup);
+    const c = connectionSchema.parse({ command, ccMode: "auto" });
+    const agent = provider(backend, async () => c);
+    const launch = { command, args: [], env: { LAUNCHES: join(dir, "starts"), TRACE: join(dir, "calls") } };
+    const connection = await agent.connect({ launch, capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION] });
+    t.after(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent(e => events.push(e));
+    const key = () => agent.getCatalogCacheKey!({ scope: "global", launch });
+    const before = await key();
+    const catalog = await request(connection, { type: "catalog", requestId: "list" });
+    assert.equal(catalog.type, "catalog");
+    assert.ok(catalog.catalog.models.length);
+    assert.equal(catalog.catalog.defaultMode, "auto");
+    const current = () => events.filter(e => e.type === "session.config").at(-1)?.config.mode;
+    await open(connection, dir, "first");
+    assert.equal(current(), "auto");
+    if (backend === "cc") c.ccMode = "default";
+    else c[`${backend}Mode`] = "manual";
+    assert.notEqual(await key(), before);
+    await open(connection, dir, "next");
+    assert.equal(current(), backend === "cc" ? "default" : "manual");
+    await request(connection, { type: "session.open", sessionId: "explicit", requestId: "explicit", history: "skip",
+      config: { cwd: dir, env: {}, settings: {}, mcpServers: {}, persist: true, mode: "auto" } });
+    assert.equal(current(), "auto");
+    assert.ok(!readFileSync(launch.env.LAUNCHES, "utf8").includes("--mode"));
+  });

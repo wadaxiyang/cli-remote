@@ -1,0 +1,101 @@
+name: Signed CLI recommendations
+
+on:
+  workflow_call:
+    secrets:
+      CLI_REMOTE_SIGNING_KEY:
+        required: true
+  workflow_dispatch:
+    inputs:
+      agent:
+        description: Select an agent after checking its upstream test results
+        type: choice
+        required: true
+        options: [cc, grok, dsh]
+      version:
+        description: Exact public version for the selected Lite release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-catalog-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AGENT: ${{ inputs.agent || 'all' }}
+  AGENT_VERSION: ${{ inputs.version || '' }}
+
+jobs:
+  probe:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Verify selected Lite tag and test exact payloads
+        run: |
+          test "$GITHUB_REF" = "refs/tags/v$(bun -p 'require("./package.json").version')"
+          bun install --frozen-lockfile --ignore-scripts
+          bun scripts/catalog.ts prepare
+      - name: Exercise adapters, approvals and model discovery
+        run: |
+          bun run check:deps
+          bun scripts/check-protocols.ts
+          bun test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog-${{ runner.arch }}
+          path: dist/catalog/
+          retention-days: 2
+          compression-level: 0
+
+  publish:
+    needs: probe
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: catalog-*
+          path: dist/catalog
+          merge-multiple: true
+      - name: Sign metadata without executing any candidate
+        env:
+          RELEASE_PEM: ${{ secrets.CLI_REMOTE_SIGNING_KEY }}
+        run: bun scripts/catalog.ts sign
+      - name: Publish separately from the latest Linux Lite release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="cli-$GITHUB_REF_NAME"
+          gh release view "$GITHUB_REF_NAME" >/dev/null
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "CLI recommendations for $GITHUB_REF_NAME" --notes "Signed center CLI recommendations. Install with cli-remote cli update."
+          fi
+          shopt -s nullglob
+          for bundle in dist/catalog/dsh-*.tgz; do
+            gh release upload "$tag" "$bundle"
+          done
+          gh release upload "$tag" dist/catalog/*.json --clobber

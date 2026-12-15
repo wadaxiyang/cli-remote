@@ -1,11 +1,10 @@
 import { locked, workerDownload } from "./worker-download";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Database } from "bun:sqlite";
 import lock from "../../bun.lock" with { type: "text" };
 import pkg from "../../package.json";
 import { standalone } from "../platform";
-import { centerRoot, dataRoot, digest, download, fromCenter, mkdir, sendFile, target, targets, type Target } from "./files";
+import { atomicWrite, centerRoot, dataRoot, digest, download, fromCenter, mkdir, sendFile, target, targets, type Target } from "./files";
 
 const version = pkg.dependencies["@openai/codex"];
 const limit = 512 * 1024 * 1024;
@@ -34,35 +33,34 @@ export async function serveRuntime(args: string[], prefetch = false) {
   if (args.length !== (prefetch ? 2 : 3) || args[0] !== "codex") throw new Error("usage: cli-remote prefetch codex <platform>");
   const platform = target(args[1]), spec = codexPackage(platform);
   const dir = join(centerRoot, "packages"), file = join(dir, spec.name);
-  if (!prefetch && args[2] !== version) {
-    // Pinned clients can reuse old, already cached packages. The worker
-    // always verifies the archive against its own embedded lockfile.
-    if (!/^\d+\.\d+\.\d+$/.test(args[2])) throw new Error("invalid Codex version");
-    const cached = join(dir, `codex-${args[2]}-${platform}.tgz`);
-    if (!existsSync(cached)) throw new Error("Codex version not cached. Check CLI_REMOTE_PIN and center version.");
-    return sendFile(cached);
-  }
+  if (!prefetch && args[2] !== version) throw new Error("Codex version mismatch. Sync the worker first");
   mkdir(dir);
-  const valid = async () => existsSync(file) && await digest(file, "sha512") === spec.hash;
-  if (!await valid()) {
-    // Each SSH request runs in a separate process. SQLite releases this
-    // per-package lock even if the downloader is killed mid-transfer.
-    const db = new Database(file + ".lock");
-    try {
-      db.exec("PRAGMA busy_timeout = 610000; BEGIN IMMEDIATE");
-      if (!await valid()) {
-        const tmp = mkdtempSync(join(dir, ".fetch-")), part = join(tmp, spec.name);
-        try {
-          console.error("cli-remote: downloading", spec.name, "on center");
-          await download(spec.url, part, limit);
-          await verifyArchive(part, platform);
-          renameSync(part, file);
-        } finally { rmSync(tmp, { recursive: true, force: true }); }
+  const pin = file + ".keep";
+  const tmp = mkdtempSync(join(dir, ".fetch-")), part = join(tmp, spec.name);
+  try {
+    await locked(file, async () => {
+      if (!existsSync(file) || await digest(file, "sha512") !== spec.hash) {
+        const downloadPath = join(tmp, "download");
+        console.error("cli-remote: downloading", spec.name, "on center");
+        await download(spec.url, downloadPath, limit);
+        await verifyArchive(downloadPath, platform);
+        renameSync(downloadPath, file);
       }
-    } finally { db.close(); }
-  }
-  if (prefetch) console.log("verified", file);
-  else await sendFile(file);
+      if (prefetch) atomicWrite(pin, spec.hash);
+      else linkSync(file, part);
+    });
+    if (prefetch) return console.log("verified", file);
+    // Concurrent readers share a verified inode. Never hold a download lock
+    // while a slow worker is reading, or unlink a replacement or offline pin.
+    try { await sendFile(part); }
+    finally {
+      await locked(file, async () => {
+        const st = statSync(file, { throwIfNoEntry: false });
+        if (st && st.ino === statSync(part).ino && st.nlink === 2 && !existsSync(pin)) rmSync(file);
+        rmSync(part);
+      });
+    }
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
 const executables = ["bin/codex", "codex-path/rg", "bin/codex-code-mode-host", "codex-resources/bwrap"];
@@ -109,11 +107,7 @@ async function fetchRuntime(host: string, root: string, base: string, dest: stri
       await verifyArchive(file, platform);
     });
     if (process.stderr.isTTY && process.env.CLI_REMOTE_PROGRESS !== "0") console.error("cli-remote: unpacking", spec.name);
-    // Keep the upstream vendor layout so Codex can locate its own bwrap.
-    const extracted = join(tmp, "package/vendor", targets[platform]);
-    await new Bun.Archive(await Bun.file(file).bytes()).extract(tmp);
-    for (const name of executables) chmodSync(join(extracted, name), 0o700);
-    writeFileSync(join(extracted, ".verified"), spec.hash + "\n" + await fingerprint(extracted));
+    const extracted = await unpackCodex(file, tmp);
     if (existsSync(dest)) {
       if (await runtimeState(root) === "ready") return dest; // A concurrent installer won.
       renameSync(dest, join(tmp, "invalid"));
@@ -122,6 +116,16 @@ async function fetchRuntime(host: string, root: string, base: string, dest: stri
     catch (e) { if (await runtimeState(root) !== "ready") throw e; }
     return dest;
   } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+// Keep the upstream vendor layout so Codex can locate its own bwrap.
+export async function unpackCodex(file: string, tmp: string) {
+  const spec = codexPackage(target());
+  const extracted = join(tmp, "package/vendor", targets[target()]);
+  await new Bun.Archive(await Bun.file(file).bytes()).extract(tmp);
+  for (const name of executables) chmodSync(join(extracted, name), 0o700);
+  writeFileSync(join(extracted, ".verified"), spec.hash + "\n" + await fingerprint(extracted));
+  return extracted;
 }
 
 export function codexBinary() {

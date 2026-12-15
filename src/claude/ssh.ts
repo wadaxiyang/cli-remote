@@ -9,7 +9,7 @@ import { home, nodeId } from "../platform";
 import { proxy } from "./proxy";
 import { localTranscript } from "./sessions";
 import type { ToolStash } from "./tools";
-import { quote, REMOTE_PATH } from "../wire";
+import { agentPath, quote, REMOTE_PATH } from "../wire";
 import { rsh } from "../ssh";
 
 export { quote, REMOTE_PATH, rsh };
@@ -19,7 +19,7 @@ const enter = (cwd: string) => `mkdir -p "$HOME"/${quote(hostDir(cwd))} && cd "$
 
 /** The shell command the host runs: enter the folder, then exec claude. */
 export const remoteCommand = (args: string[], env: Record<string, string>, cwd: string) =>
-  `${enter(cwd)} && ${REMOTE_PATH} exec env ${Object.entries(env).map(([k, v]) => quote(`${k}=${v}`)).join(" ")} claude ${args.map(quote).join(" ")}`;
+  `${enter(cwd)} && ${agentPath("cc")} && exec env ${Object.entries(env).map(([k, v]) => quote(`${k}=${v}`)).join(" ")} claude ${args.map(quote).join(" ")}`;
 
 /** Copies a transcript from stdin into claude's projects folder on the host when missing or smaller. */
 export function uploadCommand(sessionId: string, cwd: string, localBytes: number): string {
@@ -122,7 +122,7 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
   const daemonCmd = checkDaemon
     ? `w="$HOME/.local/bin/cli-remoted"; h=""; [ -x "$w" ] && { IFS= read -r _; IFS= read -r h; } < "$w"; case "$h" in "# cli-remoted "*" protocol="*) h=\${h#"# cli-remoted "}; d="\${h% protocol=*} (protocol \${h##* protocol=})" ;; *) d=$(${REMOTE_PATH} cli-remoted version --cc 2>/dev/null || true) ;; esac; `
     : `d=""; `;
-  const directVersion = withClaude && !checkDaemon ? `; ${REMOTE_PATH} claude --version` : "";
+  const directVersion = withClaude && !checkDaemon ? `; ${agentPath("cc")}; claude --version` : "";
   const cmd = `${daemonCmd}printf '%s\\t%s\\t%s\\n' "$(id -u)" "\${IS_SANDBOX:-}" "$d"${directVersion}`;
 
   const start = Date.now();

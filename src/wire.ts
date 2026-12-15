@@ -4,11 +4,18 @@ export const PROTOCOL = 2;
 export const HANDSHAKE_MAX_BYTES = 64 * 1024;
 export const DEFAULT_SPOOL_BYTES = 64 * 1024 * 1024;
 export const REMOTE_PATH = `PATH="$HOME/.local/bin:$PATH"`;
+export const agentPath = (name: "cc" | "codex") => {
+  const root = `"$HOME/.cli-remote/agents/${name}/current"`;
+  const bin = name === "cc" ? "claude" : "codex";
+  return `if [ -L ${root} ]; then [ -x ${root}/bin/${bin} ] || exit 126; ` +
+    (name === "cc" ? "export DISABLE_AUTOUPDATER=1; " : "") +
+    `export PATH=${root}/bin:${root}/codex-path:"$HOME/.local/bin:$PATH"; else export ${REMOTE_PATH}; fi`;
+};
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export type SpawnSpec = { argv: string[]; cwd: string; env: Record<string, string> };
 export type ClientMsg =
-  | { type: "hello"; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean }
+  | { type: "hello"; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean }
   | { type: "in"; seq: number; line: string }
   | { type: "close" };
 export type ServerMsg =
@@ -22,7 +29,7 @@ export type InstanceInfo = {
   id: string; workerId?: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
   started: number; baseSeq: number; outSeq: number; inSeq: number; bytes: number;
 };
-export type Control = { versions: "all" | "cc" } | { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
+export type Control = { versions: "all" | import("./backends").Backend } | { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
 export const encodeMsg = (msg: ClientMsg | ServerMsg): string => `${JSON.stringify(msg)}\n`;
 
 const stripCr = (b: Buffer, start: number, end: number) =>

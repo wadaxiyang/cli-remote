@@ -14,6 +14,7 @@ declare const RELEASE_KEY: string;
 declare const RELEASE_ID: string;
 const key = typeof RELEASE_KEY === "string" ? RELEASE_KEY : "";
 export const canUpdate = !!key;
+export const releasePublicKey = key;
 const build = typeof RELEASE_ID === "string" ? RELEASE_ID : "";
 const root = join(centerRoot, "releases", createHash("sha256").update(key).digest("hex").slice(0, 16));
 const state = join(root, "active.json");
@@ -62,7 +63,9 @@ export async function commitWorker(host: string) {
   const signed = active && checkSignature(active, key);
   if (signed) verifySelection(signed);
   if (legacy && signed) await promoteLauncher(workerRoot, legacy, signed.files[target()]!);
+  const changed = workerHistory().active !== active;
   rememberWorker(host, active);
+  if (changed) await pruneReleases();
 }
 
 function rememberWorker(host: string, active: string | null) {
@@ -160,6 +163,10 @@ function centerAsset(m: Manifest, platform: Target, source = taggedSource(m)) {
   }));
 }
 
+async function pruneReleases() {
+  await import("../cleanup").then(m => m.cleanup(["--apply"], "release")).catch(() => logEvent("cleanup", "failed"));
+}
+
 export async function update(args: string[]) {
   if (!key) throw new Error("updates require a signed standalone build (bun run release)");
   const old = history();
@@ -204,6 +211,12 @@ export async function update(args: string[]) {
   atomicWrite(state, JSON.stringify(same ? { ...old, source } :
     { active: next, source, previous: old.active, previousSource: old.source }));
   if (same) { console.log("release source updated"); return; }
+  const required = next ? checkSignature(next, key).codex : pkg.dependencies["@openai/codex"];
+  const prior = old.active ? checkSignature(old.active, key).codex : pkg.dependencies["@openai/codex"];
+  if (required && prior !== required) {
+    console.error("cli-remote: Codex needs " + required + " on the center. Run cli-remote cli check codex and cli-remote cli install codex separately");
+  }
+  await pruneReleases();
   console.log("active release:", next ? checkSignature(next, key).version : "original binary");
   const { ask } = await import("../daemon");
   try {
@@ -330,7 +343,12 @@ export async function fetchWorkerRelease(m: Manifest, platform: Target, dest: st
 }
 
 export async function selectWorker(host: string, cc: boolean) {
-  if (!key || process.env.CLI_REMOTE_PIN === "1") return;
+  if (!key) return;
+  if (process.env.CLI_REMOTE_PIN === "1") {
+    const center = await (await import("../workers")).checkCenter(host);
+    if (center.version !== pkg.version) throw new Error("pinned worker version differs from center. Unset CLI_REMOTE_PIN and sync");
+    return;
+  }
   const dir = workerRoot;
   const text = await fetchManifest(host, cc);
   if (text === "null") {
@@ -338,7 +356,13 @@ export async function selectWorker(host: string, cc: boolean) {
     const worker = machine();
     if (worker?.role === "worker" && worker.host === host) {
       const base = await originalLauncher(workerRoot);
-      if (base) { rememberWorker(host, null); launch(base); }
+      if (base) {
+        const center = await (await import("../workers")).checkCenter(host);
+        const original = Bun.spawnSync([base, "--selected", "--version"], { timeout: 10000 });
+        if (!original.success || original.stdout.toString().trim() !== center.version) throw new Error("original worker version differs from center");
+        rememberWorker(host, null);
+        launch(base);
+      }
     }
     // Without an active signed manifest, only bootstrap on the same
     // release. Never guess the center version from a public registry.

@@ -1,3 +1,4 @@
+import { workerCodex } from "../src/compatibility";
 import { expect, test } from "bun:test";
 import { connect } from "node:net";
 import { once } from "node:events";
@@ -130,6 +131,7 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(existsSync(join(cache, file))).toBeFalse();
     copyFileSync(join(packages!, file), join(cache, file));
     expect(run(center, "prefetch", "codex", target()).stdout.toString()).toContain(file);
+    expect(existsSync(join(cache, file + ".keep"))).toBeTrue();
     const pid = () => readFileSync(join(center, ".cli-remote/daemon.pid"), "utf8");
     const initial = pid();
     // Repeating setup with a live daemon must not interrupt any session.
@@ -152,6 +154,13 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(bound.stderr.toString()).toContain("registry.npmjs.org download or verification failed, falling back to SSH");
     expect(bound.stderr.toString()).toMatch(/cli-remote: 100% [\d.]+ MiB\/[\d.]+ MiB/);
     expect(bound.stderr.toString()).not.toContain("transfer-size");
+    expect(existsSync(join(cache, file))).toBeTrue();
+    rmSync(join(cache, file + ".keep"));
+    const transfer = Bun.spawnSync([bin, "daemon", "runtime", "codex", target(), workerCodex], {
+      env: { HOME: center, PATH: "/usr/bin:/bin" }, stdout: "ignore",
+    });
+    expect(transfer.success, transfer.stderr.toString()).toBeTrue();
+    expect(existsSync(join(cache, file))).toBeFalse();
     expect(run(worker, "status").stdout.toString()).toContain("center: " + host);
     const local = JSON.parse(run(worker, "status", "--json").stdout.toString());
     expect(local).toMatchObject({ role: "worker", host, version: run(worker, "--version").stdout.toString().trim() });

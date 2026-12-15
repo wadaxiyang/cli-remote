@@ -1,3 +1,4 @@
+import { workerCodex } from "../src/compatibility";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -19,7 +20,7 @@ function setup(userAgent?: string) {
   const send = bridge.fromClient, receive = bridge.fromServer;
   send({ id: 0, method: "initialize", params: { capabilities: { other: true } } });
   expect(remote[0]?.params?.capabilities).toEqual({ other: true, experimentalApi: true });
-  receive({ id: 0, result: { userAgent } });
+  receive({ id: 0, result: { userAgent: userAgent ?? "cli-remote/" + workerCodex } });
   if (!userAgent) expect(remote.at(-1)?.method).toBe("environment/add");
   function register(path = dir) {
     receive({ id: remote.at(-1)!.id, result: {} });
@@ -28,6 +29,12 @@ function setup(userAgent?: string) {
   }
   return { sessions, remote, client, failures, send, receive, register };
 }
+
+test("missing Codex version fails before sharing the execution endpoint", () => {
+  const { failures, remote } = setup("unknown");
+  expect(failures[0]).toContain("verify Codex");
+  expect(remote).toHaveLength(1);
+});
 
 test("known Codex mismatch fails before sharing the execution endpoint", () => {
   const { failures, remote, client } = setup("cli-remote/99.0.1 (Linux)");

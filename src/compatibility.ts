@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { agentEnv, command } from "./managed/paths";
 import { promisify } from "node:util";
 import baseline from "../compatibility.json";
 import pkg from "../package.json";
@@ -9,13 +9,19 @@ import type { Backend } from "./backends";
 
 export const { cli, bundled, paseo } = baseline;
 export const workerCodex = pkg.dependencies["@openai/codex"];
-export type Version = { version?: string; missing?: boolean };
+export type Version = { version?: string; publicVersion?: string; missing?: boolean };
 type Status = "verified" | "compatible" | "untested" | "incompatible";
 export type Assessment = { backend: Backend; installed?: string; tested: string; status: Status; reason: string };
 
 export function parseVersion(text: unknown) {
   if (typeof text !== "string") return;
   return text.match(/(?:^|[\s/v])(\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[\w.-]{1,40})?)(?=$|\s|[,)])/i)?.[1];
+}
+
+export function vendorVersion(backend: Backend, stdout: string): Version {
+  const version = parseVersion(stdout);
+  const publicVersion = backend === "grok" && stdout.match(/\bpublic (\d+\.\d+\.\d+)\b/)?.[1];
+  return publicVersion ? { version, publicVersion } : { version };
 }
 
 export function assess(backend: Backend, info: Version, capabilities?: boolean): Assessment {
@@ -46,8 +52,8 @@ export function checkVersion(backend: Backend, version?: string) {
 export function versionService(env = process.env, directory = home) {
   const cache = new Map<Backend, { fingerprint: string; result: Promise<Version> }>();
   return async (backend: Backend): Promise<Version> => {
-    const PATH = join(directory, ".local/bin") + ":" + (env.PATH ?? "");
-    const bin = Bun.which(backend === "cc" ? "claude" : backend, { PATH });
+    const environment = agentEnv(backend, env, directory);
+    const bin = Bun.which(command(backend), { PATH: environment.PATH });
     if (!bin) return { missing: true };
     const st = statSync(bin, { throwIfNoEntry: false });
     if (!st) return {};
@@ -55,8 +61,8 @@ export function versionService(env = process.env, directory = home) {
     const prev = cache.get(backend);
     if (prev?.fingerprint === fingerprint) return prev.result;
     const result = promisify(execFile)(bin, ["--version"], {
-      env: { ...env, PATH }, cwd: directory, timeout: 8000, maxBuffer: 16384,
-    }).then(({ stdout }) => ({ version: parseVersion(stdout) }), () => ({ version: undefined }));
+      env: environment, cwd: directory, timeout: 8000, maxBuffer: 16384,
+    }).then(({ stdout }) => vendorVersion(backend, stdout), () => ({ version: undefined }));
     cache.set(backend, { fingerprint, result });
     const version = await result;
     if (!version.version && cache.get(backend)?.result === result) cache.delete(backend);

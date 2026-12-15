@@ -15,6 +15,9 @@ import { localUsage, reasons, remoteUsage, reports } from "./usage/cli";
 import { backends, type Backend } from "./backends";
 import { PROTOCOL } from "./wire";
 import { instructionCheck } from "./instructions";
+import { cached } from "./managed/catalog";
+import { current } from "./managed/paths";
+import { plan } from "./managed/manage";
 import { contact } from "./workers";
 
 const execute = promisify(execFile);
@@ -112,10 +115,10 @@ export async function doctor(args: string[]) {
     for (const backend of selected) checks.push(instructionCheck(process.cwd(), backend));
     try {
       const remote = await contact(validHost(host));
-      reached = true;
-      if (remote.version !== pkg.version) add("worker version", "warn", "center " + remote.version + ", worker " + pkg.version + ". Run cli-remote update to sync");
+      reached = remote.version === pkg.version;
+      if (remote.version !== pkg.version) add("worker version", "fail", "center " + remote.version + ", worker " + pkg.version + ". Run cli-remote update to sync");
       add("ssh", "ok", "center " + remote.version + " protocol " + PROTOCOL);
-      online = remote.daemon !== false;
+      online = remote.daemon !== false && reached;
       add("daemon", remote.daemon === undefined ? "warn" : online ? "ok" : "fail",
         remote.daemon === undefined ? "older center, status unknown" : online ? "running" : "check cli-remote daemon status on center");
     } catch { add("ssh", "fail", "check SSH, center role and protocol version"); }
@@ -128,13 +131,13 @@ export async function doctor(args: string[]) {
     }
   } else if (m?.role === "center") {
     const info = await ask<{ protocol: number; version: string }>({ version: true }).catch(() => undefined);
-    online = info?.protocol === PROTOCOL;
+    online = info?.protocol === PROTOCOL && info.version === pkg.version;
     add("daemon", online ? "ok" : "fail", online ? "running " + info!.version : "run cli-remote daemon status");
     if (online) {
       const response = await ask({ versions: "all" }, undefined, 10000).catch(() => undefined);
       if (!response?.cc) add("version probe", "warn", "center daemon did not report CLI versions. Check cli-remote daemon status");
       for (const b of backends) versions[b] = {
-        version: parseVersion(response?.[b]?.version), missing: response?.[b]?.missing === true,
+        version: parseVersion(response?.[b]?.version), publicVersion: parseVersion(response?.[b]?.publicVersion), missing: response?.[b]?.missing === true,
       };
     }
     for (const name of Object.keys(targets)) {
@@ -169,7 +172,27 @@ export async function doctor(args: string[]) {
   }
   const optionalMissing = !only && versions.dsh?.missing;
   if (optionalMissing) add("dsh", "warn", "optional DSH not installed on the center");
-  const upstreams = selected.filter(b => !optionalMissing || b !== "dsh").map(b => assess(b, versions[b] ?? {}, capabilities[b]));
+  const upstreams = selected.filter(b => !optionalMissing || b !== "dsh").map(b => {
+    const info = versions[b] ?? {};
+    const result = assess(b, info, capabilities[b]);
+    if (host || m?.role !== "center") return result;
+    try {
+      const row = plan(b, info, cached(b));
+      const source = current(b) ? "managed" : "system";
+      if (row.updateAvailable || row.action === "align") {
+        const op = row.updateAvailable ? "update" : "install";
+        add(b + " recommendation", "warn", row.recommended + " (" + source + "). Run cli-remote cli " + op + " " + b);
+      }
+      if (row.action === "current" && result.status !== "incompatible") {
+        result.status = "verified";
+        result.reason = "matches recommended version (" + source + ")";
+      }
+      return { ...result, source, recommended: row.recommended, updateAvailable: row.updateAvailable };
+    } catch {
+      add(b + " recommendation", "warn", "check managed selection and signed catalog");
+      return result;
+    }
+  });
   for (const row of upstreams) {
     const level = row.status === "incompatible" ? "fail" : row.status === "untested" ? "warn" : "ok";
     add(row.backend + " version", level, (row.installed ?? "unknown") + " " + row.status +

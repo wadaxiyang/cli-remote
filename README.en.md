@@ -176,7 +176,12 @@ Choose **Codex (remote)**, **Claude Code (remote)**, **Grok Build (remote)** or 
 | Show the role and saved center | Either | `cli-remote status` |
 | Use another center for one session | Worker | `cli-remote cc --host otherbox` |
 | List active instances | Center | `cli-remote daemon status` |
-| Update a signed release for all workers | Center | `cli-remote update` |
+| Update cli-remote itself | Center | `cli-remote update` |
+| Show CLI sources and cached recommendations | Center | `cli-remote cli list` |
+| Refresh signed recommendations | Center | `cli-remote cli check` |
+| Install a managed CLI alongside the system installation | Center | `cli-remote cli install grok` |
+| Update one CLI or all installed CLIs | Center | `cli-remote cli update grok` or `cli-remote cli update --all` |
+| Roll back a CLI | Center | `cli-remote cli rollback grok` |
 | Sync with the center immediately | Worker | `cli-remote update` |
 
 Run `cli-remote doctor --json` to compare installed CLIs with the [tested versions](compatibility.json). Version checks, account access and sandbox diagnostics are reported separately. [GitHub Actions](.github/workflows/upstreams.yml) checks upstream changes daily. Workers need no access to public registries.

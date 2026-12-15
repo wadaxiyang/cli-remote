@@ -35,13 +35,17 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
   };
   if (!selected) progress("release");
   if (!selected && standalone) await selectWorker(m.host, false);
+  const requireMatch = (version: string) => {
+    if (version !== pkg.version) throw new Error("center release changed or worker version differs. Run cli-remote update again");
+  };
   if (!m.lazy) {
     progress("runtime");
-    await checkCenter(m.host);
+    requireMatch((await checkCenter(m.host)).version);
     await installRuntime(m.host);
   }
   progress("verify");
   const center = await contact(m.host, bind ? localWorker() : undefined);
+  requireMatch(center.version);
   if (bind) {
     saveMachine(m);
     if (previous?.role === "worker" && previous.host !== m.host) {

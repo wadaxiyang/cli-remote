@@ -21,7 +21,7 @@ export function catalogKey(backend: Backend, read: () => Promise<Connection>): N
     // A daemon restart should reuse the same catalog for the same binding.
     const { command, args, env } = plan;
     return createHash("sha256").update(JSON.stringify([
-      "cli-remote/catalog/3", backend, command, args, worker.host, worker.workerId, worker.version,
+      "cli-remote/catalog/4", backend, command, args, c[`${backend}Mode`], worker.host, worker.workerId, worker.version,
       env.HOME, env.CLI_REMOTE_SSH, env.CLI_REMOTE_DAEMON, env.CLI_REMOTE_PIN,
       ...(backend === "cc" ? [env.CC_REMOTE_HOST, env.CC_REMOTE_SSH] : []),
       options.scope === "workspace" ? options.cwd : null,
@@ -102,7 +102,7 @@ async function discover(connection: ProviderConnection, cwd: string, signal: Abo
 
 type CatalogInput = Extract<ProviderInput, { type: "catalog" }>;
 
-export function withCatalog(connection: ProviderConnection, plan: () => Promise<ProviderLaunch>,
+export function withCatalog(connection: ProviderConnection, plan: () => Promise<{ command: ProviderLaunch; mode?: string }>,
   connect: (launch: ProviderLaunch) => Promise<ProviderConnection>): ProviderConnection {
   const listeners = new Set<(event: ProviderEvent) => void>();
   const requests = new Map<string, { controller: AbortController; done: Promise<void> }>();
@@ -112,7 +112,7 @@ export function withCatalog(connection: ProviderConnection, plan: () => Promise<
     const { requestId } = input;
     let event: ProviderEvent;
     try {
-      const command = await plan();
+      const { command, mode } = await plan();
       if (signal.aborted) throw new Error("Model discovery canceled");
       const dir = await mkdtemp(join(tmpdir(), "cli-remote-catalog-"));
       try {
@@ -123,6 +123,9 @@ export function withCatalog(connection: ProviderConnection, plan: () => Promise<
         const discovery = await connect(command);
         try {
           const catalog = await discover(discovery, input.cwd ?? dir, signal);
+          // Do not switch permissions just to enumerate models. Only mark
+          // the preferred default when the agent actually offers that mode.
+          if (mode && catalog.modes.some(m => m.id === mode)) catalog.defaultMode = mode;
           event = { type: "catalog", requestId, catalog };
         } finally { await discovery.close(); }
       } finally { await rm(dir, { recursive: true, force: true }); }

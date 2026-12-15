@@ -82,6 +82,12 @@ exec ${quote(cli)} "$@"
       daemon = await loopback(dir, host, process.env.PATH!);
       env.CLI_REMOTE_SSH = daemon.ssh + " -S none -o HostName=127.0.0.1";
     }
+    if (binary && !shared) {
+      // Direct SSH bypasses the daemon, but still negotiates the center Lite release.
+      mkdirSync(join(host, ".config/cli-remote"), { recursive: true });
+      writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
+      writeFileSync(join(host, ".local/bin/cli-remoted"), `#!/bin/sh\nexec ${quote(binary)} daemon "$@"\n`, { mode: 0o700 });
+    }
     if (shared) {
       const install = daemonControl(host, env.PATH!, "install");
       expect(install.exitCode, install.stderr.toString()).toBe(0);

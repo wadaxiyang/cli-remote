@@ -37,8 +37,9 @@ export function launch(
     if (c.host) args.push("--host", c.host);
     if (backend !== "codex" || c.codexDaemon) args.push("--daemon");
     else childEnv.CLI_REMOTE_DAEMON = "off";
-    const mode = c[`${backend}Mode`];
-    if (mode !== "upstream") args.push("--mode", mode);
+    // Old Linux launchers parse argv before selecting the signed worker
+    // release. Only Codex understood --mode before v0.1.11.
+    if (backend === "codex" && c.codexMode !== "upstream") args.push("--mode", c.codexMode);
   }
   return { command: executable(c.command, env.PATH ?? ""), args, env: childEnv };
 }

@@ -54,6 +54,8 @@ cli-remote daemon status
 
 初始化会启动用户级守护进程 `cli-remoted`。中心机更新只安装本机架构的 Lite。其他架构的 Lite 和工作机 Codex 执行包在首次 SSH 回退时按需缓存，也可以[提前准备离线缓存](docs/distribution.md#离线预下载)。
 
+可选的[托管安装](docs/distribution.md#中心机托管安装)会把指定 CLI 安装在中心机用户目录，复用现有登录状态。运行 `cli-remote cli install cc` 即可单独托管 Claude Code。日常终端中的原程序保持原样。
+
 ### 3. 在工作机绑定中心机
 
 将 `devbox` 换成中心机的 SSH 别名或 `user@host`。端口、密钥和跳板机可写入 [SSH 配置](docs/usage.md#连接中心机)。
@@ -176,7 +178,13 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 | 查看角色和绑定 | 任一端 | `cli-remote status` |
 | 临时使用另一台中心机 | 工作机 | `cli-remote cc --host otherbox` |
 | 查看正在运行的实例 | 中心机 | `cli-remote daemon status` |
-| 统一更新签名发行版 | 中心机 | `cli-remote update` |
+| 只更新 cli-remote 本体 | 中心机 | `cli-remote update` |
+| 查看各家 CLI 的来源与推荐版本 | 中心机 | `cli-remote cli list` |
+| 刷新签名推荐清单 | 中心机 | `cli-remote cli check` |
+| 托管安装指定 CLI | 中心机 | `cli-remote cli install grok` |
+| 单独更新指定 CLI | 中心机 | `cli-remote cli update grok` |
+| 批量更新已安装的 CLI | 中心机 | `cli-remote cli update --all` |
+| 回滚指定 CLI | 中心机 | `cli-remote cli rollback grok` |
 | 立即同步中心机的版本 | 工作机 | `cli-remote update` |
 
 诊断、事件和清理命令均支持 `--json`。[诊断与维护](docs/usage.md#诊断与维护)

@@ -3,6 +3,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, unlinkSync, wr
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import pkg from "../package.json";
+import { agentEnv } from "./managed/paths";
 import { versionService } from "./compatibility";
 import { backends } from "./backends";
 import { logEvent } from "./logs";
@@ -179,10 +180,13 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const start = (id: string, spec: SpawnSpec): Instance | { error: string } => {
     if (!Array.isArray(spec?.argv) || typeof spec.argv[0] !== "string" || typeof spec.cwd !== "string") return { error: "invalid spawn spec" };
     const cwd = isAbsolute(spec.cwd) ? spec.cwd : join(home, spec.cwd);
-    const env = serviceEnv({ ...spec.env, PATH: `${join(home, ".local", "bin")}:${spec.env?.PATH ?? process.env.PATH ?? ""}` });
+    const backend = spec.argv[0] === "claude" ? "cc" : spec.argv[0] === "cli-remoted"
+      ? backends.find(name => spec.argv[1] === name + "-relay") : undefined;
     let child: ChildProcess;
     try {
       mkdirSync(cwd, { recursive: true });
+      const base = serviceEnv(spec.env);
+      const env = backend ? agentEnv(backend, base) : { ...base, PATH: join(home, ".local/bin") + ":" + base.PATH };
       child = spawn(spec.argv[0], spec.argv.slice(1), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     } catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
 
@@ -263,11 +267,11 @@ export async function serve(dir = daemonDir()): Promise<void> {
         return void send(socket, { type: "ack_in", seq: msg.seq });
       }
 
-      if (req.versions === "all" || req.versions === "cc") {
+      if (req.versions === "all" || backends.includes(req.versions)) {
         parser.stop();
         querying = true;
         queries++;
-        const names = req.versions === "all" ? backends : ["cc"] as const;
+        const names = req.versions === "all" ? backends : backends.filter(b => b === req.versions);
         void Promise.all(names.map(async name => [name, await version(name).catch(() => ({}))]))
           .then(results => endJson(Object.fromEntries(results)))
           .finally(() => { queries--; setImmediate(reloadWhenIdle); });
@@ -310,6 +314,8 @@ export async function serve(dir = daemonDir()): Promise<void> {
       let inst = instances.get(req.id);
       if (!inst) {
         if (!req.spawn) return fail("gone", "session not found");
+        const peer = req.clientVersion ?? req.worker?.version;
+        if (peer && peer !== pkg.version) return fail("refused", "cli-remote version mismatch. Sync the worker and reload the center daemon");
         const created = start(req.id, req.spawn);
         if ("error" in created) return fail("refused", created.error);
         inst = created;

@@ -1,6 +1,9 @@
 // v0.1.0 and v0.1.1 parse management commands before checking for updates.
 // Up to v0.1.5 both launchers handle transfers without terminal bars.
 // Through v0.1.7 the center launcher downloads every architecture on update.
+// Through v0.1.10 the worker parses --mode only for Codex before selecting
+// the active build. v0.1.8 also lacks the DSH command.
+// Through v0.1.11 update and CLI_REMOTE_PIN dispatch predate strict version checks.
 // Digests are the uncompressed "files" entries in their signed release.json.
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
@@ -31,6 +34,14 @@ const oldLauncher = new Set([
   "6fa0289a7c53a8932bf09a94ebfb868aa37ac6af4c30e48e64bada1bb1e68a55",
   "114028562bcb125fde6557e752bb97a487f104e0395ba20b56b32948e487a022",
   "9389315719bc7132b6f0531258dbdd85ea054a6ad9b3e582a2eb59e601ecb7c7",
+  "9e2c99eea4b01c66b7af293b2a51ed32809d0527f3ef1bc0ffc636295c66d508",
+  "f3b1a5bd0a3e2bf8fe3d7921576e18d1f6ca17dd4eb261457314ab13053ef596",
+  "71f3e5834d18176ad582357f7709ae97c670670c5a4c144eeeef7f66acc32d4d",
+  "1a2c66408df52f923dad1d1e0edd8215b5c615c39594a64e8c1eb7cc5d0f47d9",
+  "a41f2f5019658c27b5c5f613c75f90f888e0e3812f40f5da63d0cd426efd1723",
+  "c87b4509625915502321467e1c18f28e099b6d5b9bc528b920901f6729138ddd",
+  "4138aa0ee43393da0e0f6cc9fc62ee61b2bd9d7116d9093685681b861fc3b52d",
+  "59ab7309db409458d333b53ebc6477b6def85cbb4b66e4d22727277a51fc7ef2",
 ]);
 const launcher = join(home, ".local/bin/cli-remote");
 

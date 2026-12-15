@@ -85,11 +85,11 @@ export class Bridge {
       if (!this.ready && id === this.init) {
         if (frame.error) return this.fail(new Error("remote initialization failed"));
         // The official app-server identifies itself as <client>/<version>.
-        // Refuse a known mismatch before sending an execution endpoint.
-        if (result?.userAgent) {
-          try { checkVersion("codex", parseVersion(result.userAgent.split(" ")[0])); }
-          catch (error) { return this.fail(error as Error); }
-        }
+        // Never transmit an execution token to an unidentified App Server.
+        const version = typeof result?.userAgent === "string" && parseVersion(result.userAgent.split(" ")[0]);
+        if (!version) return this.fail(new Error("unable to verify Codex App Server version"));
+        try { checkVersion("codex", version); }
+        catch (error) { return this.fail(error as Error); }
         this.reply = frame;
         this.remote({ method: "initialized", params: {} });
         this.remote({ id: this.add, method: "environment/add", params: {
