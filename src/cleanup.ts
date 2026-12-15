@@ -69,7 +69,10 @@ export async function cleanup(args: string[]) {
     }
   }
   for (const dir of [dataRoot, packages, ...runtimes, ...caches.map(c => c.dir)]) {
-    for (const name of entries(dir)) if (staging.test(name)) candidate(join(dir, name), "staging", true);
+    for (const name of entries(dir)) {
+      if (staging.test(name)) candidate(join(dir, name), "staging", true);
+      if (/^(?:[a-f0-9]{64}|[a-f0-9]{128})\.part$/.test(name)) candidate(join(dir, name), "partial download");
+    }
   }
   if (existsSync(rotatedLog)) candidate(rotatedLog, "rotated log");
   if (process.platform === "linux") for (const name of entries(tmpdir())) {

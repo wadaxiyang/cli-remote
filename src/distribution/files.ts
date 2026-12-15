@@ -41,16 +41,35 @@ export async function sendFile(path: string) {
 
 // A transfer never writes to the active file. Bound the input even if the peer
 // emits a login banner, a corrupt archive or an endless stream.
-export async function receive(stream: ReadableStream<Uint8Array>, path: string, max: number) {
-  let size = 0;
+export async function receive(stream: ReadableStream<Uint8Array>, path: string, max: number,
+  options: { start?: number; total?: number; progress?: boolean; onData?: () => void } = {}) {
+  const { start = 0, total } = options;
+  let size = start;
+  const begin = Date.now();
+  let last = begin;
+  const progress = (done: boolean) => {
+    if (!options.progress || (!process.stderr.isTTY && process.env.CLI_REMOTE_PROGRESS !== "1")) return;
+    const now = Date.now();
+    if (!done && now - last < 1000) return;
+    last = now;
+    const rate = (size - start) * 1000 / Math.max(1, now - begin);
+    const mib = (bytes: number) => (bytes / 1048576).toFixed(1) + " MiB";
+    const status = total ? Math.floor(size * 100 / total) + "% " + mib(size) + "/" + mib(total) : mib(size);
+    const eta = total && !done ? " ETA " + Math.ceil((total - size) / rate) + "s" : "";
+    console.error("cli-remote:", status, mib(rate) + "/s" + eta);
+  };
   await pipeline(Readable.from(stream), async function* (chunks) {
     for await (const chunk of chunks) {
       size += chunk.length;
-      if (size > max) throw new Error("download exceeds size limit");
+      if (size > max || (total && size > total)) throw new Error("download exceeds size limit");
+      options.onData?.();
+      progress(false);
       yield chunk;
     }
-  }, createWriteStream(path, { flags: "wx", mode: 0o600 }));
-  if (!size) throw new Error("empty download");
+  }, createWriteStream(path, { flags: start ? "a" : "wx", mode: 0o600 }));
+  if (size === start) throw new Error("empty download");
+  progress(true);
+  return size;
 }
 
 export async function download(url: string, path: string, limit: number) {
@@ -69,7 +88,7 @@ export async function fromCenter(host: string, words: string[], file: string, li
   });
   const timer = setTimeout(() => proc.kill(), limit < 1e6 ? 15_000 : 900_000);
   try {
-    await receive(proc.stdout, file, limit);
+    await receive(proc.stdout, file, limit, { progress: limit >= 1e6 });
     if (await proc.exited !== 0) throw new Error("SSH transfer failed");
   } catch (e) {
     proc.kill();

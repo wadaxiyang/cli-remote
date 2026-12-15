@@ -32,6 +32,7 @@ Grok requires cli-remoted. Codex defaults to SSH forwarding. Use --daemon or CLI
 Codex modes: read-only, workspace-write, agent (auto review), full-access.
 --full-access disables the Codex sandbox and command approvals for this invocation.
 Host: --host, CLI_REMOTE_HOST, configured worker center, or ~/.config/cli-remote/host.
+Set CLI_REMOTE_DOWNLOAD=ssh to skip public worker downloads.
 Set CLI_REMOTE_SSH to override ssh (e.g. "ssh -p 2222").
 Claude also accepts CC_REMOTE_HOST, CC_REMOTE_SSH and ~/.config/cc-remote/host.`;
 
@@ -98,7 +99,7 @@ async function main(args: string[]) {
       return (await import("./distribution/setup")).syncWorker({ ...current, host: validHost(args[1]!) }, selected);
     }
     if (current?.role === "worker") {
-      if (args.length) fail("workers sync over SSH. Use --from or --rollback on the center.");
+      if (args.length) fail("workers follow the center. Use --from or --rollback on the center.");
       return (await import("./distribution/setup")).syncWorker(current, selected);
     }
     return (await import("./distribution/release")).update(args);
@@ -147,7 +148,12 @@ async function main(args: string[]) {
   }
 
   const target = await host(flag, cc);
-  if (standalone && !selected && (mode === "doctor" || mode === "acp") &&
+  if (standalone && !selected && mode === "doctor" && machine()?.role === "worker") {
+    // Probe the locally active build. Only explicit sync or an ACP launch
+    // should fetch or activate new software.
+    await (await import("./distribution/release")).selectCachedWorker(target);
+  }
+  if (standalone && !selected && mode === "acp" &&
       (!cc || (await import("./claude/ssh")).daemonEnabled())) {
     await (await import("./distribution/release")).selectWorker(target, cc);
   }
@@ -156,13 +162,24 @@ async function main(args: string[]) {
   const direct = cc ? !(await import("./claude/ssh")).daemonEnabled()
     : backend === "codex" && process.env.CLI_REMOTE_DAEMON !== "on";
   if (mode === "acp") (await import("./connections")).beginConnection(cc ? "cc" : backend, target, !direct);
+  if (standalone && mode === "doctor" && backend === "codex") {
+    const state = await (await import("./distribution/runtime")).runtimeState();
+    if (state === "damaged") fail("worker runtime damaged. Start Codex to repair it.");
+    if (state === "missing") {
+      const center = await (await import("./workers")).contact(target);
+      if (!direct && center.daemon === false) fail("center daemon unavailable");
+      console.log("worker runtime: missing (not installed, will install on first Codex use)");
+      console.log("exec-server, sandbox and full access: not tested");
+      return;
+    }
+  }
   if (mode === "doctor" || (mode === "acp" && direct)) {
     const m = machine();
     if (m?.role === "worker" && m.host === target) {
       await (await import("./workers")).contact(target).catch(() => console.error("cli-remote: could not refresh worker registration"));
     }
   }
-  if (standalone && mode !== "shim" && mode !== "serve") {
+  if (standalone && mode === "acp") {
     if (backend === "codex") await (await import("./distribution/runtime")).installRuntime(target);
     await (await import("./distribution/release")).commitWorker(target);
   }

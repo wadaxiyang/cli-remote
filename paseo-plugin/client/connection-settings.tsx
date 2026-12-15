@@ -294,6 +294,13 @@ function ActionRow({
 
 function Result({ ok, output, theme }: Themed & { ok: boolean; output: string }) {
   const t = useWords();
+  const missing = ok && output.startsWith("worker runtime: missing");
+  if (missing) return <SettingsRow label={t("Codex not installed", "尚未安装 Codex")}>
+    <Text style={{ color: theme.colors.statusWarning }}>
+      {t("Execution and permissions have not been tested. Start Codex to install the runtime, then check again.",
+        "尚未检查执行环境及权限。首次启动 Codex 时会安装执行包，之后请重新检查。")}
+    </Text>
+  </SettingsRow>;
   return (
     <SettingsRow label={ok ? t("Success", "成功") : t("Failed", "失败")}>
       <Text

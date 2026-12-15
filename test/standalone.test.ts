@@ -77,8 +77,10 @@ const archive = process.env.CLI_REMOTE_TEST_ARCHIVE;
 if (bin && archive) test("worker repairs a damaged executable and rejects a corrupt replacement", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-runtime-"));
   const mock = join(dir, "ssh"), previous = process.env.CLI_REMOTE_SSH;
+  const source = process.env.CLI_REMOTE_DOWNLOAD;
   try {
     process.env.CLI_REMOTE_SSH = mock;
+    process.env.CLI_REMOTE_DOWNLOAD = "ssh";
     const good = `#!/bin/sh\nexec cat ${quote(archive)}\n`;
     writeFileSync(mock, good, { mode: 0o700 });
     const runtime = await installRuntime("fixture", dir);
@@ -93,6 +95,8 @@ if (bin && archive) test("worker repairs a damaged executable and rejects a corr
     expect(readFileSync(join(runtime, ".verified"), "utf8")).toBe(marker);
     expect(Bun.spawnSync([executable, "--version"]).success).toBeTrue();
   } finally {
+    if (source === undefined) delete process.env.CLI_REMOTE_DOWNLOAD;
+    else process.env.CLI_REMOTE_DOWNLOAD = source;
     if (previous === undefined) delete process.env.CLI_REMOTE_SSH;
     else process.env.CLI_REMOTE_SSH = previous;
     rmSync(dir, { recursive: true, force: true });
@@ -113,6 +117,8 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     return Bun.spawnSync([bin!, ...args], { cwd: home, env: {
       HOME: home, SHELL: "/bin/bash", PATH: path, CLI_REMOTE_NO_SYSTEMD: "1",
       CLI_REMOTE_SSH: ssh.ssh, CLI_REMOTE_RELEASE_SOURCE: "/offline",
+      // Public network unavailable. The worker must still bootstrap from SSH.
+      HTTPS_PROXY: "http://127.0.0.1:1", https_proxy: "http://127.0.0.1:1",
     }, stdin: "ignore", timeout: 30000 });
   }
   try {
@@ -137,9 +143,14 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     const lazy = run(worker, "init", "worker", "--host", host, "--lazy");
     expect(lazy.exitCode, lazy.stderr.toString()).toBe(0);
     expect(existsSync(join(worker, ".local/share/cli-remote/runtimes"))).toBeFalse();
+    const missing = run(worker, "codex", "--daemon", "doctor");
+    expect(missing.success).toBeTrue();
+    expect(missing.stdout.toString()).toContain("not installed");
+    expect(existsSync(join(worker, ".local/share/cli-remote/runtimes"))).toBeFalse();
     const bound = run(worker, "init", "worker", "--host", host);
     expect(bound.exitCode, bound.stderr.toString()).toBe(0);
     expect(bound.stderr.toString()).toContain("fetching codex-");
+    expect(bound.stderr.toString()).toContain("registry.npmjs.org download or verification failed, falling back to SSH");
     expect(run(worker, "status").stdout.toString()).toContain("center: " + host);
     const local = JSON.parse(run(worker, "status", "--json").stdout.toString());
     expect(local).toMatchObject({ role: "worker", host, version: run(worker, "--version").stdout.toString().trim() });
@@ -162,9 +173,14 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(updated.exitCode, updated.stderr.toString()).toBe(0);
     expect(updated.stdout.toString()).toContain("linux-arm64.tgz");
     expect(run(center, "init", "center").success).toBeTrue();
+    const beforeSync = run(worker, "cc", "doctor");
+    expect(beforeSync.success).toBeTrue();
+    expect(beforeSync.stderr.toString()).not.toContain("fetching");
+    expect(JSON.parse(run(worker, "status", "--json").stdout.toString()).buildId).toBe(local.buildId);
     const sync = run(worker, "update");
     expect(sync.exitCode, sync.stderr.toString()).toBe(0);
     expect(sync.stderr.toString()).not.toContain("fetching codex-");
+    expect(sync.stderr.toString()).toContain("github.com download or verification failed, falling back to SSH");
     const selected = JSON.parse(JSON.parse(readFileSync(join(release, "release.json"), "utf8")).payload);
     const build = () => JSON.parse(run(worker, "status", "--json").stdout.toString()).buildId;
     expect(build()).toBe(selected.id);
@@ -186,6 +202,13 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(workers()).toHaveLength(0);
     expect(run(worker, "init", "worker", "--host", host).success).toBeTrue();
     expect(workers()[0].id).toBe(local.workerId);
+    const rg = join(worker, ".local/share/cli-remote/runtimes/codex", target(), selected.codex, "codex-path/rg");
+    writeFileSync(rg, "broken");
+    const damaged = run(worker, "codex", "doctor");
+    expect(damaged.success).toBeFalse();
+    expect(damaged.stderr.toString()).toContain("runtime damaged");
+    expect(damaged.stderr.toString()).not.toContain("fetching");
+    expect(readFileSync(rg, "utf8")).toBe("broken");
     expect(run(center, "daemon", "uninstall").success).toBeTrue();
     expect(run(center, "status").stdout.toString()).toContain("unconfigured");
     expect(run(worker, "init", "worker", "--host", host, "--lazy").success).toBeFalse();

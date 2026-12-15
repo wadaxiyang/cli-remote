@@ -62,7 +62,9 @@ ssh -o BatchMode=yes devbox true
 cli-remote init worker --host devbox
 ```
 
-The worker remembers its center and fetches the Codex execution package for its own architecture over SSH. If you only use Claude Code or Grok Build, append `--lazy` to the second command to defer the download until you first use Codex.
+The worker binds to the center over SSH and installs the Codex package for its architecture. The center selects the version. On a cache miss the worker tries GitHub Releases for Lite and npm for Codex, then falls back to the center over SSH.
+
+Append `--lazy` to the second command to defer installation until the first Codex session. Set `CLI_REMOTE_DOWNLOAD=ssh` on workers that must skip public downloads.
 
 ### 4. Check the connection from your project
 
@@ -74,6 +76,8 @@ Run the check for your chosen backend from the project root on the worker.
 | Claude Code with reconnect by default | `cli-remote cc doctor` | `cli-remote cc` |
 | Grok Build with the daemon | `cli-remote grok doctor` | `cli-remote grok` |
 | Codex with SSH reverse forwarding | `cli-remote codex doctor` | `cli-remote codex` |
+
+If you used `--lazy` and see `worker runtime: missing`, run the check again after starting Codex for the first time.
 
 In daemon mode, look for `transport: cli-remoted`. Codex also runs a sandbox check on the worker. If the OS blocks it, `doctor` fails by default. For a trusted project, `cli-remote codex --daemon --full-access` explicitly disables the Codex sandbox and command approvals. Run `cli-remote doctor --backend codex --full-access` to check that mode. [Sandbox diagnostics](docs/distribution.md#沙箱诊断)
 
@@ -98,6 +102,8 @@ paseo daemon config set pluginsEnabled true
 paseo plugin install github:wadaxiyang/cli-remote:paseo-plugin
 paseo plugin ls cli-remote
 ```
+
+The plugin and CLI are versioned independently. For GitHub installations, run `paseo plugin update cli-remote` on the worker to update the plugin.
 
 For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)**, **Codex (Remote)** or **Grok Build (Remote)**. All three default to daemon mode.
 
@@ -155,7 +161,7 @@ Choose **Codex (remote)**, **Claude Code (remote)** or **Grok Build (remote)** i
 
 Run `cli-remote doctor --json` to compare installed CLIs with the [tested versions](compatibility.json). Version checks, account access and sandbox diagnostics are reported separately. [GitHub Actions](.github/workflows/upstreams.yml) checks upstream changes daily. Workers need no access to public registries.
 
-Workers also check for updates when starting an agent or running `doctor`. The daemon waits for existing instances to finish before switching versions. See [updates and rollback](docs/distribution.md#更新).
+Workers sync when starting an agent. `doctor` checks the current installation without downloading software. If the Codex runtime is missing, it reports that execution remains untested. The daemon waits for existing instances to finish before switching versions. See [updates and rollback](docs/distribution.md#更新).
 
 ### Execution and data
 

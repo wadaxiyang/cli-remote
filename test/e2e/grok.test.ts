@@ -25,7 +25,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/grok-agent.ts"
 `, { mode: 0o700 });
     if (real) ssh = await loopback(dir, center, path);
     expect(daemonControl(center, path, "install").success).toBe(true);
-    const env = { HOME: work, PATH: path, SIDE: "worker", FAKE_HOST_HOME: center,
+    const env = { CLI_REMOTE_DOWNLOAD: "ssh", HOME: work, PATH: path, SIDE: "worker", FAKE_HOST_HOME: center,
       CLI_REMOTE_HOST: real ? "127.0.0.1" : "fakehost", CLI_REMOTE_SSH: ssh?.ssh ?? join(import.meta.dir, "fakessh") };
     const pid = join(dir, "ssh.pid");
     const wrapper = join(dir, "transport");

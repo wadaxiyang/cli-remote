@@ -62,7 +62,9 @@ ssh -o BatchMode=yes devbox true
 cli-remote init worker --host devbox
 ```
 
-工作机会记住中心机，并通过 SSH 获取本机架构的 Codex 执行包。只用 Claude Code 或 Grok Build 时，在第二条命令末尾加 `--lazy`，即可推迟这次下载。
+工作机通过 SSH 绑定中心机，按中心机指定的版本安装本机架构的 Codex 执行包。缺少文件时优先从官方源下载（Lite 走 GitHub Releases，Codex 走 npm），失败后通过 SSH 从中心机获取。已校验的缓存可直接复用。
+
+只用 Claude Code 或 Grok Build 时，在第二条命令末尾加 `--lazy`，首次启动 Codex 时再安装。工作机禁止访问公网时，设置 `CLI_REMOTE_DOWNLOAD=ssh`。
 
 ### 4. 在项目目录检查连接
 
@@ -75,7 +77,9 @@ cli-remote init worker --host devbox
 | [Grok Build](docs/grok.md)，使用守护进程 | `cli-remote grok doctor` | `cli-remote grok` |
 | Codex，使用 SSH 反向转发 | `cli-remote codex doctor` | `cli-remote codex` |
 
-守护模式下，检查结果应包含 `transport: cli-remoted`。Codex 还会在工作机实际运行沙箱命令。若系统拒绝执行，请查看[沙箱诊断](docs/distribution.md#沙箱诊断)。受信任项目可显式使用 `cli-remote codex --daemon --full-access`。这会关闭该会话的 Codex 沙箱和命令审批。[权限模式与会话切换](docs/usage.md#codex-权限)
+使用 `--lazy` 且尚未安装 Codex 时，检查会提示 `worker runtime: missing`。首次启动 Codex 后请重新检查。
+
+守护模式下，完整检查结果应包含 `transport: cli-remoted`。Codex 还会在工作机实际运行沙箱命令。若系统拒绝执行，请查看[沙箱诊断](docs/distribution.md#沙箱诊断)。受信任项目可显式使用 `cli-remote codex --daemon --full-access`。这会关闭该会话的 Codex 沙箱和命令审批。[权限模式与会话切换](docs/usage.md#codex-权限)
 
 ### 查看机器与绑定
 
@@ -98,6 +102,8 @@ paseo daemon config set pluginsEnabled true
 paseo plugin install github:wadaxiyang/cli-remote:paseo-plugin
 paseo plugin ls cli-remote
 ```
+
+插件和 CLI 独立编号。通过 GitHub 安装的插件可在工作机运行 `paseo plugin update cli-remote` 单独更新。
 
 本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)**、**Codex (Remote)** 或 **Grok Build (Remote)**。三个后端默认使用守护模式。
 
@@ -157,7 +163,7 @@ paseo plugin ls cli-remote
 
 运行 `cli-remote doctor --json` 可以查看各后端的已安装版本、[测试基线](compatibility.json)和[兼容性判断](docs/usage.md#上游兼容性)。版本、账号和沙箱分别检查。仓库每天通过 [GitHub Actions](.github/workflows/upstreams.yml) 跟踪上游变化，工作机无需访问软件仓库。
 
-工作机也会在下次启动 ACP 或运行 `doctor` 时自动检查更新。守护进程会等现有实例结束后再切换版本。详见[版本管理与回滚](docs/distribution.md#更新)。
+工作机启动 ACP 时自动同步版本。`doctor` 只诊断当前安装，缺少 Codex 执行包时会提示尚未测试执行环境，检查期间不下载程序。守护进程会等现有实例结束后再切换版本。详见[版本管理与回滚](docs/distribution.md#更新)。
 
 ### 执行位置与数据
 

@@ -19,7 +19,7 @@ for (const reconnect of [false, true]) test(reconnect
   const host = join(dir, "host");
   for (const path of [work, home, host]) mkdirSync(path, { recursive: true });
   const env = {
-    PASEO_AGENT_ID: "codex-agent", PASEO_WORKSPACE_ID: "test-workspace",
+    CLI_REMOTE_DOWNLOAD: "ssh", PASEO_AGENT_ID: "codex-agent", PASEO_WORKSPACE_ID: "test-workspace",
     HOME: home, CODEX_HOME: home, SIDE: "worker", SHELL: "/bin/bash",
     PATH: binary ? "/usr/bin:/bin" : join(root, "node_modules/.bin") + ":" + process.env.PATH,
     CLI_REMOTE_HOST: process.env.CLI_REMOTE_TEST_SSH === "1" ? "127.0.0.1" : "fakehost",
@@ -117,6 +117,20 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       env.CLI_REMOTE_SSH = wrapper;
     }
     const args = ["codex", "doctor", ...(reconnect ? ["--daemon"] : [])];
+    if (binary) {
+      mkdirSync(join(host, ".config/cli-remote"), { recursive: true });
+      writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
+      const pending = Bun.spawnSync([...entry, ...args], { cwd: work, env, timeout: 30_000 });
+      expect(pending.success, pending.stderr.toString()).toBeTrue();
+      expect(pending.stdout.toString()).toContain("worker runtime: missing");
+      expect(pending.stderr.toString()).not.toContain("fetching");
+      expect(existsSync(join(home, ".local/share/cli-remote/runtimes"))).toBeFalse();
+      // First actual ACP launch installs the runtime without a model turn.
+      const first = client("codex", work, env, false);
+      try {
+        await first.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      } finally { await first.close(); }
+    }
     const doctor = Bun.spawn([...entry, ...args], {
       cwd: work, env: { ...env, CLI_REMOTE_DAEMON: "off" }, stdout: "pipe", stderr: "pipe",
     });
@@ -139,7 +153,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
     expect(report).toContain("account: custom provider");
     if (reconnect) expect(report).toContain("cli-remoted");
     if (binary) {
-      expect(diagnostics).toContain("fetching codex-");
+      expect(diagnostics).not.toContain("fetching");
       if (process.env.CLI_REMOTE_TEST_RELEASE) {
         const signed = JSON.parse(readFileSync(join(process.env.CLI_REMOTE_TEST_RELEASE, "release.json"), "utf8"));
         const hash = JSON.parse(signed.payload).files[target()];

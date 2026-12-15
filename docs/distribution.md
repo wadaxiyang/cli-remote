@@ -47,7 +47,7 @@ cli-remote codex doctor
 ```
 
 - A 预取并校验两种架构的 Codex 包，安装 `~/.local/bin/cli-remoted` 作为 SSH 入口并启动服务。重复初始化会复用缓存和兼容的运行中服务。保留 Lite 的安装路径。无可用的 systemd 用户服务时使用后台进程，也可指定 `CLI_REMOTE_NO_SYSTEMD=1`。
-- B 通过 SSH 检查 A 的角色和协议，按本机架构取回执行组件。只用 Claude 时可运行 `cli-remote init worker --host devbox --lazy`，首次使用 Codex 时再下载。`doctor` 成功后去掉该参数即可启动 ACP。Codex 可加 `--daemon` 开启断线重连。
+- B 通过 SSH 检查 A 的角色和协议，默认安装本机架构的 Codex 执行包。运行 `cli-remote init worker --host devbox --lazy` 可推迟到首次启动 Codex。按需安装的工作机执行 `update` 时也会跳过执行包。去掉 `doctor` 参数即可启动 ACP。Codex 可加 `--daemon` 开启断线重连。
 - 角色按用户保存在 `~/.config/cli-remote/machine.json`，权限为 `0600`。初始化完成后才替换配置。更换中心机时在 B 重跑 `init worker`。A 要改作工作机时，先等会话结束再执行 `cli-remote daemon uninstall` 取消中心机角色。`status` 显示角色和关联机器，`daemon status` 检查本机运行中的服务。
 - [Paseo 插件](usage.md#paseo-插件) 用 `status --json` 读取本地角色、绑定和生效版本，带 `--host devbox` 时还会通过 SSH 核对中心机角色、协议和版本。`update --host devbox` 仅对已绑定的工作机生效，按指定中心机同步且不会改写绑定。
 
@@ -73,8 +73,11 @@ cli-remote codex doctor
 ## 组件来源和缓存
 
 - Bun 运行时、两个 ACP 适配器、MCP 桥接和守护程序一起编译。安装完成后，B 运行和更新时无需系统 Bun、Node.js、npm 或外部解压命令。项目依赖、自定义 MCP 服务及其运行环境仍由 B 提供。
-- B 按自己的平台申请官方 `@openai/codex` 压缩包。A 从固定的 npm 地址下载并核对内嵌 `bun.lock` 的 SHA-512。A 的缓存位于 `~/.cli-remote/packages/`，同一个包的并发下载使用文件锁协调。可在 A 用 `cli-remote prefetch codex linux-x64` 单独补齐缓存。B 取得 Lite 后无需访问公共下载站。
-- B 收到 SSH 字节流后独立校验，再通过 Bun 解压到临时目录，保留 Codex 的原生资源布局。安装位置为 `~/.local/share/cli-remote/runtimes/codex/<平台>/<版本>/`。新会话启动时校验主要程序，损坏时重新获取。Linux x64 的 0.177.4 压缩包约 150 MiB，解包后约 401 MiB。升级会保留旧目录。设置 `--lazy` 的工作机只使用 Claude 时不会下载这些文件。
+- A 在 `~/.cli-remote/packages/` 缓存两个架构的官方 Codex 包。可在 A 用 `cli-remote prefetch codex linux-x64` 补齐缓存。
+- B 通过 SSH 获取 A 选定的清单并验证 Ed25519 签名。签名无效直接停止。B 只取本机架构的文件，不查询最新版本。已校验的程序和执行包优先复用。仅 Lite 更新且 Codex 版本不变时，无需重传 Codex。
+- 缓存缺失或损坏时，B 从 GitHub Releases 的指定版本下载 Lite，按清单校验 gzip 和可执行文件的 SHA-256。Codex 平台包从 npm 官方地址下载，按所选程序内嵌的 `bun.lock` 校验 SHA-512。连接失败、超时或文件校验失败时，B 自动通过 SSH 向 A 请求相应文件并独立校验。工作机设置 `CLI_REMOTE_DOWNLOAD=ssh` 可跳过公网请求，不影响首次获取 Lite 的安装脚本。
+- 终端显示已传输大小和速度。已知总量时还显示百分比和预计剩余时间。设置 `CLI_REMOTE_PROGRESS=1` 可在非交互环境通过标准错误读取进度。HTTP 下载中断且未通过 SSH 完成时，下次尝试用 Range 续传。服务器忽略 Range 时重新下载。SSH 回退从头传输，校验失败的文件不会激活。
+- B 校验执行包后通过 Bun 解压到临时目录，保留 Codex 的原生资源布局。安装位置为 `~/.local/share/cli-remote/runtimes/codex/<平台>/<版本>/`。新会话启动时校验主要程序，损坏时重新获取。Linux x64 的 0.177.4 压缩包约 150 MiB，解包后约 401 MiB。升级会保留旧目录。设置 `--lazy` 的工作机只使用 Claude 时不会下载这些文件。
 - A 的厂商 CLI 和登录凭据不随这些包下发。更新不替换 A 自行安装的厂商 CLI。升级前请检查其与锁定版本的兼容性。缓存和会话是不同的目录，清理时不要删除使用中的版本或会话数据。
 
 ## 构建
@@ -107,7 +110,7 @@ test -e "$CLI_REMOTE_SIGNING_KEY" || openssl genpkey -algorithm ED25519 -out "$C
 ### GitHub 发布
 
 1. 在仓库 **Settings → Secrets and variables → Actions → New repository secret** 中创建 `CLI_REMOTE_SIGNING_KEY`。值填正式私钥的完整 PEM **内容**，保留换行以及首尾的 `-----BEGIN PRIVATE KEY-----` 和 `-----END PRIVATE KEY-----`。不要填路径、公钥或测试密钥。
-2. 确认仓库允许工作流创建 Release，且版本标签与 `package.json` 匹配。发布前同步更新 `paseo-plugin/package.json` 和插件锁文件，发布测试会核对三处版本。例如 `0.1.0` 对应 `v0.1.0`。可在 `docs/releases/v0.1.0.md` 编写该版本的发布说明。
+2. 确认仓库允许工作流创建 Release，且版本标签与 `package.json` 匹配。例如 CLI `0.1.5` 对应 `v0.1.5`，发布说明放在 `docs/releases/v0.1.5.md`。Paseo 插件独立编号。仅在更新插件版本时同步修改 `paseo-plugin/package.json` 和插件锁文件，测试会核对两者的版本。
 3. 推送 `v*` 标签会触发[发布工作流](../.github/workflows/release.yml)。工作流检查版本、安装锁定依赖、运行类型检查和测试，签名构建并校验后创建 GitHub Release。缺少对应的发布说明时由 GitHub 自动生成。仓库公开且有正式 Release 后，匿名安装才能使用 `latest/download`。
 
 也可以在已登录 GitHub CLI 的发布机上用以下命令完成第 1 步。该命令会覆盖同名 Secret，首次配置前请确认仓库中尚未设置它。
@@ -132,13 +135,15 @@ cli-remote update --rollback
 
 A 验证清单签名和目标架构，按签名清单分别核对 gzip 包和解压后程序的 SHA-256，并试启动本机版本。已初始化的 A 还会根据候选版本的锁文件预取并校验两个架构的 Codex 包。所有检查成功后才原子替换 `~/.cli-remote/releases/` 下的激活记录。断线、签名无效或包损坏都会中止更新。已有 daemon 实例包括断线等待重连的实例都结束后，服务再切换版本。
 
-B 执行 `cli-remote update`、启动新的 ACP 或 `doctor` 时通过 SSH 查询 A。A 首次激活签名清单之前，请在两端安装同一发行版。清单激活后，B 按内置公钥验证清单，只获取自己平台的程序，按摘要保存在 `~/.local/share/cli-remote/releases/`。与已绑定中心机同步成功后，工作机保存经签名验证的激活清单。下次调用管理命令、`--help` 或 `--version` 会先选择缓存中的生效版本，无需为查看本地信息额外连接中心机。指定其他目标的临时调用不会覆盖绑定的激活记录。工作机拒绝 `update --from`、`update --rollback` 和 `prefetch`，这些操作由 A 统一执行。若校验或启动检查失败，本次启动报错，已运行会话保持原版本。设 `CLI_REMOTE_PIN=1` 可以固定使用当前直接调用的可执行文件，仍须保证与 A 兼容。旧 Codex 包只有已缓存时才可继续分发。
+B 在初始化、执行 `cli-remote update` 或启动新的 ACP 时通过 SSH 向 A 查询版本。A 首次激活签名清单之前，请在两端安装同一发行版。清单激活后，B 按内置公钥验证清单，只获取自己平台的程序，按摘要保存在 `~/.local/share/cli-remote/releases/`。与已绑定中心机同步成功后，工作机保存经签名验证的激活清单。下次调用管理命令、`--help` 或 `--version` 会先选择缓存中的生效版本，无需为查看本地信息额外连接中心机。指定其他目标的临时调用不会覆盖绑定的激活记录。工作机拒绝 `update --from`、`update --rollback` 和 `prefetch`，这些操作由 A 统一执行。若校验或启动检查失败，本次启动报错，已运行会话保持原版本。设 `CLI_REMOTE_PIN=1` 可以固定使用当前直接调用的可执行文件，仍须保证与 A 兼容。旧 Codex 包只有已缓存时才可继续分发。
 
-默认安装路径下的官方 v0.1.0 和 v0.1.1 启动文件需要一次兼容升级。中心机在新版守护进程启动时处理，工作机在同步签名版本后处理。只有原文件和新版都通过摘要检查才会原子替换，并保留原版用于回滚。自定义脚本、符号链接、非默认安装位置和自行签名的旧构建不自动替换。使用这些安装方式时，请自行更新入口一次。后续版本通过激活清单选择，无需反复覆盖启动文件。
+默认安装路径下，中心机的官方 v0.1.0 和 v0.1.1 启动文件在新版守护进程启动时升级。工作机的官方 v0.1.0 至 v0.1.4 启动文件在同步新版签名版本后升级。这些旧启动器首次获取新版 Lite 仍走 SSH，之后才优先从 GitHub 下载。只有原文件和新版都通过摘要检查才会原子替换，并保留原版用于回滚。自定义脚本、符号链接、非默认安装位置和自行签名的旧构建不自动替换。使用这些安装方式时，请自行更新入口一次。后续版本通过激活清单选择，无需反复覆盖启动文件。
 
 ## 沙箱诊断
 
-Linux 上的 `codex doctor` 先验证传输、执行器注册和账号，再用同一个原生程序运行 `codex sandbox -- /bin/echo cli-remote-ok`。不请求模型。系统缺少 `bwrap` 时 Codex 可以使用随包携带的版本。若系统拒绝用户命名空间或网络初始化，请管理员检查 AppArmor、内核或容器策略。诊断会区分缺失组件和疑似权限限制。默认情况下沙箱失败返回非零状态。
+工作机的 `doctor` 和各后端的 `doctor` 检查当前安装，不下载、修复或切换版本。Codex 执行包尚未安装时会给出提示，汇总诊断显示警告，执行器、沙箱和完全访问均标记为未测试。执行包损坏时诊断失败。启动 Codex 可安装或修复，再运行诊断。
+
+执行包已安装时，Linux 上的 `codex doctor` 先验证传输、执行器注册和账号，再用同一个原生程序运行 `codex sandbox -- /bin/echo cli-remote-ok`。不请求模型。系统缺少 `bwrap` 时 Codex 可以使用随包携带的版本。若系统拒绝用户命名空间或网络初始化，请管理员检查 AppArmor、内核或容器策略。诊断会区分缺失组件和疑似权限限制。默认情况下沙箱失败返回非零状态。
 
 完全访问预检通过 App Server 的 `configRequirements/read` 核对受管策略，并在工作机直接运行固定的 `/bin/echo`。预检不调用模型，也不执行项目命令。显式选择 [完全访问](usage.md#codex-权限) 后仍会测试沙箱，沙箱失败只产生警告。无法确认完全访问、执行器注册失败或其他必要检查失败时，诊断仍会返回非零状态。程序不会自动提权、修改系统策略或关闭沙箱。Claude 可独立使用。
 
@@ -155,5 +160,6 @@ bun run test:standalone
 
 ### 验证范围
 
-- Linux x86_64 双机测试中，工作机使用非 root 账号，PATH 中没有 Bun 或 Node.js。仅部署一个独立文件后，Claude 版本检查通过，未安装 Codex。Codex 第一次从 A 接收包并完成执行器认证，第二次直接复用缓存。工作机保留了 Ubuntu 的系统限制，两次沙箱检查都按预期报错。此次检查使用临时中心机配置，没有调用付费模型。
+- 在隔离的 Linux x64 目录验证了从 GitHub 下载 v0.1.4 Lite、从 npm 下载 Codex 0.177.4、校验和缓存复用。OpenSSH 回环测试通过不可达的 HTTPS 代理验证两类文件自动回退到 SSH。断点续传和异常响应由模拟 HTTP 测试覆盖。新下载流程尚未在两台独立机器或 ARM64 原生环境验收。
+- 早期 SSH 分发流程的 Linux x86_64 双机测试中，工作机使用非 root 账号，PATH 中没有 Bun 或 Node.js。仅部署一个独立文件后，Claude 版本检查通过，未安装 Codex。Codex 第一次从 A 接收包并完成执行器认证，第二次直接复用缓存。工作机保留了 Ubuntu 的系统限制，两次沙箱检查都按预期报错。此次检查使用临时中心机配置，没有调用付费模型。
 - Linux x86_64 签名构建的 OpenSSH 回环测试覆盖两端初始化、默认主机、延迟安装、更新、回滚、缓存修复和两个后端的 ACP 会话。ARM64 已交叉编译并校验官方 Codex 包，尚待原生平台验收。

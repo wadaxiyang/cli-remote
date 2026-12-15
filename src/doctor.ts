@@ -36,6 +36,12 @@ async function probe(backend: Backend, host: string, info: Version, direct: bool
       .then(out => ({ ...out, error: undefined }), error => ({ stdout: String(error.stdout ?? ""), stderr: String(error.stderr ?? ""), error }));
     const { stdout, stderr, error } = response;
     info.version = reportedVersion(backend, stdout);
+    if (backend === "codex" && !error && stdout.startsWith("worker runtime: missing")) {
+      return ["warn", "worker runtime not installed, will install on first Codex use. Execution, sandbox and full access not tested"];
+    }
+    if (backend === "codex" && stderr.includes("worker runtime damaged")) {
+      return ["fail", "worker runtime damaged. Start Codex to repair it."];
+    }
     if (backend === "codex" && stdout.includes("worker full access:")) {
       const full = mode === "full-access";
       const sandbox = stdout.includes("worker sandbox: ok");
@@ -99,6 +105,7 @@ export async function doctor(args: string[]) {
     try {
       const remote = await contact(validHost(host));
       reached = true;
+      if (remote.version !== pkg.version) add("worker version", "warn", "center " + remote.version + ", worker " + pkg.version + ". Run cli-remote update to sync");
       add("ssh", "ok", "center " + remote.version + " protocol " + PROTOCOL);
       online = remote.daemon !== false;
       add("daemon", remote.daemon === undefined ? "warn" : online ? "ok" : "fail",
@@ -108,7 +115,7 @@ export async function doctor(args: string[]) {
       if (!online && !(reached && direct && backend === "codex")) continue;
       const [result, detail, compatible] = await probe(backend, host, versions[backend] = {}, direct && backend === "codex", checks, mode);
       capabilities[backend] = compatible;
-      add(backend, result, detail);
+      add(backend === "codex" && detail.startsWith("worker runtime") ? "codex runtime" : backend, result, detail);
     }
   } else if (m?.role === "center") {
     const info = await ask<{ protocol: number; version: string }>({ version: true }).catch(() => undefined);

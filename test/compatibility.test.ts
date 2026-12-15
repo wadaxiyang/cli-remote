@@ -14,10 +14,10 @@ import { requireGrok } from "../src/grok/capabilities";
 
 const { cli, bundled, sources, paseo } = baseline;
 
-test("Paseo plugin and lockfile use the CLI release version", () => {
-  expect(pluginPackage.version).toBe(pkg.version);
-  expect(pluginLock.version).toBe(pkg.version);
-  expect(pluginLock.packages[""].version).toBe(pkg.version);
+test("Paseo plugin lockfile tracks its independently versioned package", () => {
+  expect(pluginPackage.version).toMatch(/^\d+\.\d+\.\d+$/);
+  expect(pluginLock.version).toBe(pluginPackage.version);
+  expect(pluginLock.packages[""].version).toBe(pluginPackage.version);
 });
 
 test("release dependencies and Claude patch track the compatibility manifest", () => {

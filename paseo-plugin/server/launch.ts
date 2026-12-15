@@ -60,7 +60,7 @@ export function run(
         cwd,
         timeout,
         signal,
-        maxBuffer: 64 * 1024,
+        maxBuffer: progress ? 512 * 1024 : 64 * 1024,
       },
       (error, stdout, stderr) => {
         // Keep unrelated SDK warnings and SSH debug output out of the settings screen.
@@ -85,6 +85,9 @@ export function run(
         for (const line of lines) {
           const stage = /^cli-remote: stage (release|runtime|verify|activate)$/.exec(line);
           if (stage) progress(stage[1]);
+          // Forward only numeric transfer metrics, never arbitrary SSH stderr.
+          const transfer = /^cli-remote: ((?:\d{1,3}% )?\d+\.\d MiB(?:\/\d+\.\d MiB)? \d+\.\d MiB\/s(?: ETA \d+s)?)$/.exec(line);
+          if (transfer) progress(transfer[1]);
         }
       });
     }

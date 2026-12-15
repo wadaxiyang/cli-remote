@@ -235,6 +235,10 @@ function Maintenance({ c }: { c: Colors }) {
 }
 
 function advice(t: Texts, check: Report["checks"][number]) {
+  if (check.name === "codex runtime") return check.result === "warn"
+    ? t("The first Codex session will install the runtime. Run diagnostics again afterwards.", "首次启动 Codex 时会安装执行包，安装后请重新诊断。")
+    : t("Start Codex to repair the runtime, then retry.", "请启动 Codex 修复执行包，再重新诊断。");
+  if (check.name === "worker version") return t("Sync the worker with its center.", "请同步工作机版本。");
   if (check.name === "codex full access") return t("Check managed permissions on the center.", "请检查中心机的受管权限。");
   if (check.name === "codex sandbox" && check.result === "warn") return t("Full access selected. Sandbox failure is a warning.", "已选择完全访问，沙箱失败仅作为警告。");
   if (check.name === "codex" && check.detail.includes("--full-access")) return t("Review the session below or change the default in Settings.", "可在下方为指定会话确认切换，或在设置中修改默认值。");
@@ -265,6 +269,8 @@ function Diagnosis({ c, results }: { c: Colors; results: Partial<Record<Backend,
           : t("Check failed. Update the worker and check its logs.", "检查失败，请更新工作机并查看日志。")}</Text>}
       {report?.checks.filter(x => !x.name.endsWith(" version") || x.result !== "ok").map(x => {
         const title = x.name.endsWith(" account") ? t("Subscription", "订阅")
+          : x.name === "codex runtime" ? t("Codex runtime", "Codex 执行包")
+          : x.name === "worker version" ? t("Worker version", "工作机版本")
           : x.name === "codex sandbox" ? t("Worker sandbox", "工作机沙箱")
           : x.name === "codex full access" ? t("Full access available", "完全访问可用性")
           : x.name === b ? t("Execution", "执行环境") : x.name === "daemon" ? t("Daemon", "守护进程") : x.name;
@@ -359,7 +365,7 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
       </View>
       {action && <Job workspaceId={panel.workspaceId} action={action} receive={receive} />}
       {progress && <Text style={{ color: !progress.done ? c.foreground : progress.ok ? c.statusSuccess : c.statusDanger }}>
-        {stages[progress.stage]}{progress.done ? progress.ok ? t(" complete", "完成") : t(" failed · See worker logs", "失败 · 请检查工作机日志") : ""}
+        {stages[progress.stage] ?? progress.stage}{progress.done ? progress.ok ? t(" complete", "完成") : t(" failed · See worker logs", "失败 · 请检查工作机日志") : ""}
       </Text>}
       <Diagnosis c={c} results={reports} />
     </Card>

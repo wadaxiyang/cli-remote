@@ -94,6 +94,14 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
       { backend: "grok", installed: "99.1.0", status: "untested" },
     ]);
     expect(report.checks.some((c: any) => c.name === "linux-x64" && c.result === "fail")).toBeTrue();
+    if (process.env.CLI_REMOTE_TEST_BIN) {
+      const pending = await command(worker, "doctor", "--backend", "codex", "--json");
+      expect(pending.code, pending.err).toBe(0);
+      const checks = JSON.parse(pending.out).checks;
+      expect(checks).toContainEqual(expect.objectContaining({ name: "codex runtime", result: "warn" }));
+      expect(checks).not.toContainEqual(expect.objectContaining({ name: "codex sandbox" }));
+      expect(pending.err).not.toContain("fetching");
+    }
     const project = await command(worker, "doctor", "--backend", "cc", "--json");
     expect(project.code, project.err).toBe(0);
     const single = JSON.parse(project.out);

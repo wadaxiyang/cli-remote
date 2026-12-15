@@ -69,7 +69,7 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:${server.port}
 export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
 exec ${quote(cli)} "$@"
 `, { mode: 0o700 });
-    const env = { PATH: binary ? "/usr/bin:/bin" : process.env.PATH, HOME: home, SHELL: "/bin/bash",
+    const env = { CLI_REMOTE_DOWNLOAD: "ssh", PATH: binary ? "/usr/bin:/bin" : process.env.PATH, HOME: home, SHELL: "/bin/bash",
       WORKER_TEST_MARKER: marker, CLI_REMOTE_HOST: target, CLI_REMOTE_SSH: ssh, ...(shared ? {} : { CLI_REMOTE_DAEMON: "off" }) };
     if (process.env.CLI_REMOTE_TEST_SSH === "1") {
       daemon = await loopback(dir, host, process.env.PATH!);

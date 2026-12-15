@@ -29,10 +29,10 @@
 
 ## 构建与分发
 
-- 只发布 Linux x64 与 ARM64。两端共用同一套 Lite，`init center` 预取两个平台的执行包，`init worker --host` 经 SSH 从中心机同步。初始化成功后才写入角色与绑定。工作机上的 `update` 只访问中心机。修改安装或发布时同步验证 `install.sh`、`scripts/build.ts` 与 `.github/workflows/release.yml` 的资产名和校验文件。
-- 按 [发行与更新](docs/distribution.md) 验证独立版。工作机仅需可执行的用户目录和已有 SSH 客户端，不能隐式依赖全局 Bun、Node.js、npm、apt 或工作机外网。只在中心机下载锁文件指定的平台包。Claude 启动不触发 Codex 安装。
+- 只发布 Linux x64 与 ARM64。两端共用同一套 Lite，`init center` 预取两个平台的执行包，`init worker --host` 和 `update` 通过 SSH 取得中心机选定的签名清单。初始化成功后才写入角色与绑定。只有中心机决定版本和回滚。修改安装或发布时同步验证 `install.sh`、`scripts/build.ts` 与 `.github/workflows/release.yml` 的资产名和校验文件。
+- 按 [发行与更新](docs/distribution.md) 验证独立版。工作机仅需可执行的用户目录和已有 SSH 客户端，不能隐式依赖全局 Bun、Node.js、npm、apt 或工作机外网。工作机先复用缓存，缺失时按签名清单和内嵌锁文件从 GitHub Releases、npm 取指定文件，失败回退 SSH。`CLI_REMOTE_DOWNLOAD=ssh` 跳过公网。禁止在工作机查询最新版本。Claude 启动不触发 Codex 安装。
 - 发布时保留 Ed25519 签名、双端校验、版本隔离、原子切换和空闲重载。私钥只放在发布环境，不能进入仓库、程序或发行目录。跨平台构建成功与原生运行通过要分别记录。
-- 修改打包、更新、daemon 或执行器时，另跑 `bun run test:standalone`。Linux 上 Codex `doctor` 必须验证真实沙箱。失败时保留诊断并返回非零状态，仅在明确选择完全访问且其预检通过时，将沙箱失败降为警告。切换当前会话的权限须用户确认，不重放命令，不改其他会话或工作机默认值。
+- 修改打包、更新、daemon 或执行器时，另跑 `bun run test:standalone`。`doctor` 不下载或切换程序，执行包未安装时警告并标明未测试，损坏时报错。Linux 上已安装 Codex 的 `doctor` 必须验证真实沙箱。失败时保留诊断并返回非零状态，仅在明确选择完全访问且其预检通过时，将沙箱失败降为警告。切换当前会话的权限须用户确认，不重放命令，不改其他会话或工作机默认值。
 
 ## 运行边界
 
@@ -44,7 +44,7 @@
 
 ## 验证与升级
 
-- 修改 Paseo 插件时在 `paseo-plugin/` 中运行 `npm ci`、`npm run typecheck` 和 `npm test`。按 [跟进记录](docs/upstream.md#paseo-插件) 检查真实 SDK 的工作目录与配置变更。
+- Paseo 插件与 CLI 独立编号。插件版本与其 `package-lock.json` 保持一致，CLI 的发布标签与根目录 `package.json` 保持一致。修改 Paseo 插件时在 `paseo-plugin/` 中运行 `npm ci`、`npm run typecheck` 和 `npm test`。按 [跟进记录](docs/upstream.md#paseo-插件) 检查真实 SDK 的工作目录与配置变更。
 - 参考 `test/e2e/client.ts` 和 `test/e2e/fakessh`。使用隔离的 HOME、项目目录和模拟模型，检查协议协商、流式事件、工具执行位置、审批允许与拒绝、取消、恢复和子进程清理。
 - 双机验证要覆盖真实 SSH、受限 Shell、不同工作机的同名路径、转发失败及断线重连。分别记录历史恢复与执行中续跑的结果，不把同机模拟等同于双机验收。
 - [compatibility.json](compatibility.json) 记录官方 CLI、内置依赖、Paseo 和源码基线。升级时同步更新清单和验证记录。安装后运行 `bun run check:deps`，确保两个适配器与项目根目录使用同一份公共 ACP SDK，Claude Agent SDK 和 Codex CLI 均满足适配器的依赖范围。运行 `bun scripts/check-protocols.ts` 检查 Codex 接口。候选升级只在一次性环境试装，不能让工作机联网查询上游版本。

@@ -66,6 +66,12 @@ if (args[0] === "status") {
     accountId:"private"
   }}));
 } else if (args[0] === "update") {
+  if (process.env.CLI_REMOTE_PROGRESS === "1") {
+    console.error("cli-remote: stage runtime");
+    console.error("cli-remote: 25% 2.0 MiB/8.0 MiB 1.0 MiB/s ETA 6s");
+    console.error("cli-remote: 3.0 MiB 1.0 MiB/s private");
+    console.error("cli-remote: 3.0 MiB 1.0 MiB/s");
+  }
   console.log(args.join(" "));
 } else if (args.at(-1) === "doctor") {
   console.log(args.join(" "));
@@ -121,7 +127,9 @@ test("inspect versions, diagnose the sandbox and sync only the selected center",
     version: "1.2.0",
     centerVersion: "1.3.0",
   });
-  assert.equal((await sync(c)).output, "update --host override");
+  const stages: string[] = [];
+  assert.equal((await sync(c, undefined, stage => stages.push(stage))).output, "update --host override");
+  assert.deepEqual(stages, ["runtime", "25% 2.0 MiB/8.0 MiB 1.0 MiB/s ETA 6s", "3.0 MiB 1.0 MiB/s"]);
   assert.equal((await sync({ ...c, host: "" })).output, "update --host default");
   assert.equal((await doctor(c, "cc")).output, "cc --host override --daemon doctor");
   const sandbox = await doctor(c, "codex");

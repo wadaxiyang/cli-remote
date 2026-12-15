@@ -49,7 +49,7 @@ git diff "$base" "$tip" -- src patches test paseo-plugin package.json bun.lock
 
 ## 自动跟踪与候选验证
 
-[兼容性清单](../compatibility.json) 随程序编译。运行时只读取本机和已连接中心机提供的信息。中心机守护进程按可执行文件路径、设备、inode、大小和时间戳缓存成功的版本查询。Claude 的 SSH 预检结果最多缓存五分钟，单独运行 `cc doctor` 可立即刷新。Codex 与 Grok 直接复用初始化响应。
+[兼容性清单](../compatibility.json) 随程序编译。上游兼容性检查只读取本机和已连接中心机提供的信息。中心机守护进程按可执行文件路径、设备、inode、大小和时间戳缓存成功的版本查询。Claude 的 SSH 预检结果最多缓存五分钟，单独运行 `cc doctor` 可立即刷新。Codex 与 Grok 直接复用初始化响应。
 
 [上游检查工作流](../.github/workflows/upstreams.yml) 每天 06:23 UTC 运行，也可手动触发。在开发机运行 `bun scripts/upstreams.ts` 可以只查看差异。正式构建始终安装锁文件指定的版本。
 

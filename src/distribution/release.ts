@@ -1,3 +1,4 @@
+import { locked, workerDownload } from "./worker-download";
 import { createHash, verify } from "node:crypto";
 import { chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -40,18 +41,26 @@ function workerHistory(): History {
 export function takeSelection() {
   pending = process.env.CLI_REMOTE_PENDING_RELEASE;
   delete process.env.CLI_REMOTE_PENDING_RELEASE;
+  if (pending && pending !== "null") verifySelection(checkSignature(pending, key));
+}
+
+function verifySelection(manifest: Manifest) {
+  if (manifest.id !== build || (manifest.codex && manifest.codex !== pkg.dependencies["@openai/codex"])) {
+    throw new Error("worker build or Codex version does not match the center manifest");
+  }
 }
 
 export async function commitWorker(host: string) {
   const m = machine();
   if (!key || m?.role !== "worker" || m.host !== host || process.env.CLI_REMOTE_PIN === "1") return;
   // Older launchers sent --selected without forwarding the signed manifest.
-  const legacy = pending === undefined && process.execPath.startsWith(workerRoot + "/") ? await legacyLauncher(key) : undefined;
-  if (legacy) pending = await fetchManifest(host, false);
+  const upgrade = process.execPath.startsWith(workerRoot + "/") && (pending === undefined || workerHistory().active !== pending);
+  const legacy = upgrade ? await legacyLauncher(key, true) : undefined;
+  if (legacy && pending === undefined) pending = await fetchManifest(host, false);
   if (pending === undefined) return;
   const active = pending === "null" ? null : pending;
   const signed = active && checkSignature(active, key);
-  if (signed && signed.id !== build) throw new Error("worker build mismatch");
+  if (signed) verifySelection(signed);
   if (legacy && signed) await promoteLauncher(workerRoot, legacy, signed.files[target()]!);
   rememberWorker(host, active);
 }
@@ -231,8 +240,13 @@ export async function dispatchLocal(args: string[]) {
   if (m?.role !== "worker") return selectCenter();
   if (["cc", "claude", "codex", "grok"].includes(cmd) &&
       !["--help", "-h", "--version", "-v"].includes(sub)) return;
+  return selectCachedWorker(m.host);
+}
+
+export async function selectCachedWorker(host: string) {
+  if (!key || process.env.CLI_REMOTE_PIN === "1") return;
   const cached = workerHistory();
-  if (cached.host !== m.host) return;
+  if (cached.host !== host) return;
   if (!cached.active) {
     const base = await originalLauncher(workerRoot);
     if (base) launch(base);
@@ -275,6 +289,22 @@ async function fetchManifest(host: string, cc: boolean) {
   return text;
 }
 
+export async function fetchWorkerRelease(m: Manifest, platform: Target, dest: string, dir: string, ssh: () => Promise<void>) {
+  const hash = m.gzip[platform]!;
+  // The center picks the exact tag, including rollbacks. Never query latest.
+  const url = `https://github.com/wadaxiyang/cli-remote/releases/download/v${m.version}/cli-remote-${platform}.gz`;
+  await workerDownload({ url, file: join(dir, hash + ".part"), hash, algorithm: "sha256", limit: binaryLimit },
+    async archive => {
+      try {
+        await pipeline(createReadStream(archive), createGunzip(), createWriteStream(dest, { flags: "wx", mode: 0o600 }));
+        if (await digest(dest) !== m.files[platform]) throw new Error("release SHA-256 mismatch");
+      } catch (error) {
+        rmSync(dest, { force: true });
+        throw error;
+      }
+    }, ssh);
+}
+
 export async function selectWorker(host: string, cc: boolean) {
   if (!key || process.env.CLI_REMOTE_PIN === "1") return;
   const dir = workerRoot;
@@ -286,14 +316,19 @@ export async function selectWorker(host: string, cc: boolean) {
       const base = await originalLauncher(workerRoot);
       if (base) { rememberWorker(host, null); launch(base); }
     }
+    // Without an active signed manifest, only bootstrap on the same
+    // release. Never guess the center version from a public registry.
+    const center = await (await import("../workers")).checkCenter(host);
+    if (center.version !== pkg.version) throw new Error("center has no active release. Run cli-remote update on the center first.");
     pending = text;
     return;
   }
   const m = checkSignature(text, key);
-  if (m.id === build) { pending = text; return; }
+  if (m.id === build) { verifySelection(m); pending = text; return; }
   const hash = m.files[target()];
   if (!hash) throw new Error("center has no signed release for " + target());
-  const path = await install(dir, hash, dest => fromCenter(host, ["release", hash], dest, binaryLimit, cc));
+  const path = await locked(join(dir, hash), () => install(dir, hash, dest =>
+    fetchWorkerRelease(m, target(), dest, dir, () => fromCenter(host, ["release", hash], dest, binaryLimit, cc))));
   const result = Bun.spawnSync([path, "--build-id"], { timeout: 10000 });
   if (!result.success || result.stdout.toString().trim() !== m.id) throw new Error("worker binary failed startup check");
   // Old signed builds cannot publish the selection after exec themselves.

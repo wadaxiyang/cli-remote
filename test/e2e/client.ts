@@ -35,7 +35,7 @@ export function client(backend: "cc" | "codex" | "grok", work: string, env: Node
     const id = ++serial;
     const result = new Promise<Frame>(resolve => pending.set(id, resolve));
     send({ id, method, params });
-    const timer = setTimeout(() => child.kill(), 15000);
+    const timer = setTimeout(() => child.kill(), binary && method === "initialize" ? 45_000 : 15_000);
     const reply = await result;
     clearTimeout(timer);
     pending.delete(id);

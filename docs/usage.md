@@ -47,13 +47,13 @@ cli-remote init worker --host devbox
 | Default Codex permissions | 预设此工作机新会话的 [Codex 权限](#codex-权限)。默认沿用上游设置。选择完全访问后需点击“确认默认完全访问”才会保存。 |
 | Quota alerts | 默认关闭。开启后每 5 分钟检查已启用的后端，也会在查询额度时检查。剩余比例阈值默认为 20%，可设为 1 至 99 的整数。 |
 | Check | 设置页的单项检查在工作机用户主目录运行。要验证项目实际使用的环境，请从工作区打开控制面板。 |
-| Sync | 仅已绑定的工作机可用。按插件指定的主机通过 SSH 同步 cli-remote，保留原绑定。启动文件版本与会话实际使用的签名版本可能不同。 |
+| Sync | 仅已绑定的工作机可用。按插件指定的中心机同步版本，保留原绑定。缺失的程序优先从 GitHub 和 npm 下载，失败时回退到 SSH。启动文件版本与会话实际使用的签名版本可能不同。 |
 
 ### 工作区控制面板
 
 在工作区的 **Command Center** 搜索 `cli-remote`，打开 **控制面板**。界面跟随 Paseo 的中英文设置。工作区通过 Paseo Daemon 解析为工作机上的项目目录。
 
-- **连接** 显示工作机绑定、实际使用的中心机、两端 ID 和版本。每分钟检查一次 SSH 与中心机守护进程，也可手动检查。**从中心机同步** 显示发行版和执行包同步、验证、激活等阶段，按需安装的工作机跳过执行包同步。
+- **连接** 显示工作机绑定、实际使用的中心机、两端 ID 和版本。每分钟检查一次 SSH 与中心机守护进程，也可手动检查。**从中心机同步** 显示同步、验证、激活等阶段和下载速度，已知大小时还显示百分比与预计剩余时间，按需安装的工作机跳过执行包同步。
 - **一键诊断项目** 依次检查启用的后端。核对已安装版本和测试版本、账号状态与执行环境，按照当前设置测试 Codex 的守护模式或 SSH 反向转发。单项失败时保留诊断信息并继续检查其他后端。
 - **订阅额度** 按厂商返回的窗口显示剩余额度、重置时间和查询时间。开启预警后，达到阈值时通过 Paseo 提醒，耗尽时再提醒一次。去重按工作机插件进程、后端和额度窗口生效，重载插件会重置记录。
 - **日志** 可按事件类型和失败结果筛选工作机最近 100 条事件。**清理** 先预览工作机上的候选项，60 秒内确认才会执行。过期、候选项变化或确认已用过时需重新预览。日志与清理的范围是整台工作机上运行 Paseo 的用户。
@@ -102,7 +102,7 @@ cli-remote codex --daemon --full-access
 
 ### 插件维护
 
-插件更新与 cli-remote 更新分开进行。Git 安装用 `paseo plugin update cli-remote`，本地目录开发用 `paseo plugin reload cli-remote`。遇到问题时先检查以下命令的输出。
+Paseo 插件和 cli-remote 独立编号、分别更新。插件 1.1.0 的下载进度与执行包诊断需要工作机使用 cli-remote v0.1.5 或更高版本。Git 安装用 `paseo plugin update cli-remote`，本地目录开发用 `paseo plugin reload cli-remote`。遇到问题时先检查以下命令的输出。
 
 ```sh
 paseo plugin ls cli-remote
@@ -112,7 +112,7 @@ paseo provider diagnostic cli-remote-codex
 paseo provider diagnostic cli-remote-grok
 ```
 
-若插件显示 `disabled`，请确认 Paseo 已启用第三方插件。若出现 `ACP connection closed`，请用运行 Paseo Daemon 的用户检查 `cli-remote status`、SSH 和相应后端的 `doctor`。诊断与同步需要本次插件配套的 cli-remote 版本。
+若插件显示 `disabled`，请确认 Paseo 已启用第三方插件。若出现 `ACP connection closed`，请用运行 Paseo Daemon 的用户检查 `cli-remote status`、SSH 和相应后端的 `doctor`。
 
 ## 订阅额度
 
@@ -143,7 +143,7 @@ cli-remote usage --refresh
 | `cli-remote daemon stop` | 停止服务 |
 | `cli-remote daemon uninstall` | 卸载服务并清除中心机角色 |
 
-在工作机的项目目录中，用与 ACP 客户端一致的参数运行检查。守护模式下应显示 `transport: cli-remoted`。
+在工作机的项目目录中，用与 ACP 客户端一致的参数运行检查。守护模式下完整检查应显示 `transport: cli-remoted`。如果 Codex 只提示 `worker runtime: missing`，请在首次启动 Codex 后重新检查。
 
 ```sh
 cli-remote cc doctor
@@ -190,11 +190,11 @@ cli-remote cleanup --apply
 三个命令都支持 `--json`，便于脚本读取。
 
 - **中心机**的 `doctor` 检查守护进程、三个官方 CLI 的版本、账号订阅接口和两种架构的 Codex 包校验。中心机不代替工作机测试沙箱。
-- **工作机**的 `doctor` 检查 SSH、中心机身份与守护进程，随后分别运行三家后端的守护模式诊断。可以用 `--host` 临时指定中心机。请在项目目录运行。首次检查可能从中心机同步程序和 Codex 执行包。Codex 实际测试工作机沙箱，Grok 会创建不发送提示词的诊断会话。账号检查会刷新额度，不会请求模型生成回答。
+- **工作机**的 `doctor` 检查 SSH、中心机身份与守护进程，随后分别运行三家后端的守护模式诊断。可以用 `--host` 临时指定中心机。请在项目目录运行。诊断使用本机已激活的程序，版本不一致时提示运行 `cli-remote update`。检查期间不下载或修复程序。Codex 执行包尚未安装时显示警告，执行环境、沙箱和完全访问均未测试。首次启动 Codex 后请重新检查。执行包损坏会报错，可启动 Codex 修复。已安装时实际测试工作机沙箱，Grok 会创建不发送提示词的诊断会话。账号检查会刷新额度，不会请求模型生成回答。
 - 工作机使用 `--backend cc|codex|grok` 可将版本、账号和执行检查限定到一个后端。`--codex-direct` 用于诊断 Codex SSH 反向转发，账号查询仍依赖中心机守护进程。
 - 有失败项时退出码为非零，其他可执行的检查仍会继续。订阅接口没有提供额度时显示警告。只安装了部分后端时，使用 `cli-remote cc doctor`、`cli-remote codex --daemon doctor` 或 `cli-remote grok doctor` 单独排查。
 - **日志**只读取当前用户在本机的 `~/.local/state/cli-remote/logs/`。默认显示最近 50 条，`--lines` 可选 1 到 1000。每条记录仅含 UTC 时间、版本、事件、结果和可选的错误类别。约 1 MiB 时轮换，保留上一份。不导入系统日志或厂商原始输出。
-- **清理**默认只预览。加 `--apply` 才会删除超过 7 天的废弃下载目录、轮换日志和可确认不再使用的签名版本及 Codex 缓存。保留当前版、上一版、运行中程序、会话、机器配置和凭据。旧清单未声明 Codex 版本时保留相关缓存。中心机有活动实例、等待重连的实例或守护进程状态不明时跳过版本缓存清理。
+- **清理**默认只预览。加 `--apply` 才会删除超过 7 天的废弃下载目录、断点文件、轮换日志和可确认不再使用的签名版本及 Codex 缓存。保留当前版、上一版、运行中程序、会话、机器配置和凭据。旧清单未声明 Codex 版本时保留相关缓存。中心机有活动实例、等待重连的实例或守护进程状态不明时跳过版本缓存清理。
 - 在 Linux 上还会检查本用户创建超过 60 秒的 Codex 执行端点。只有记录、启动时间、程序和端点路径匹配且原父进程已经离开时，才会向残留的 `exec-server` 发送终止信号。进程退出后可再次清理端点目录。不会按进程名批量结束程序。
 
 ### 上游兼容性

@@ -11,7 +11,7 @@ Codex CLI 实验版已可从源码启动，见 [README](../README.md)。Claude C
 | 同版 Codex CLI 的 exec-server | 0.177.4 | 在工作机 B 的项目目录执行命令和文件操作，使用 B 的执行环境 |
 | cli-remote | 本仓库 | 启动进程、管理隧道、绑定执行环境、隔离本机会话、保存本地副本 |
 
-从项目根目录运行 `cli-remote codex --host A`。这是 ACP 入口，原生 Codex TUI 的审批和会话行为需要单独验证。B 不需要登录。独立版在启动 ACP 之前从 A 拉取官方平台包，源码版直接定位 `node_modules` 中的原生执行器。两种方式都用当前程序启动内置的 `codex-acp`，通过 `CODEX_PATH` 连接本项目包装程序。详见[发行与更新](distribution.md)。
+从项目根目录运行 `cli-remote codex --host A`。这是 ACP 入口，原生 Codex TUI 的审批和会话行为需要单独验证。B 不需要登录。独立版启动 ACP 前验证本机执行包，缺失或损坏时按 A 选定的版本从 npm 下载，失败后由 A 通过 SSH 提供，源码版直接定位 `node_modules` 中的原生执行器。两种方式都用当前程序启动内置的 `codex-acp`，通过 `CODEX_PATH` 连接本项目包装程序。详见[发行与更新](distribution.md)。
 
 ## 默认直连模式
 

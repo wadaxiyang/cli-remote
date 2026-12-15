@@ -1,3 +1,4 @@
+import { locked, workerDownload } from "./worker-download";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -76,39 +77,59 @@ async function fingerprint(dir: string) {
   return hashes.join("\n");
 }
 
+function runtimeDir(root: string) {
+  return join(root, "runtimes/codex", target(), version);
+}
+
+export async function runtimeState(root = dataRoot) {
+  const dest = runtimeDir(root);
+  if (!existsSync(dest)) return "missing";
+  try {
+    const expected = codexPackage(target()).hash + "\n" + await fingerprint(dest);
+    if (readFileSync(join(dest, ".verified"), "utf8") === expected) return "ready";
+  } catch { /* A partial installation must not be treated as missing. */ }
+  return "damaged";
+}
+
 export async function installRuntime(host: string, root = dataRoot) {
-  const platform = target(), spec = codexPackage(platform);
-  const base = join(root, "runtimes/codex", platform), dest = join(base, version);
-  const ok = async () => {
-    try {
-      return readFileSync(join(dest, ".verified"), "utf8") === spec.hash + "\n" + await fingerprint(dest);
-    } catch { return false; }
-  };
-  if (await ok()) return dest;
+  const dest = runtimeDir(root);
+  if (await runtimeState(root) === "ready") return dest;
+  const base = join(root, "runtimes/codex", target());
   mkdir(base);
+  return locked(dest, async () => {
+    if (await runtimeState(root) === "ready") return dest;
+    return fetchRuntime(host, root, base, dest);
+  });
+}
+
+async function fetchRuntime(host: string, root: string, base: string, dest: string) {
+  const platform = target(), spec = codexPackage(platform);
   const tmp = mkdtempSync(join(base, ".install-")), file = join(tmp, spec.name);
   try {
-    console.error(`cli-remote: fetching ${spec.name} over SSH`);
-    await fromCenter(host, ["runtime", "codex", platform, version], file, limit);
-    await verifyArchive(file, platform);
+    await workerDownload({
+      url: spec.url, file: join(base, spec.hash + ".part"), limit, hash: spec.hash, algorithm: "sha512",
+    }, async part => renameSync(part, file), async () => {
+      await fromCenter(host, ["runtime", "codex", platform, version], file, limit);
+      await verifyArchive(file, platform);
+    });
     // Keep the upstream vendor layout so Codex can locate its own bwrap.
     const extracted = join(tmp, "package/vendor", targets[platform]);
     await new Bun.Archive(await Bun.file(file).bytes()).extract(tmp);
     for (const name of executables) chmodSync(join(extracted, name), 0o700);
     writeFileSync(join(extracted, ".verified"), spec.hash + "\n" + await fingerprint(extracted));
     if (existsSync(dest)) {
-      if (await ok()) return dest; // A concurrent installer won.
+      if (await runtimeState(root) === "ready") return dest; // A concurrent installer won.
       renameSync(dest, join(tmp, "invalid"));
     }
     try { renameSync(extracted, dest); }
-    catch (e) { if (!await ok()) throw e; }
+    catch (e) { if (await runtimeState(root) !== "ready") throw e; }
     return dest;
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
 export function codexBinary() {
   const platform = target();
-  const dir = standalone ? join(dataRoot, "runtimes/codex", platform, version)
+  const dir = standalone ? runtimeDir(dataRoot)
     : join(import.meta.dir, "../../node_modules/@openai/codex-" + platform, "vendor", targets[platform]);
   return join(dir, "bin/codex");
 }
