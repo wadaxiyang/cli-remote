@@ -195,7 +195,7 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 
 运行 `cli-remote doctor --json` 可以查看各后端的已安装版本、[测试基线](compatibility.json)和[兼容性判断](docs/usage.md#上游兼容性)。版本、账号和沙箱分别检查。仓库每天通过 [GitHub Actions](.github/workflows/upstreams.yml) 跟踪上游变化，工作机无需访问软件仓库。
 
-工作机启动 ACP 时自动同步版本。`doctor` 只诊断当前安装，缺少 Codex 执行包时会提示尚未测试执行环境，检查期间不下载程序。守护进程会等现有实例结束后再切换版本。详见[版本管理与回滚](docs/distribution.md#更新)。
+工作机启动 ACP 时自动同步版本。`doctor` 只诊断当前安装，缺少 Codex 执行包时会提示尚未测试执行环境，检查期间不下载程序。升级或回滚时，工作机会自动断开空闲连接。正在执行或等待审批的任务结束后，守护进程再切换版本。详见[版本管理与回滚](docs/distribution.md#更新)。
 
 ### 执行位置与数据
 

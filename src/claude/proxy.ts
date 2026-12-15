@@ -18,7 +18,7 @@ import { stableHash } from "stable-hash";
 import { EDITS, LOCAL, PREFIX, READS, strip } from "./names";
 import { SHELL } from "../platform";
 import { projectKey, projectsDir } from "./sessions";
-import type { NotebookCellResult, StashedResult, ToolStash } from "./tools";
+import { hasRunningCommands, type NotebookCellResult, type StashedResult, type ToolStash } from "./tools";
 import { createLineParser } from "../wire";
 
 import type { SpawnLike } from "../channel";
@@ -63,8 +63,9 @@ type TranscriptMirrorFrame = {
   entries?: (SessionStoreEntry & Partial<Pick<SDKUserMessage, "message">> & { toolUseResult?: StashedResult["output"] | unknown })[];
 };
 
-type OutboundFrame = SDKMessage | SDKControlRequest | SDKControlResponse | TranscriptMirrorFrame;
-type InboundFrame = SDKControlRequest | SDKControlResponse;
+type Control = SDKControlRequest | SDKControlResponse | { type: "control_cancel_request"; request_id: string };
+type OutboundFrame = SDKMessage | Control | TranscriptMirrorFrame;
+type InboundFrame = Control | SDKUserMessage;
 type PendingToolUse = { id: string; name: string; inputHash: string };
 
 const firstTextBlock = (content: ToolResultContent): string | undefined =>
@@ -96,6 +97,9 @@ function withEditDefaults<T>(toolName: string, input: T): T {
 
 /** Rewrites the stream between the SDK and the remote claude, both ways. */
 export function rewriter(s: Session, stash?: ToolStash) {
+  let ready = false, turns = 0;
+  const controls = new Set<string>(), approvals = new Set<string>(), background = new Set<string>();
+  const idle = () => ready && !turns && !controls.size && !approvals.size && !background.size && !hasRunningCommands();
   const hostPath = new RegExp(`(?:/[^"\\\\/\\s]+)*/${escape(jsonText(s.hostDir))}(?=["/\\\\\\s]|$)`, "g");
   const local = jsonText(s.cwd), transcripts = join(projectsDir(), projectKey(s.cwd));
   const cwdSlash = s.cwd.endsWith("/") || s.cwd.endsWith("\\") ? s.cwd : `${s.cwd}/`;
@@ -315,14 +319,27 @@ export function rewriter(s: Session, stash?: ToolStash) {
 
     const m = JSON.parse(text) as OutboundFrame;
     switch (m.type) {
+      case "result":
+        ready = true;
+        turns = Math.max(0, turns - 1);
+        return text;
       // Raw streaming SSE token/input deltas carry partial fragments and need no proxy rewriting.
       case "stream_event":
         return text;
       case "system":
+        if (m.subtype === "background_tasks_changed") {
+          background.clear();
+          for (const task of m.tasks) background.add(task.task_id);
+        } else if (m.subtype === "task_started") background.add(m.task_id);
+        else if (m.subtype === "task_notification") background.delete(m.task_id);
         if (m.subtype !== "init" || !Array.isArray(m.mcp_servers)) return text;
         m.mcp_servers = m.mcp_servers.filter((srv) => srv.name !== BRIDGE_SERVER);
         return JSON.stringify(m);
+      case "control_cancel_request":
+        approvals.delete(m.request_id);
+        return text;
       case "control_response": {
+        if (controls.delete(m.response?.request_id)) ready = true;
         if (m.response?.subtype !== "success") return text;
         const payload = m.response.response as { mcpServers?: McpServerStatus[] } | undefined;
         if (!Array.isArray(payload?.mcpServers)) return text;
@@ -370,8 +387,11 @@ export function rewriter(s: Session, stash?: ToolStash) {
             }
             return changed ? JSON.stringify(m) : text;
           }
-          case "can_use_tool":
-            return rewriteCanUseTool(m, req as CanUseToolRequest, reply);
+          case "can_use_tool": {
+            const prompt = rewriteCanUseTool(m, req as CanUseToolRequest, reply);
+            if (prompt !== null) approvals.add(m.request_id);
+            return prompt;
+          }
           default:
             return text;
         }
@@ -384,6 +404,10 @@ export function rewriter(s: Session, stash?: ToolStash) {
   function inbound(line: string): string {
     if (!line.startsWith("{")) return line;
     const m = JSON.parse(line) as InboundFrame;
+    if (m.type === "user") turns++;
+    if (m.type === "control_request") controls.add(m.request_id);
+    if (m.type === "control_cancel_request") controls.delete(m.request_id);
+    if (m.type === "control_response") approvals.delete(m.response?.request_id);
     if (m.type === "control_request" && m.request?.subtype === "set_permission_mode") s.mode = m.request.mode;
     if (m.type !== "control_response" || m.response?.subtype !== "success") return line;
 
@@ -413,12 +437,13 @@ export function rewriter(s: Session, stash?: ToolStash) {
     payload!.updatedPermissions = updates.filter((u) => u.type !== "addDirectories" && (!("rules" in u) || u.rules.length > 0));
     return JSON.stringify(m);
   }
-  return { outbound, inbound };
+  return { outbound, inbound, idle };
 }
 
 /** Wraps the ssh process so the SDK reads and writes through the rewriter. */
 export function proxy(child: SpawnLike, s: Session, stash?: ToolStash): SpawnedProcess {
-  const { outbound, inbound } = rewriter(s, stash), stdin = new PassThrough(), stdout = new PassThrough();
+  const { outbound, inbound, idle } = rewriter(s, stash), stdin = new PassThrough(), stdout = new PassThrough();
+  child.drainWhenIdle?.(idle, () => child.kill("SIGTERM"));
   const toClaude = child.sendLine ?? ((line: string) => { if (child.stdin!.writable) child.stdin!.write(`${line}\n`); });
   child.stdin!.on("error", () => {});
 

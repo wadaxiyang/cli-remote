@@ -96,6 +96,7 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 };
 
 type Instance = {
+  drain?: boolean;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number;
   state: "running" | "detached" | "exited";
@@ -123,10 +124,11 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const usage = (await import("./usage/center")).usageService(dir);
   const catalog = (await import("./catalog/catalog")).catalogService(dir);
   let queries = 0;
+  let closing = 0;
   let stopping = false;
   let reloadPending = false;
   const reloadWhenIdle = () => {
-    if (!reloadPending || stopping || instances.size || queries) return;
+    if (!reloadPending || stopping || instances.size || queries || closing) return;
     // exec preserves the systemd service PID. Re-enter the original wrapper
     // so rollback also works when the current executable came from the cache.
     const wrapper = join(home, ".local/bin/cli-remoted");
@@ -173,6 +175,11 @@ export async function serve(dir = daemonDir()): Promise<void> {
     inst.drop?.();
     if (inst.state !== "exited") {
       inst.state = "exited";
+      // Keep the shutdown deadline alive until the relay has reaped its CLI.
+      if (inst.child.exitCode === null && inst.child.signalCode === null) {
+        closing++;
+        inst.child.once("close", () => { closing--; setImmediate(reloadWhenIdle); });
+      }
       try { inst.child.kill("SIGTERM"); } catch {}
       setTimeout(() => { try { if (inst.child.exitCode === null && inst.child.signalCode === null) inst.child.kill("SIGKILL"); } catch {} }, 3000).unref();
     }
@@ -292,7 +299,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
       }
       if (req.version || req.status) {
         return endJson(req.status ? {
-          ...info,
+          ...info, reloadPending,
           instances: [...instances.values()].map(({ id, workerId, state, child, cwd, started, baseSeq, outSeq, inSeq, bytes }): InstanceInfo =>
             ({ id, workerId, state, pid: child.pid, cwd, started, baseSeq, outSeq, inSeq, bytes })),
         } : info);
@@ -304,7 +311,8 @@ export async function serve(dir = daemonDir()): Promise<void> {
       }
       if (req.reload) {
         reloadPending = true;
-        return endJson({ ok: true, pending: instances.size > 0 }, () => setImmediate(reloadWhenIdle));
+        for (const inst of instances.values()) if (inst.drain) send(inst.client, { type: "drain" });
+        return endJson({ ok: true, pending: Boolean(instances.size || queries || closing) }, () => setImmediate(reloadWhenIdle));
       }
       if (req.stop) { socket.once("close", shutdown); return endJson({ ok: true, pid: process.pid }, shutdown); }
       if (req.type !== "hello" || req.protocol !== PROTOCOL) {
@@ -362,6 +370,10 @@ export async function serve(dir = daemonDir()): Promise<void> {
       attached = inst;
       inst.state = "running";
       inst.client = socket;
+      // A control message, never part of the vendor stream or replay cursor.
+      // Notify reconnecting workers only after replaying their missed output.
+      inst.drain = req.drain === true;
+      if (reloadPending && inst.drain) send(socket, { type: "drain" });
       parser.setMaxBytes(Math.max(cap, DEFAULT_SPOOL_BYTES));
       const onClose = () => inst!.drop?.(false);
       inst.drop = (end = true) => {

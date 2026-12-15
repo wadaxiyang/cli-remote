@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
 import { loopback } from "./loopback";
-import { daemonControl } from "./daemon";
+import { daemonControl, requestReload } from "./daemon";
 import { binary, client, connections, entry } from "./client";
 
 function stream(model: string, tool?: { name: string; input: object }) {
@@ -153,6 +153,7 @@ exec ${quote(cli)} "$@"
       expect(rules[3]).toEqual([1, Number(shared), 1, 0]);
       expect(resumed.events).toContain("session/request_permission");
       expect(existsSync(join(work, "denied.txt"))).toBeFalse();
+      if (shared) await (await requestReload(host))();
     } finally {
       await resumed.close();
     }

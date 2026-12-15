@@ -35,6 +35,7 @@ export async function serve(host: string, doctor: boolean, permission?: CodexMod
       frame => channel.ssh.stdin.write(JSON.stringify(frame) + "\n"),
       doctor ? report : frame => process.stdout.write(JSON.stringify(frame) + "\n"),
       stop, () => { if (!doctor) { clearTimeout(timer); linkState("connected"); } });
+    if (!doctor) channel.ssh.drainWhenIdle?.(() => bridge.idle, stop);
     function report(frame: Frame) {
       if (frame.method) return;
       if (frame.error && frame.id !== 3) return stop(new Error("remote account check failed"));

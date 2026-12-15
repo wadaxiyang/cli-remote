@@ -1,3 +1,6 @@
+import { statSync } from "node:fs";
+import { join } from "node:path";
+import { ask } from "../../src/daemon";
 import { entry } from "./client";
 
 // Exercise the public daemon commands only in the fixture's disposable HOME.
@@ -15,4 +18,22 @@ export function daemonControl(home: string, path: string, command: "install" | "
     return Bun.spawnSync([...entry, "update", "--from", process.env.CLI_REMOTE_TEST_RELEASE], options);
   }
   return result;
+}
+
+// Require a real exec of the wrapper, without closing the ACP client first.
+export async function requestReload(home: string) {
+  const dir = join(home, ".cli-remote"), file = join(dir, "daemon.pid");
+  const modified = statSync(file).mtimeMs;
+  const { pid } = await ask({ version: true }, dir);
+  const reply = await ask({ reload: true }, dir);
+  if (!reply.pending) throw new Error("expected a live daemon instance");
+  return async () => {
+    for (let i = 0; i < 100; i++) {
+      const status = await ask({ status: true }, dir).catch(() => undefined);
+      if (status && !status.reloadPending && status.pid === pid && !status.instances.length &&
+          statSync(file).mtimeMs > modified) return;
+      await Bun.sleep(80);
+    }
+    throw new Error("idle client blocked daemon reload");
+  };
 }

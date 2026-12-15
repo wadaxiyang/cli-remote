@@ -12,7 +12,7 @@ import {
   AgentApp, ClientApp, ndJsonStream, PROTOCOL_VERSION, RequestError,
   type SessionConfigOption, type AgentConnection, type ClientConnection, type SetSessionConfigOptionResponse, type NewSessionResponse, type LoadSessionResponse, type McpServer, type NewSessionRequest, type RequestPermissionRequest,
 } from "@agentclientprotocol/sdk";
-import { killAll, localTools } from "../claude/tools";
+import { hasRunningCommands, killAll, localTools } from "../claude/tools";
 import { bridge } from "../mcp/bridge";
 import { mcpGateway } from "../mcp/gateway";
 import { connectRelay } from "../relay";
@@ -186,6 +186,13 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
     const primary = await connect(relay, signal);
     const { init, version } = primary;
     let primaryInUse = false;
+    // The primary connection owns the whole ACP adapter, including any
+    // extra Grok relays. An aborted turn is busy until its request settles.
+    let operations = 0;
+    const extraRelays = new Set<() => boolean>();
+    if (!doctor) relay.drainWhenIdle(() => operations === 0 && !hasRunningCommands() &&
+      [...extraRelays].every(canDrain => canDrain()) &&
+      [...live.values()].every(s => s.ready && !s.turn && !s.switching), stop);
     if (!doctor) { clearTimeout(timer); linkState("connected"); }
 
     function check(p: { cwd?: string | null; additionalDirectories?: string[] }) {
@@ -230,8 +237,15 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         return { type: "http", name, url: route.url,
           headers: Object.entries(route.http_headers).map(([name, value]) => ({ name, value })) };
       }
+      operations++;
       try {
-        const peer = extra ? await connect(await launch(lifetime), lifetime) : primary;
+        let peer = primary;
+        if (extra) {
+          const link = await launch(lifetime);
+          extraRelays.add(link.canDrain);
+          lifetime.addEventListener("abort", () => extraRelays.delete(link.canDrain), { once: true });
+          peer = await connect(link, lifetime);
+        }
         const { agent } = peer;
         port = peer.port;
         let mode = initial;
@@ -268,7 +282,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         if (restore && session) live.delete(restore);
         if (error instanceof RequestError && error.code === -32602) throw new RequestError(-32602, unknown);
         throw new RequestError(-32603, name + " session unavailable. Check " + login + " and worker MCP connectivity.");
-      }
+      } finally { operations--; }
     }
 
     if (doctor) {
@@ -331,7 +345,11 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       if (params.configId === "mode") return { configOptions: await select(s, params.value) };
       if (!["model", "reasoning_effort"].includes(params.configId)) return invalid("unsupported " + name + " setting");
       if (dsh && params.configId === "model" && !accountModel(params.value)) return invalid("DSH account model required");
-      const result = await s.agent.request<SetSessionConfigOptionResponse>("session/set_config_option", { sessionId: params.sessionId, configId: params.configId, value: params.value });
+      operations++;
+      let result: SetSessionConfigOptionResponse;
+      try {
+        result = await s.agent.request<SetSessionConfigOptionResponse>("session/set_config_option", { sessionId: params.sessionId, configId: params.configId, value: params.value });
+      } finally { operations--; }
       try { return { configOptions: configure(s, result.configOptions) }; }
       catch {
         stop(new Error("DSH account model unavailable"));

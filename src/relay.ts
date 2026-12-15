@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { createConnection, createServer, type Socket } from "node:net";
 import { PassThrough, type Readable, type Writable } from "node:stream";
-import { channel } from "./channel";
+import { channel, type DrainWhenIdle } from "./channel";
 import { createLineParser } from "./wire";
 
 const reviewSecret = (key: Buffer) => createHmac("sha256", key).update("dsh-review/v1").digest("hex");
@@ -148,7 +148,10 @@ export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, f
     spawn: { argv: ["cli-remoted", (acp?.backend ?? "codex") + "-relay"], cwd: acp?.cwd ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
   });
   const stdin = new PassThrough(), stdout = new PassThrough();
-  return new Promise<{ stdin: Writable; stdout: Readable; ports: Ports; cwd?: string; version?: string; autoReview?: boolean; reviewSecret: string }>((resolve, reject) => {
+  return new Promise<{
+    stdin: Writable; stdout: Readable; drainWhenIdle: DrainWhenIdle; canDrain: () => boolean;
+    ports: Ports; cwd?: string; version?: string; autoReview?: boolean; reviewSecret: string;
+  }>((resolve, reject) => {
     function stop(error: Error) {
       reject(error);
       if (!signal.aborted) fail(error);
@@ -160,7 +163,10 @@ export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, f
         ? "DSH not installed on the center" : "DSH profile check failed. Verify the center DSH version and ACP profile."));
       if (msg.type === "ready") {
         if (!msg.ports?.mcp || (local.exec && !msg.ports.exec)) return stop(new Error("missing relay port"));
-        resolve({ stdin, stdout, reviewSecret: reviewSecret(key), ports: msg.ports, cwd: msg.cwd, version: msg.version, autoReview: msg.autoReview });
+        resolve({
+          stdin, stdout, drainWhenIdle: remote.drainWhenIdle, canDrain: remote.canDrain,
+          reviewSecret: reviewSecret(key), ports: msg.ports, cwd: msg.cwd, version: msg.version, autoReview: msg.autoReview,
+        });
       }
       else if (msg.type === "open" && ((msg.service === "exec" && local.exec) || msg.service === "mcp")) {
         mux.bind(msg.id, createConnection(local[msg.service]!, "127.0.0.1"));

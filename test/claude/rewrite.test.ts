@@ -334,3 +334,28 @@ describe("ssh", () => {
     expect(cmd).toEndWith(`exec env 'A=1' claude '--model' 'x y'`);
   });
 });
+
+test("Claude drains after results, background tasks and SDK control replies", () => {
+  const { idle, inbound, outbound } = rewriter({ cwd: "/work", hostDir: "/host", mode: "auto" });
+  const receive = (msg: object) => outbound(JSON.stringify(msg), () => {});
+  expect(idle()).toBeFalse();
+  inbound(JSON.stringify({ type: "user" }));
+  inbound(JSON.stringify({ type: "control_request", request_id: "1", request: { subtype: "interrupt" } }));
+  receive({ type: "system", subtype: "task_started", task_id: "task" });
+  receive({ type: "result" });
+  expect(idle()).toBeFalse();
+  receive({ type: "control_response", response: { request_id: "1", subtype: "success" } });
+  expect(idle()).toBeFalse();
+  receive({ type: "system", subtype: "task_notification", task_id: "task" });
+  expect(idle()).toBeTrue();
+  receive({ type: "control_request", request_id: "ask", request: {
+    subtype: "can_use_tool", tool_name: "mcp__cc__Edit", input: { file_path: "/outside" },
+  } });
+  expect(idle()).toBeFalse();
+  receive({ type: "control_cancel_request", request_id: "ask" });
+  expect(idle()).toBeTrue();
+  inbound(JSON.stringify({ type: "user" }));
+  expect(idle()).toBeFalse();
+  receive({ type: "result" });
+  expect(idle()).toBeTrue();
+});

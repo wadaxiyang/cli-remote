@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
 import { client, connections, entry } from "./client";
-import { daemonControl } from "./daemon";
+import { daemonControl, requestReload } from "./daemon";
 import { loopback } from "./loopback";
 
 for (const backend of ["grok", "dsh"] as const)
@@ -114,8 +114,11 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     const pending = next.call("session/prompt", prompt("wait"));
     for (let i = 0; i < 100 && !existsSync(join(center, "waiting")); i++) await Bun.sleep(30);
     await expect(next.call("session/set_mode", { sessionId, modeId: "full-access" })).rejects.toThrow("between turns");
+    const reloaded = await requestReload(center);
+    await Bun.sleep(2400); // long enough to drain if cancellation or silence were treated as idle
     next.send({ method: "session/cancel", params: { sessionId } });
     expect((await pending).stopReason).toBe("cancelled");
+    await reloaded();
     writeFileSync(join(work, "AGENTS.md"), "WORKER_RULE_V2");
     const resumed = await open(work, false);
     const result = await resumed.call(backend === "dsh" ? "session/resume" : "session/load", { ...params, sessionId });
@@ -176,6 +179,9 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       await auto.call("session/set_config_option", { sessionId, configId: "mode", value: "auto" });
       await run("auto-read", "end_turn", 0);
       rmSync(join(center, "second"));
+      // Both Grok relay connections must drain before the daemon switches.
+      const drained = await requestReload(center);
+      await drained();
       const again = await open(work, true, ["--mode", "auto"]);
       const restored = await again.call("session/load", { ...params, sessionId });
       expect(restored.configOptions.at(-1).currentValue).toBe("auto");

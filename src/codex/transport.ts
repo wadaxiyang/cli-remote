@@ -9,7 +9,10 @@ import { mcpGateway } from "../mcp/gateway";
 import { codexBinary, codexEnv } from "../distribution/runtime";
 import { codexSsh } from "../ssh";
 
-export type Channel = { ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout">; url: string; token: string; publish: (servers: Record<string, any>) => object };
+export type Channel = {
+  ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout"> & { drainWhenIdle?: import("../channel").DrainWhenIdle };
+  url: string; token: string; publish: (servers: Record<string, any>) => object;
+};
 
 export async function connect(host: string, signal: AbortSignal, fail: (e: Error) => void): Promise<Channel> {
   signal.throwIfAborted();

@@ -27,7 +27,7 @@ function setup(userAgent?: string) {
     expect(remote.at(-1)?.method).toBe("environment/info");
     receive({ id: remote.at(-1)!.id, result: { cwd: pathToFileURL(path).href } });
   }
-  return { sessions, remote, client, failures, send, receive, register };
+  return { bridge, sessions, remote, client, failures, send, receive, register };
 }
 
 test("missing Codex version fails before sharing the execution endpoint", () => {
@@ -114,4 +114,36 @@ test("scope includes host, machine and project, filtering both requests and even
     expect(client.at(-1)?.error).toBeDefined();
   }
   expect(remote.at(-1)?.id).toBe(2);
+});
+
+test("Codex drains only after the last turn, RPC and approval are settled", () => {
+  const { bridge, send, receive, register, sessions } = setup();
+  expect(bridge.idle).toBeFalse();
+  register();
+  const threadId = "a", turn = { id: "t", status: "inProgress" };
+  sessions.record(threadId, { id: threadId });
+  send({ id: 1, method: "thread/resume", params: { threadId } });
+  expect(bridge.idle).toBeFalse();
+  receive({ id: 1, result: { thread: { id: threadId } } });
+  expect(bridge.idle).toBeTrue();
+  send({ id: 2, method: "turn/start", params: { threadId } });
+  expect(bridge.idle).toBeFalse();
+  receive({ id: 2, result: { turn } });
+  expect(bridge.idle).toBeFalse();
+  receive({ method: "turn/started", params: { threadId, turn } });
+  receive({ id: 3, method: "item/commandExecution/requestApproval", params: { threadId } });
+  send({ id: 3, method: "turn/interrupt", params: { threadId } });
+  receive({ id: 3, result: {} });
+  expect(bridge.idle).toBeFalse();
+  receive({ method: "turn/completed", params: { threadId, turn } });
+  expect(bridge.idle).toBeFalse();
+  send({ id: 3, result: { decision: "decline" } });
+  expect(bridge.idle).toBeTrue();
+
+  send({ id: 4, method: "turn/start", params: { threadId } });
+  receive({ method: "turn/started", params: { threadId, turn } });
+  receive({ method: "turn/completed", params: { threadId, turn } });
+  expect(bridge.idle).toBeFalse();
+  receive({ id: 4, result: { turn } });
+  expect(bridge.idle).toBeTrue();
 });

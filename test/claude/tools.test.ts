@@ -7,6 +7,7 @@ import {
   edit as makeEdit,
   glob as makeGlob,
   grep as makeGrep,
+  hasRunningCommands,
   notebookEdit as makeNotebookEdit,
   read as makeRead,
   type StashedResult,
@@ -105,7 +106,10 @@ describe("Bash", () => {
     await Bun.sleep(300);
     expect(await Bun.file(file).text()).toBe("bg-ok\n");
     const pid = Number(text.match(/ID: (\d+)/)![1]);
+    expect(hasRunningCommands()).toBeTrue();
     process.kill(-pid, "SIGKILL");
+    for (let i = 0; i < 100 && hasRunningCommands(); i++) await Bun.sleep(10);
+    expect(hasRunningCommands()).toBeFalse();
   });
   test("times out and does not wait for background children", async () => {
     const started = Date.now();

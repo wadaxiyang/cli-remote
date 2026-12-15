@@ -94,6 +94,7 @@ const IMAGES: Record<string, ImageMimeType> = { png: "image/png", jpg: "image/jp
 const rg = Bun.which("rg"), grepBin = Bun.which("grep"), pwsh = Bun.which("pwsh");
 let calls = 0, scripts = 0;
 const groups = new Set<number>();
+export const hasRunningCommands = () => groups.size > 0;
 
 type NotebookOutput = {
   output_type: "stream" | "execute_result" | "display_data" | "error";

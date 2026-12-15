@@ -19,6 +19,13 @@ export class Bridge {
   private ready = false;
   private pending = new Map<Id, { method: string; threadId?: string }>();
   private active = new Set<string>();
+  private turns = new Set<string>();
+  private requests = new Set<Id>();
+  private completedBeforeReply = new Set<string>();
+
+  get idle() {
+    return this.ready && !this.pending.size && !this.requests.size && !this.turns.size;
+  }
 
   constructor(
     private sessions: Sessions,
@@ -31,7 +38,10 @@ export class Bridge {
 
   fromClient = (frame: Frame) => {
     const { method, id, params: p = {} } = frame;
-    if (!method) return this.remote(frame); // approval or other server request response
+    if (!method) {
+      if (id != null) this.requests.delete(id);
+      return this.remote(frame);
+    }
     const reject = (message: string) => {
       if (id != null) this.client({ id, error: { code: -32602, message } });
     };
@@ -73,7 +83,7 @@ export class Bridge {
       if (!this.active.has(p.threadId)) return reject("thread not loaded");
       p.environments = [this.env];
     }
-    if (id != null && ["thread/start", "thread/resume", "thread/list"].includes(method)) {
+    if (id != null) {
       this.pending.set(id, { method, threadId: p.threadId });
     }
     this.remote(frame.params ? frame : { ...frame, params: p });
@@ -115,6 +125,11 @@ export class Bridge {
       const request = this.pending.get(id);
       const action = request?.method;
       this.pending.delete(id);
+      // turn/start acknowledges acceptance, not completion. Notifications
+      // can arrive before the response, including a very short entire turn.
+      if (action === "turn/start" && result?.turn?.status === "inProgress" &&
+          !this.completedBeforeReply.has(result.turn.id)) this.turns.add(result.turn.id);
+      if (!this.pending.size) this.completedBeforeReply.clear();
       if (result && action === "thread/list") {
         result.data = result.data.filter((thread: { id: string }) => this.sessions.owns(thread.id));
       }
@@ -130,11 +145,18 @@ export class Bridge {
         this.active.add(thread.id);
       }
     }
+    if (method === "turn/started" && p.turn?.id) this.turns.add(p.turn.id);
+    if (method === "turn/completed" && p.turn?.id) {
+      this.turns.delete(p.turn.id);
+      if (this.pending.size) this.completedBeforeReply.add(p.turn.id);
+    }
+    if (method === "serverRequest/resolved") this.requests.delete(p.requestId);
     const threadId = p.threadId ?? p.thread?.id;
     if (threadId && !this.active.has(threadId) && !this.sessions.owns(threadId)) {
       if (id != null) this.remote({ id, error: { code: -32602, message: "unknown workspace thread" } });
       return;
     }
+    if (method && id != null) this.requests.add(id);
     if (threadId && method === "item/completed" && this.active.has(threadId)) {
       const item = p.item;
       if (item.type === "agentMessage" || item.type === "userMessage") {

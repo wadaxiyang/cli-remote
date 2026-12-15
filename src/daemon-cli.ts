@@ -134,9 +134,10 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
     return 0;
   }
   if (sub === "status") {
-    const s = await tryAsk<{ version: string; protocol: number; pid: number; instances: InstanceInfo[] }>({ status: true }, console.log);
+    const s = await tryAsk<{ version: string; protocol: number; pid: number; instances: InstanceInfo[]; reloadPending?: boolean }>({ status: true }, console.log);
     if (!s) return 1;
     console.log(`daemon: v${s.version} (protocol ${s.protocol}, pid ${s.pid}), ${s.instances.length} instance(s)`);
+    if (s.reloadPending) console.log("reload pending: waiting for tasks, queries or reconnecting clients");
     for (const i of s.instances) console.log(`  ${i.id}  ${i.state}  pid=${i.pid ?? "-"}  lines=${i.baseSeq}..${i.outSeq}  bytes=${i.bytes}  ${i.cwd}`);
     return 0;
   }

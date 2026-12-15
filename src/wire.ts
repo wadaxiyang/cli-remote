@@ -16,10 +16,11 @@ export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export type SpawnSpec = { argv: string[]; cwd: string; env: Record<string, string> };
 export type ClientMsg =
-  | { type: "hello"; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean }
+  | { type: "hello"; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean; drain?: boolean }
   | { type: "in"; seq: number; line: string }
   | { type: "close" };
 export type ServerMsg =
+  | { type: "drain" }
   | { type: "ok"; protocol: number; in: number }
   | { type: "error"; code: "gone" | "busy" | "refused"; message: string }
   | { type: "out"; seq: number; line: string }

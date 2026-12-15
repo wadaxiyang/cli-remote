@@ -190,7 +190,7 @@ Choose **Codex (remote)**, **Claude Code (remote)**, **Grok Build (remote)** or 
 
 Run `cli-remote doctor --json` to compare installed CLIs with the [tested versions](compatibility.json). Version checks, account access and sandbox diagnostics are reported separately. [GitHub Actions](.github/workflows/upstreams.yml) checks upstream changes daily. Workers need no access to public registries.
 
-Workers sync when starting an agent. `doctor` checks the current installation without downloading software. If the Codex runtime is missing, it reports that execution remains untested. The daemon waits for existing instances to finish before switching versions. See [updates and rollback](docs/distribution.md#更新).
+Workers sync when starting an agent. `doctor` checks the current installation without downloading software. If the Codex runtime is missing, it reports that execution remains untested. During updates and rollbacks, workers close idle connections automatically. The daemon waits for running tasks and pending approvals before switching versions. See [updates and rollback](docs/distribution.md#更新).
 
 ### Execution and data
 

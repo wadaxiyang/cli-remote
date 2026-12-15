@@ -8,7 +8,9 @@ import { boundWorker } from "./registry";
 import { createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, quote, REMOTE_PATH, type ServerMsg, type SpawnSpec } from "./wire";
 
 type Listener = (event: "exit" | "error", listener: (...args: any[]) => void) => unknown;
+export type DrainWhenIdle = (idle: () => boolean, close: () => void) => void;
 export type SpawnLike = {
+  drainWhenIdle?: DrainWhenIdle;
   stdin: Writable | null; stdout: Readable | null;
   readonly killed: boolean; readonly exitCode: number | null; readonly signalCode?: NodeJS.Signals | null;
   kill(signal: NodeJS.Signals): boolean;
@@ -28,7 +30,7 @@ const killIfAlive = (p: ChildProcess | undefined, sig: NodeJS.Signals = "SIGTERM
 const killSoon = (p: ChildProcess, ms: number) => setTimeout(() => killIfAlive(p), ms).unref();
 
 /** Reconnecting NDJSON channel to the remote `cli-remoted attach` door with bidirectional sequence resume. */
-export function channel(opts: ChannelOptions): SpawnLike {
+export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: DrainWhenIdle; canDrain: () => boolean } {
   const id = randomUUID();
   const steal = opts.steal ?? (Bun.env.CLI_REMOTE_STEAL === "1" || Bun.env.CLI_REMOTE_STEAL === "true");
   const dataMaxBytes = Math.max(Number(Bun.env.CLI_REMOTE_SPOOL_BYTES) || 0, DEFAULT_SPOOL_BYTES);
@@ -44,6 +46,30 @@ export function channel(opts: ChannelOptions): SpawnLike {
   };
 
   let queued = 0, acknowledged = 0;
+  let drain: { idle: () => boolean; close: () => void } | undefined;
+  let drainTimer: ReturnType<typeof setInterval> | undefined;
+  const cancelDrain = () => {
+    clearInterval(drainTimer);
+    drainTimer = undefined;
+  };
+  const canDrain = () => Boolean(drainTimer && ready && !finished && child?.stdin?.writable &&
+    child.stdout?.readable && !inQueue.length);
+  // Only poll local adapter state while an update is pending. Give the
+  // adapter time to finish forwarding the final reply and saving history.
+  const requestDrain = () => {
+    if (drainTimer) return;
+    let idle = false;
+    drainTimer = setInterval(() => {
+      if (!canDrain() || !drain?.idle()) {
+        idle = false;
+        return;
+      }
+      if (!idle) { idle = true; return; }
+      cancelDrain();
+      console.error("cli-remote: closing idle connection for center update. Reopen the session after updating the worker.");
+      drain.close();
+    }, 1000).unref();
+  };
   const ack = (seq: number) => {
     if (!Number.isSafeInteger(seq) || seq < acknowledged || seq > nextIn) return false;
     acknowledged = seq;
@@ -53,6 +79,7 @@ export function channel(opts: ChannelOptions): SpawnLike {
   const finish = (code: number | null, signal: NodeJS.Signals | null = null, err?: Error) => {
     if (finished) return;
     finished = true;
+    cancelDrain();
     if (opts.workerHost) linkState((err && !killed) || code ? "failed" : "closed");
     ready = false;
     clearTimeout(reconnectTimer);
@@ -109,9 +136,10 @@ export function channel(opts: ChannelOptions): SpawnLike {
     let worker;
     try { worker = opts.workerHost ? boundWorker(opts.workerHost) : undefined; }
     catch { console.error("cli-remote: worker identity unavailable"); }
-    proc.stdin!.write(encodeMsg({ type: "hello", clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
+    proc.stdin!.write(encodeMsg({ type: "hello", drain: true, clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
 
     const detach = () => {
+      cancelDrain();
       parser.stop();
       ready = false;
       if (child === proc) child = undefined;
@@ -149,6 +177,7 @@ export function channel(opts: ChannelOptions): SpawnLike {
           return;
         }
         const msg = m as ServerMsg;
+        if (msg.type === "drain") return requestDrain();
         if (msg.type === "out" && msg.seq > lastOut) {
           if (msg.seq !== lastOut + 1) return reject("gap in daemon output", 1);
           lastOut = msg.seq;
@@ -187,6 +216,8 @@ export function channel(opts: ChannelOptions): SpawnLike {
     stdin, stdout,
     get killed() { return killed; }, get exitCode() { return exitCode; }, get signalCode() { return signalCode; },
     kill: (signal) => stop(signal),
+    canDrain,
+    drainWhenIdle: (idle, close) => { drain = { idle, close }; },
     on: (e, l) => events.on(e, l), once: (e, l) => events.once(e, l), off: (e, l) => events.off(e, l),
     sendLine: pushIn,
     onLine: (line, flush, end) => { sink = { line, flush, end }; },

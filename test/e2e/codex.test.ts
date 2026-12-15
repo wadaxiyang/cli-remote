@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { daemonControl } from "./daemon";
+import { daemonControl, requestReload } from "./daemon";
 import { binary, client, connections, entry } from "./client";
 import { target } from "../../src/distribution/files";
 import { codexBinary, codexPackage } from "../../src/distribution/runtime";
@@ -30,6 +30,7 @@ for (const reconnect of [false, true]) test(reconnect
   };
   const pidFile = join(dir, "ssh.pid");
   let interrupted: string | undefined;
+  let reloaded: (() => Promise<void>) | undefined;
   let dropped: number | undefined;
   const inputs: any[] = [];
   let onPrompt: (() => void) | undefined;
@@ -53,6 +54,8 @@ for (const reconnect of [false, true]) test(reconnect
         if (dropped > 1) process.kill(dropped, "SIGTERM");
         await Bun.sleep(120);
         interrupted = connections(work, env)[0]?.state;
+        reloaded = await requestReload(host);
+        await Bun.sleep(3000); // worker reconnects during the silent turn
       }
       const item = id === 6
         ? { type: "function_call", name: "exec_command", id: "fc_6", call_id: "c6",
@@ -215,6 +218,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
         if (approve && reconnect) {
           expect(dropped).toBeGreaterThan(1);
           expect(interrupted).toBe("reconnecting");
+          await reloaded!();
           expect(Number(readFileSync(pidFile, "utf8"))).not.toBe(dropped);
         }
         if (!approve) {
