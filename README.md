@@ -109,6 +109,8 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 
 本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)**、**Codex (Remote)** 或 **Grok Build (Remote)**。三个后端默认使用守护模式。
 
+新建会话时，打开模型选择器即可查看三家远程后端的模型和可用的思考强度。可以先选模型，再选工作机项目。首次读取需要连接中心机，后续由 Paseo 缓存。[模型选择与排查](docs/usage.md#模型与思考强度)
+
 在工作区的 **Command Center** 搜索 `cli-remote`，打开 **控制面板** 查看两端版本和项目连接、诊断已启用的后端、同步更新或查看工作机日志。选中 Agent 后打开 **会话连接**，可以看到该会话的传输方式、重连状态和成功重连次数。
 
 在 **Settings → Plugins → cli-remote** 中可以分别启停后端和开启额度预警。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)

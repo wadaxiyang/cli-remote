@@ -49,6 +49,21 @@ cli-remote init worker --host devbox
 | Check | 设置页的单项检查在工作机用户主目录运行。要验证项目实际使用的环境，请从工作区打开控制面板。 |
 | Sync | 仅已绑定的工作机可用。按插件指定的中心机同步版本，保留原绑定。缺失的程序优先从 GitHub 和 npm 下载，失败时回退到 SSH。启动文件版本与会话实际使用的签名版本可能不同。 |
 
+### 模型与思考强度
+
+从插件 1.1.2 起，在新建会话的模型选择器中选择任意 Remote 后端，即可在选择项目之前查看模型。先选模型，再选择该模型支持的思考强度。没有上报强度选项的模型不显示相应档位。保留默认值时沿用上游设置。
+
+插件通过官方 ACP 在独立临时会话中读取模型和各自的选项。某个模型拒绝切换时跳过该项。检查不发送对话提示词，也不验证实际请求的订阅权限。首次加载需要连接中心机，按需安装的工作机可能在启动 Codex 探测进程时下载执行包。正式会话仍须指定工作机项目目录。
+
+Paseo 按后端、工作机绑定、启动配置和目录缓存结果。全局和项目列表分别读取。切换订阅、变更中心机模型配置后，可在 Paseo 中手动刷新提供商列表。若仍只显示默认值，可在工作机确认插件版本，比较各后端返回的模型和思考强度。
+
+```sh
+paseo plugin ls cli-remote
+paseo provider models cli-remote-cc --thinking
+paseo provider models cli-remote-codex --thinking
+paseo provider models cli-remote-grok --thinking
+```
+
 ### 工作区控制面板
 
 在工作区的 **Command Center** 搜索 `cli-remote`，打开 **控制面板**。界面跟随 Paseo 的中英文设置。工作区通过 Paseo Daemon 解析为工作机上的项目目录。

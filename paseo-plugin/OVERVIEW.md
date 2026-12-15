@@ -26,6 +26,10 @@ For a local checkout, use `paseo plugin install "$PWD/paseo-plugin"` from the re
 
 Connect to the worker in Paseo. Open a project there and select **Claude Code (Remote)**, **Codex (Remote)** or **Grok Build (Remote)**. Each session launches a separate ACP process in that project's directory.
 
+You can browse remote models before selecting a project. Pick a model to see its supported thinking levels. The first lookup connects to the center and may install the worker runtime on a lazy Codex setup. Discovery uses an isolated session without sending a prompt. If a model rejects selection, it is skipped.
+
+Paseo caches global and project catalogs separately. Refresh providers after changing accounts on the center. To inspect the list on the worker, run `paseo provider models cli-remote-codex --thinking`, replacing the ID with `cli-remote-cc` or `cli-remote-grok` for the other providers.
+
 Under **Settings → Plugins → cli-remote**, leave **Center host** empty to use the worker's binding. Use an SSH alias in `~/.ssh/config` for a custom port or key. An explicit host only affects this plugin and does not change the saved worker binding. The executable defaults to `cli-remote` on PATH, with `~/.local/bin` and `~/.bun/bin` as fallbacks.
 
 - Save settings before running checks. The host's settings apply to new sessions across all connected clients. Existing sessions keep their original processes.

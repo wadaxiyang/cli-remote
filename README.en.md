@@ -109,6 +109,8 @@ The CLI uses `0.x.x` and the Paseo plugin uses `1.x.x`. Each updates independent
 
 For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)**, **Codex (Remote)** or **Grok Build (Remote)**. All three default to daemon mode.
 
+The model picker lists remote models and their available thinking levels before you select a project. Paseo caches the results after the first connection to the center.
+
 Search for `cli-remote` in the workspace **Command Center**. Open **Dashboard** to compare versions, inspect project connections, run diagnostics, sync updates or read worker logs. With an agent selected, open **Session connection** to see its transport, connection state and successful reconnect count.
 
 Use **Settings → Plugins → cli-remote** to toggle providers and opt into quota alerts. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).

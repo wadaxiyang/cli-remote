@@ -18,6 +18,8 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 - SDK 从 `@getpaseo/plugin@0.10.3` 升至 `0.21.3`。使用 [命令式 ACP Provider](https://github.com/getpaseo/paseo/blob/main/docs/plugins.md#contribute-a-provider) 分别注册三个后端，SDK 负责启动子进程和传递会话目录。移除原插件的手写 ACP 流转接。
 - 连接由 Paseo 复用。启动新项目进程前重新读取设置，现有会话保留原来的启动参数。升级 SDK 时验证启动参数是否仍按会话读取，保留三个后端的目录校验。
+- 插件 1.1.2 使用 Paseo 的 `on_demand` 模型缓存。缓存键区分后端、绑定、工作机版本、启动配置和目录。SDK 0.21.3 的 `perModelThinkingOptions` 在切换任一模型失败时会终止整个列表。插件通过独立的 SDK 连接发送 `session.open` 和 `session.configure`，读取每次确认的 `session.config`。不发送提示词，不复用交互会话。升级 SDK 时检查是否已支持跳过单个被拒绝的选项。
+- 本机隔离的 Paseo Daemon 0.21.3 与三家真实后端通过模拟 SSH 验证了无目录模型列表、思考强度和重启缓存。另用 SDK 验证新会话预选及切换。测试不覆盖真实双机网络和手机界面。
 - 控制面板和会话面板使用 SDK 的 `addWorkspacePanel` 与 `addAgentPanel`。项目诊断通过 `workspaces.ref(id).refresh()` 解析目录。升级时复核 `PASEO_AGENT_ID`、`PASEO_WORKSPACE_ID` 的传递以及订阅取消时子进程的退出。连接状态取自工作机传输层，不将厂商会话列表用作在线状态。
 - 在隔离的 Paseo 0.21.3 Daemon 上使用模拟中心机验证 Agent 连接匹配、三家模拟额度、同步阶段、诊断失败隔离、日志和清理预览。在同一环境切换到锁定的 Codex 0.177.4 后，执行器认证通过。官方沙箱在回环网络设置处报 `RTM_NEWADDR`，插件和直接运行官方二进制的结果一致。窄屏和桌面宽度的交互测试使用浏览器与模拟 SDK 数据。额度通知使用模拟发送接口，未验收真机推送。
 - 工作机通过 `status --json` 读取绑定，带 `--host` 时检查中心机身份。同步调用 `update --host`，只在工作机生效且不改写绑定。检查与同步使用可取消的 Paseo 订阅。

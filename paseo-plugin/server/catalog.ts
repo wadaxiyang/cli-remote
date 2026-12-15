@@ -1,0 +1,152 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import type {
+  ProviderCatalog, ProviderConfigState, ProviderConnection, ProviderEvent, ProviderInput,
+  ProviderLaunch, ProviderModel, ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
+import { launch, status } from "./launch";
+import type { Backend, Connection } from "../shared/settings";
+
+// Paseo owns persistence, request coalescing and manual refresh. Distinguish
+// local bindings even when the configured command is always /usr/bin/env.
+export function catalogKey(backend: Backend, read: () => Promise<Connection>): NonNullable<ProviderRegistration["getCatalogCacheKey"]> {
+  return async options => {
+    const c = await read();
+    if (!c[backend]) return undefined;
+    const plan = launch(c, backend, options.launch?.env);
+    const worker = await status(c, false, plan.env);
+    // Avoid per-process variables in the SDK's default environment hash.
+    // A daemon restart should reuse the same catalog for the same binding.
+    const { command, args, env } = plan;
+    return createHash("sha256").update(JSON.stringify([
+      "cli-remote/catalog/1", backend, command, args, worker.host, worker.workerId, worker.version,
+      env.HOME, env.CLI_REMOTE_SSH, env.CLI_REMOTE_DAEMON, env.CLI_REMOTE_PIN,
+      ...(backend === "cc" ? [env.CC_REMOTE_HOST, env.CC_REMOTE_SSH] : []),
+      options.scope === "workspace" ? options.cwd : null,
+    ])).digest("hex");
+  };
+}
+
+type Probe = Extract<ProviderInput, { type: "session.open" | "session.configure" }>;
+
+// Use Paseo's session API on a private connection. Its built-in
+// perModelThinkingOptions aborts the entire catalog if one model rejects
+// selection. Some Claude accounts list models which reject that request.
+function configure(connection: ProviderConnection, input: Probe, signal: AbortSignal) {
+  if (signal.aborted) throw new Error("Model discovery canceled");
+  return new Promise<ProviderConfigState | undefined>((resolve, reject) => {
+    let state: ProviderConfigState | undefined;
+    const stop = () => { off(); signal.removeEventListener("abort", abort); };
+    const abort = () => { stop(); reject(new Error("Model discovery canceled")); };
+    const off = connection.onEvent(event => {
+      if (event.type === "session.config") state = event.config;
+      if (event.type === "session.runtime_failed" || event.type === "session.closed") {
+        stop();
+        reject(new Error("Model discovery session ended"));
+      }
+      if (!("requestId" in event) || event.requestId !== input.requestId) return;
+      if (event.type === "session.ready" || event.type === "request.completed") {
+        stop();
+        resolve(state);
+      } else if (event.type === "request.failed") {
+        stop();
+        if (input.type === "session.configure") resolve(undefined);
+        else reject(new Error(event.error.message));
+      }
+    });
+    signal.addEventListener("abort", abort, { once: true });
+    connection.send(input).catch(error => { stop(); reject(error); });
+  });
+}
+
+async function discover(connection: ProviderConnection, cwd: string, signal: AbortSignal): Promise<ProviderCatalog> {
+  const sessionId = "catalog";
+  const initial = await configure(connection, {
+    type: "session.open", requestId: "open", sessionId, history: "skip",
+    config: { cwd, env: {}, mcpServers: {}, settings: {}, persist: false },
+  }, signal);
+  if (!initial?.models.length) throw new Error("The remote agent returned no models.");
+  const models: ProviderModel[] = [];
+  for (const [index, model] of initial.models.entries()) {
+    const config = model.id === initial.model ? initial : await configure(connection, {
+      type: "session.configure", requestId: "model-" + index, sessionId,
+      changes: { model: model.id },
+    }, signal);
+    if (config?.model !== model.id) continue;
+    models.push({ ...model, thinkingOptions: [...config.thinkingOptions], defaultThinkingOptionId: config.thinkingOption });
+  }
+  if (!models.length) throw new Error("No selectable remote models.");
+  if (initial.model && models.some(model => model.id !== initial.model)) {
+    await configure(connection, {
+      type: "session.configure", requestId: "restore", sessionId, changes: { model: initial.model },
+    }, signal);
+  }
+  return { models, defaultModel: initial.model, modes: initial.modes, defaultMode: initial.mode,
+    thinkingOptions: initial.thinkingOptions, defaultThinkingOption: initial.thinkingOption };
+}
+
+type CatalogInput = Extract<ProviderInput, { type: "catalog" }>;
+
+export function withCatalog(connection: ProviderConnection, plan: () => Promise<ProviderLaunch>,
+  connect: (launch: ProviderLaunch) => Promise<ProviderConnection>): ProviderConnection {
+  const listeners = new Set<(event: ProviderEvent) => void>();
+  const requests = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  let closed = false;
+
+  async function probe(input: CatalogInput, signal: AbortSignal) {
+    const { requestId } = input;
+    let event: ProviderEvent;
+    try {
+      const command = await plan();
+      if (signal.aborted) throw new Error("Model discovery canceled");
+      const dir = await mkdtemp(join(tmpdir(), "cli-remote-catalog-"));
+      try {
+        // Neither the global probe nor workspace discovery should add entries
+        // to the worker's project history or active connection list.
+        command.env = { ...command.env, CLI_REMOTE_TRACK: "off", XDG_STATE_HOME: dir };
+        if (signal.aborted) return;
+        const discovery = await connect(command);
+        try {
+          const catalog = await discover(discovery, input.cwd ?? dir, signal);
+          event = { type: "catalog", requestId, catalog };
+        } finally { await discovery.close(); }
+      } finally { await rm(dir, { recursive: true, force: true }); }
+    } catch {
+      event = { type: "request.failed", requestId, error: {
+        message: "Could not load remote models. Check the center connection and backend diagnostics, then refresh.",
+      } };
+    }
+    if (!signal.aborted) for (const listener of listeners) listener(event);
+  }
+
+  return {
+    ...connection,
+    onEvent(listener) {
+      listeners.add(listener);
+      const off = connection.onEvent(listener);
+      return () => { listeners.delete(listener); off(); };
+    },
+    async send(input) {
+      if (closed) throw new Error("Provider connection is closed");
+      if (input.type === "request.cancel" && requests.has(input.requestId)) {
+        requests.get(input.requestId)!.controller.abort();
+        return;
+      }
+      if (input.type !== "catalog") return connection.send(input);
+      if (requests.has(input.requestId)) throw new Error("Duplicate catalog request");
+      if (input.cwd !== undefined && !isAbsolute(input.cwd)) throw new Error("Select a project directory on the worker.");
+      const controller = new AbortController();
+      const done = probe(input, controller.signal).finally(() => requests.delete(input.requestId));
+      requests.set(input.requestId, { controller, done });
+    },
+    async close() {
+      closed = true;
+      listeners.clear();
+      const pending = [...requests.values()];
+      for (const item of pending) item.controller.abort();
+      await Promise.all([connection.close(), ...pending.map(item => item.done)]);
+    },
+  };
+}

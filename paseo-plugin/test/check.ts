@@ -1,12 +1,12 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   PROVIDER_CAPABILITIES,
   PROVIDER_PROTOCOL_VERSION,
-  type ProviderConnection,
+  type ProviderConnection, type ProviderEvent, type ProviderInput,
 } from "@getpaseo/plugin/server/provider";
 import { provider } from "../index.server";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -81,6 +81,13 @@ if (args[0] === "status") {
     process.exitCode = 1;
   }
 } else {
+  let model="first", effort="low";
+  const options=()=>[
+    {id:"model",name:"Model",type:"select",category:"model",currentValue:model,
+      options:["first","denied","second","basic"].map(value=>({value,name:value}))},
+    ...(model==="basic" ? [] : [{id:"effort",name:"Effort",type:"select",category:"thought_level",currentValue:effort,
+      options:(model==="first"?["low"]:["medium","high"]).map(value=>({value,name:value}))}]),
+  ];
   require("node:readline").createInterface({input:process.stdin}).on("line", line => {
     const {id,method,params} = JSON.parse(line);
     if (id === undefined) return;
@@ -88,9 +95,21 @@ if (args[0] === "status") {
     if (method === "initialize") result = {protocolVersion:1,agentCapabilities:{}};
     if (method === "session/new") {
       fs.appendFileSync(process.env.TRACE,JSON.stringify({
-        args, cwd:process.cwd(), requested:params.cwd, ssh:process.env.CLI_REMOTE_SSH
+        args, cwd:process.cwd(), requested:params.cwd, ssh:process.env.CLI_REMOTE_SSH,
+        ...(process.env.PROBE ? {track:process.env.CLI_REMOTE_TRACK,state:process.env.XDG_STATE_HOME}:{})
       })+"\\n");
-      result = {sessionId:"local"};
+      result = {sessionId:"local",configOptions:options()};
+    }
+    if (method === "session/set_config_option") {
+      if (params.value === "denied") {
+        console.log(JSON.stringify({jsonrpc:"2.0",id,error:{code:-32603,message:"rejected"}}));
+        return;
+      }
+      if (params.configId==="model") {
+        model=params.value;
+        effort=model==="first"?"low":"medium";
+      } else if (params.configId==="effort") effort=params.value;
+      result={configOptions:options()};
     }
     console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
   });
@@ -139,29 +158,110 @@ test("inspect versions, diagnose the sandbox and sync only the selected center",
   assert.match(sandbox.output, /^cli-remote: worker sandbox failed/);
 });
 
-async function open(connection: ProviderConnection, cwd: string, id: string) {
-  const ready = new Promise<void>((resolve, reject) => {
-    const off = connection.onEvent((event) => {
-      if (!("requestId" in event) || event.requestId !== id) return;
-      if (event.type === "session.ready") {
+function request(connection: ProviderConnection, input: ProviderInput & {requestId: string}) {
+  return new Promise<ProviderEvent>((resolve, reject) => {
+    const off = connection.onEvent(event => {
+      if (!("requestId" in event) || event.requestId !== input.requestId) return;
+      if (event.type === "catalog" || event.type === "session.ready" || event.type === "request.completed") {
         off();
-        resolve();
-      }
-      if (event.type === "request.failed") {
+        resolve(event);
+      } else if (event.type === "request.failed") {
         off();
         reject(new Error(event.error.message));
       }
     });
+    connection.send(input).catch(error => { off(); reject(error); });
   });
-  await connection.send({
+}
+
+async function open(connection: ProviderConnection, cwd: string, id: string) {
+  await request(connection, {
     type: "session.open",
     sessionId: id,
     requestId: id,
     history: "skip",
     config: { cwd, env: {}, mcpServers: {}, settings: {}, persist: true },
   });
-  await ready;
 }
+
+for (const backend of backends)
+  test(backend + " discovers models before project selection without changing a live session", { timeout: 15_000 }, async t => {
+    const { command, dir, cleanup } = fixture();
+    t.after(cleanup);
+    const c = connectionSchema.parse({ command, host: "first" });
+    const agent = provider(backend, async () => c);
+    const trace = join(dir, "catalog-trace");
+    const launch = { command, args: [], env: { TRACE: trace, PROBE: "1" } };
+    const key = () => agent.getCatalogCacheKey!({ scope: "global", launch });
+    const original = await key();
+    assert.equal(agent.catalogRefresh, "on_demand");
+    assert.match(original!, /^[a-f0-9]{64}$/);
+    assert.equal(await key(), original);
+    assert.equal(await agent.getCatalogCacheKey!({ scope: "global",
+      launch: { ...launch, env: { ...launch.env, PASEO_AGENT_ID: "transient" } },
+    }), original);
+    c.sshCommand = "ssh -p 2022";
+    assert.notEqual(await key(), original);
+    c.sshCommand = "";
+    assert.notEqual(await agent.getCatalogCacheKey!({ scope: "workspace", cwd: dir, launch }), original);
+    const connection = await agent.connect({ launch, capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION] });
+    t.after(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent(event => events.push(event));
+    const global = await request(connection, { type: "catalog", requestId: "global" });
+    assert.equal(global.type, "catalog");
+    assert.equal(global.catalog.defaultModel, "first");
+    assert.deepEqual(global.catalog.models.map(m => [m.id, m.thinkingOptions?.map(o => o.id), m.defaultThinkingOptionId]), [
+      ["first", ["low"], "low"], ["second", ["medium", "high"], "medium"], ["basic", [], undefined],
+    ]);
+    assert.deepEqual(events.map(e => e.type), ["catalog"]);
+    await request(connection, { type: "session.open", requestId: "user", sessionId: "real", history: "skip",
+      config: { cwd: dir, env: {}, mcpServers: {}, settings: {}, persist: true, model: "second", thinkingOption: "high" } });
+    const config = events.find(e => e.type === "session.config");
+    assert.equal(config?.config.model, "second");
+    assert.equal(config?.config.thinkingOption, "high");
+    c.host = "other";
+    assert.notEqual(await key(), original);
+    await request(connection, { type: "catalog", requestId: "project", cwd: dir });
+    assert.equal(events.filter(e => e.type === "session.config").length, 1);
+    await assert.rejects(connection.send({ type: "catalog", requestId: "bad", cwd: "." }), /project directory/);
+    await assert.rejects(connection.send({ type: "sessions", requestId: "missing" }), /project directory/);
+    const [probe, user, project] = readFileSync(trace, "utf8").trim().split("\n").map(row => JSON.parse(row));
+    assert.equal(probe.cwd, probe.requested);
+    assert.notEqual(probe.cwd, dir);
+    assert.equal(probe.track, "off");
+    assert.equal(user.track, "on");
+    assert.equal(user.cwd, dir);
+    assert.equal(project.cwd, dir);
+    assert.equal(project.track, "off");
+    assert.equal(project.args[2], "other");
+    for (const state of [probe.state, project.state]) assert.equal(existsSync(state), false);
+    c[backend] = false;
+    await assert.rejects(request(connection, { type: "catalog", requestId: "disabled" }), /Could not load/);
+  });
+
+test("canceling discovery does not publish a late catalog or close the user's session", { timeout: 10000 }, async t => {
+  const { command, dir, cleanup } = fixture();
+  t.after(cleanup);
+  const c = connectionSchema.parse({ command, host: "first" });
+  const trace = join(dir, "trace");
+  const agent = provider("codex", async () => c);
+  const connection = await agent.connect({
+    launch: { command, args: [], env: { TRACE: trace } },
+    capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION],
+  });
+  try {
+    await open(connection, dir, "live");
+    const events: ProviderEvent[] = [];
+    connection.onEvent(event => events.push(event));
+    await connection.send({ type: "catalog", requestId: "cancel-me" });
+    await connection.send({ type: "request.cancel", requestId: "cancel-me" });
+    await request(connection, { type: "session.configure", sessionId: "live", requestId: "change",
+      changes: { model: "second", thinkingOption: "high" } });
+    assert.equal(events.find(e => e.type === "session.config")?.config.thinkingOption, "high");
+    assert.equal(events.some(e => "requestId" in e && e.requestId === "cancel-me"), false);
+  } finally { await connection.close(); }
+});
 
 for (const backend of backends)
   test(backend + " uses Paseo's ACP command launcher per project", { timeout: 15_000 }, async (t) => {
