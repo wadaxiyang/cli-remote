@@ -82,9 +82,10 @@ test("Grok requires both a blocking deny hook and session recovery", () => {
 });
 
 test("monitor only stages changed groups and rejects unexpected upstream metadata", () => {
-  const versions = { ...bundled, ...sources, grok: cli.grok.public, [cli.cc.npm]: cli.cc.tested,
+  const versions = { ...bundled, ...sources, grok: cli.grok.public, [cli.dsh.npm]: cli.dsh.tested, [cli.cc.npm]: cli.cc.tested,
     [cli.codex.npm]: cli.codex.tested, "@getpaseo/plugin": paseo.tested, "@getpaseo/cli": paseo.tested };
   expect(candidates(versions)).toEqual([]);
+  expect(candidates({ ...versions, [cli.dsh.npm]: "0.3.0-rc.3" }).map(g => g.group)).toEqual(["dsh"]);
   expect(candidates({ ...versions, [cli.cc.npm]: "9.1.1", grok: "3.1.1" }).map(g => g.group)).toEqual(["claude", "grok"]);
   const sdk = "@anthropic-ai/claude-agent-sdk";
   const updates = candidates({ ...versions, [cli.cc.npm]: "9.1.1", [sdk]: "9.1.2" });

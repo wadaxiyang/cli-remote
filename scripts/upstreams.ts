@@ -11,6 +11,7 @@ const upstreams = {
   "@getpaseo/plugin": paseo.tested,
   "@getpaseo/cli": paseo.tested,
   grok: cli.grok.public,
+  [cli.dsh.npm]: cli.dsh.tested,
   ...sources,
 };
 const groups = {
@@ -19,16 +20,18 @@ const groups = {
   "claude-adapter": ["@anthropic-ai/claude-agent-sdk", "@agentclientprotocol/claude-agent-acp"],
   codex: [cli.codex.npm, "@agentclientprotocol/codex-acp"],
   acp: ["@agentclientprotocol/sdk"],
+  dsh: [cli.dsh.npm],
   grok: ["grok", "xai-org/grok-build"],
   paseo: ["@getpaseo/plugin", "@getpaseo/cli"],
   transport: ["AkaraChen/cc-remote"],
 };
 const semver = /^\d+\.\d+\.\d+$/;
+const dshVersion = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 const sha = /^[a-f0-9]{40}$/;
 type Versions = Record<string, string>;
 
 function valid(name: string, version: string) {
-  if (typeof version !== "string" || !(Object.hasOwn(sources, name) ? sha : semver).test(version)) {
+  if (typeof version !== "string" || !(Object.hasOwn(sources, name) ? sha : name === cli.dsh.npm ? dshVersion : semver).test(version)) {
     throw new Error("invalid upstream version for " + name);
   }
   return version;

@@ -68,7 +68,10 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
     return 0;
   }
   if (sub === "runtime") { await (await import("./distribution/runtime")).serveRuntime(argv.slice(1)); return 0; }
-  if (sub === "codex-relay" || sub === "grok-relay") { await (await import("./relay")).serveRelay(sub === "grok-relay"); return 0; }
+  if (sub === "codex-relay" || sub === "grok-relay" || sub === "dsh-relay") {
+    await (await import("./relay")).serveRelay(sub === "codex-relay" ? "codex" : sub === "dsh-relay" ? "dsh" : "grok");
+    return 0;
+  }
 
   const { ask, door, serve, startDaemon, waitDaemon } = await import("./daemon");
   const stopDaemon = async (): Promise<boolean> => {

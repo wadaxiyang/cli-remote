@@ -6,7 +6,7 @@ import { workspaceState } from "./platform";
 // thread is authoritative; never import arbitrary IDs from the server list.
 export class Sessions {
   readonly dir: string;
-  constructor(backend: "codex" | "grok", host: string, readonly cwd: string, machine?: string, state?: string) {
+  constructor(backend: "codex" | "grok" | "dsh", host: string, readonly cwd: string, machine?: string, state?: string) {
     this.dir = workspaceState(backend, host, cwd, machine, state);
   }
 

@@ -1,11 +1,12 @@
 import { defineRpc, defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const backends = ["cc", "codex", "grok"] as const;
+export const meteredBackends = ["cc", "codex", "grok"] as const;
+export const backends = [...meteredBackends, "dsh"] as const;
 export type Backend = (typeof backends)[number];
-export const icons = { cc: "icons/claude.svg", codex: "icons/codex.svg", grok: "icons/grok.svg" };
-export const labels = { cc: "Claude Code (Remote)", codex: "Codex (Remote)", grok: "Grok Build (Remote)" };
-export const ids = { cc: "cli-remote-cc", codex: "cli-remote-codex", grok: "cli-remote-grok" };
+export const icons = { cc: "icons/claude.svg", codex: "icons/codex.svg", grok: "icons/grok.svg", dsh: "icons/deepseek.svg" };
+export const labels = { cc: "Claude Code (Remote)", codex: "Codex (Remote)", grok: "Grok Build (Remote)", dsh: "DeepSeek Harness (Remote)" };
+export const ids = { cc: "cli-remote-cc", codex: "cli-remote-codex", grok: "cli-remote-grok", dsh: "cli-remote-dsh" };
 
 export const codexMode = z.enum(["upstream", "read-only", "workspace-write", "agent", "full-access"]);
 export const connectionSchema = z.object({
@@ -27,6 +28,7 @@ export const connectionSchema = z.object({
   cc: z.boolean().default(true),
   codex: z.boolean().default(true),
   grok: z.boolean().default(true),
+  dsh: z.boolean().default(true),
   alerts: z.boolean().default(false),
   threshold: z.number().int().min(1).max(99).default(20),
   codexDaemon: z.boolean().default(true),

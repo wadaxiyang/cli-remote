@@ -9,13 +9,14 @@ import { machine, validHost } from "./machine";
 const usage = `Usage: cli-remote init center
        cli-remote init worker --host <host> [--lazy]
        cli-remote status [--json [--host <host>]]
-       cli-remote doctor [--host <host>] [--backend cc|codex|grok] [--codex-direct] [--codex-mode <mode> | --full-access] [--json]
+       cli-remote doctor [--host <host>] [--backend cc|codex|grok|dsh] [--codex-direct] [--codex-mode <mode> | --full-access] [--json]
        cli-remote connections [--host <host>] [--json [--watch]]
        cli-remote logs [--lines <1..1000>] [--json]
        cli-remote cleanup [--apply] [--json]
        cli-remote workers [--json | remove <id>]
        cli-remote unbind
        cli-remote usage [cc|codex|grok] [--host <host>] [--json] [--refresh]
+       cli-remote dsh [--host <host>] [--daemon] [doctor]
        cli-remote grok [--host <host>] [--daemon] [doctor]
        cli-remote codex [--host <host>] [--daemon] [--mode <mode> | --full-access] [doctor]
        cli-remote cc [--host <host>] [--daemon] [doctor]
@@ -115,13 +116,13 @@ async function main(args: string[]) {
   if (backend === "prefetch" && args[0] === "release") return (await import("./distribution/release")).prefetchRelease(args.slice(1));
   if (backend === "prefetch") return (await import("./distribution/runtime")).serveRuntime(args, true);
   const cc = backend === "cc" || backend === "claude";
-  if (backend === "daemon" || ((cc || backend === "codex" || backend === "grok") && args[0] === "daemon")) {
+  if (backend === "daemon" || ((cc || backend === "codex" || backend === "grok" || backend === "dsh") && args[0] === "daemon")) {
     if (backend !== "daemon") args.shift();
     if (["install", "runtime"].includes(args[0]) && machine()?.role === "worker") fail("run cli-remote init center first");
     if (args[0] === "release") return (await import("./distribution/release")).serveRelease(args.slice(1));
     process.exit(await (await import("./daemon-cli")).runDaemonCli(args));
   }
-  if (!cc && backend !== "codex" && backend !== "grok") fail(usage);
+  if (!cc && backend !== "codex" && backend !== "grok" && backend !== "dsh") fail(usage);
 
   let flag: string | undefined, permission: CodexMode | undefined;
   let mode: "acp" | "doctor" | "shim" | "serve" = "acp";
@@ -186,7 +187,7 @@ async function main(args: string[]) {
     await (await import("./distribution/release")).commitWorker(target);
   }
   if (mode === "acp") logEvent(cc ? "cc" : backend, "started");
-  if (backend === "grok") return (await import("./grok/server")).serve(target, mode === "doctor");
+  if (backend === "grok" || backend === "dsh") return (await import("./worker-acp/server")).serve(backend, target, mode === "doctor");
   if (cc) {
     if (mode === "doctor") return (await import("./claude/server")).doctor(target);
     if (mode === "serve") return (await import("./claude/server")).serve(target);

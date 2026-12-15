@@ -32,6 +32,10 @@ test("worker and center share daemon quota readings, never prompts, credentials 
 if [ "$1" = "--version" ]; then echo "${name === "claude" ? cli.cc.tested : workerCodex} (private-metadata)"; exit 0; fi
 exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$@"\n`, { mode: 0o700 });
     }
+    writeFileSync(join(host, ".local/bin/dsh"), `#!/bin/sh
+[ "$1" = "--version" ] || exit 1
+echo "${cli.dsh.tested}"
+`, { mode: 0o700 });
     writeFileSync(join(host, ".local/bin/grok"), `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "grok 99.1.0"; exit 0; fi
 [ "$1 $2" = "usage --json" ] || exit 1
@@ -91,6 +95,7 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
       { backend: "cc", installed: cli.cc.tested, status: "verified" },
       { backend: "codex", installed: workerCodex },
       { backend: "grok", installed: "99.1.0", status: "untested" },
+      { backend: "dsh", installed: cli.dsh.tested, status: "verified" },
     ]);
     expect(report.checks.find((c: any) => c.name === "linux-x64")).toMatchObject({
       result: "ok", detail: expect.stringContaining("not cached"),

@@ -16,7 +16,7 @@ import { selections } from "../server/selections";
 import { linkSchema, work, links, transferPercent, type Report } from "../shared/dashboard";
 import { canOfferFullAccess, confirmFullAccess } from "../shared/permissions";
 import { quotaAlerts, usageSource } from "../server/usage";
-import { backends, connectionSchema, ids } from "../shared/settings";
+import { backends, meteredBackends, connectionSchema, ids } from "../shared/settings";
 import { doctor, launch, status, sync } from "../server/launch";
 
 function fixture() {
@@ -130,6 +130,7 @@ test("validate settings, enable only selected backends, keep Claude on the daemo
   }
   assert.equal(connectionSchema.safeParse({ command: "./project-script" }).success, false);
   assert.deepEqual(launch(settings, "cc").args, ["cc", "--daemon"]);
+  assert.deepEqual(launch(settings, "dsh").args, ["dsh", "--daemon"]);
   assert.deepEqual(launch(settings, "codex").args, ["codex", "--daemon"]);
   const direct = launch({ ...settings, codexDaemon: false }, "codex", { CLI_REMOTE_DAEMON: "on" });
   assert.deepEqual(direct.args, ["codex"]);
@@ -313,7 +314,7 @@ for (const backend of backends)
     }
   });
 
-for (const backend of backends) {
+for (const backend of meteredBackends) {
   test(backend + " usage tracks the selected center and reported windows", async t => {
     const { command, cleanup } = fixture();
     t.after(cleanup);
@@ -411,7 +412,7 @@ test("cleanup needs a fresh one-use confirmation matching the worker preview", a
 test("project diagnosis uses the host workspace, respects disabled providers and retains nonzero JSON", async t => {
   const f = fixture();
   t.after(f.cleanup);
-  const c = connectionSchema.parse({ command: f.command, cc: false, grok: false, codexDaemon: false });
+  const c = connectionSchema.parse({ command: f.command, cc: false, grok: false, dsh: false, codexDaemon: false });
   const handlers = new Map<string, Function>();
   const stop = dashboard({
     registerUsageSource() {},
@@ -511,7 +512,7 @@ test("provider and usage icons share distinct, self-contained remote marks", () 
   const marks = backends.map(backend => {
     const path = provider(backend, read).icon;
     assert.ok(typeof path === "string");
-    assert.equal(usageSource(backend, read).icon, path);
+    if (backend !== "dsh") assert.equal(usageSource(backend, read).icon, path);
     const svg = readFileSync(new URL("../" + path, import.meta.url), "utf8");
     assert.equal(findSvgIconProblem(svg), null);
     assert.match(svg, /currentColor/);

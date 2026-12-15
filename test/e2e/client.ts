@@ -7,7 +7,7 @@ import type { Frame } from "../../src/wire";
 export const binary = process.env.CLI_REMOTE_TEST_BIN;
 export const entry = binary ? [binary] : [process.execPath, "--no-env-file", join(import.meta.dir, "../../src/main.ts")];
 
-export function client(backend: "cc" | "codex" | "grok", work: string, env: NodeJS.ProcessEnv, approve: boolean, args: string[] = []) {
+export function client(backend: "cc" | "codex" | "grok" | "dsh", work: string, env: NodeJS.ProcessEnv, approve: boolean, args: string[] = []) {
   const child = spawn(entry[0]!, [...entry.slice(1), backend, ...args], {
     cwd: work, env, stdio: ["pipe", "pipe", "pipe"],
   });

@@ -4,7 +4,7 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import pkg from "../package.json";
 import { versionService } from "./compatibility";
-import { backends } from "./usage/report";
+import { backends } from "./backends";
 import { logEvent } from "./logs";
 import { registerWorker } from "./registry";
 import { home, selfCmd } from "./platform";

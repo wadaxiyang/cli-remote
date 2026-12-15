@@ -7,7 +7,7 @@ import {
   type PluginWorkspacePanelProps, type PluginAgentPanelProps,
 } from "@getpaseo/plugin/client";
 import { canOfferFullAccess, confirmFullAccess, fullMode } from "../shared/permissions";
-import { backends, codexMode, connectionSettings, ids, labels, statusRpc, type Backend, type Connection } from "../shared/settings";
+import { backends, meteredBackends, codexMode, connectionSettings, ids, labels, statusRpc, type Backend, type Connection } from "../shared/settings";
 import {
   cleanup, links, quotas, recentLogs, transferPercent, work, type Link, type Quota, type Report,
 } from "../shared/dashboard";
@@ -305,6 +305,7 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
     enabled: !!local.data?.host, refetchInterval: 60_000, retry: false });
   const worker = remote.isError ? local.data : remote.data ?? local.data;
   const enabled = backends.filter(b => saved[b]);
+  const metered = meteredBackends.filter(b => saved[b]);
   const [action, setAction] = useState<Task>();
   const [progress, setProgress] = useState<Progress>();
   const [reports, setReports] = useState<Partial<Record<Backend, Progress>>>({});
@@ -329,7 +330,7 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
     inspect: t("Checking connection…", "检查连接中…"), release: t("Syncing signed release…", "同步签名版本…"),
     runtime: t("Checking Codex runtime…", "检查 Codex 执行包…"), verify: t("Verifying center…", "验证中心机…"),
     activate: t("Activating release…", "激活版本…"), sync: t("Sync", "同步"), doctor: t("Diagnostics", "诊断"),
-    cc: "Claude Code…", codex: "Codex…", grok: "Grok Build…",
+    cc: "Claude Code…", codex: "Codex…", grok: "Grok Build…", dsh: "DeepSeek Harness…",
   };
   const syncing = action === "sync" && progress && !progress.done;
   const percent = syncing ? transferPercent(progress.stage) : undefined;
@@ -385,7 +386,7 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
     </Card>
     <Connections key={[worker?.host, worker?.version, worker?.features?.includes("connections")].join("/")}
       c={c} workspaceId={panel.workspaceId} report={reports.codex?.report} />
-    {!!enabled.length && <Usage c={c} enabled={enabled} threshold={saved.threshold} />}
+    {!!metered.length && <Usage c={c} enabled={metered} threshold={saved.threshold} />}
     <View style={line}>
       {(["logs", "cleanup", "settings"] as const).map(id =>
         <Button c={c} key={id} disabled={!!action} text={(tab === id ? "✓ " : "") +

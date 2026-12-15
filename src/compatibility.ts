@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import baseline from "../compatibility.json";
 import pkg from "../package.json";
 import { home } from "./platform";
-import type { Backend } from "./usage/report";
+import type { Backend } from "./backends";
 
 export const { cli, bundled, paseo } = baseline;
 export const workerCodex = pkg.dependencies["@openai/codex"];

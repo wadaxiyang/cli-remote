@@ -11,7 +11,7 @@ export const rotatedLog = file + ".1";
 const schema = z.object({
   time: z.iso.datetime(), version: z.string().regex(/^\d+\.\d+\.\d+([-+][\w.-]+)?$/),
   event: z.enum(["init", "unbind", "update", "sync", "rollback", "cleanup", "doctor", "usage",
-    "daemon", "channel", "cc", "codex", "grok"]),
+    "daemon", "channel", "cc", "codex", "grok", "dsh"]),
   result: z.enum(["started", "ok", "failed", "attached", "detached", "closed", "stopped"]),
   reason: z.enum(["ssh", "daemon", "signature", "checksum", "login", "sandbox", "timeout", "runtime", "other"]).optional(),
 }).strict();

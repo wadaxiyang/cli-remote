@@ -1,6 +1,6 @@
 # cli-remote for Paseo
 
-Run Codex, Claude Code or Grok Build with the login on your center and the files, shell, Git and project tools on your Paseo worker. This plugin adds **Claude Code (Remote)**, **Codex (Remote)** and **Grok Build (Remote)** alongside Paseo's own providers.
+Run Codex, Claude Code, Grok Build or DeepSeek Harness with the login on your center and the files, shell, Git and project tools on your Paseo worker. This plugin adds **Claude Code (Remote)**, **Codex (Remote)**, **Grok Build (Remote)** and **DeepSeek Harness (Remote)** alongside Paseo's own providers.
 
 ## Install on the worker
 
@@ -24,22 +24,24 @@ For a local checkout, use `paseo plugin install "$PWD/paseo-plugin"` from the re
 
 ## Use
 
-Connect to the worker in Paseo. Open a project there and select **Claude Code (Remote)**, **Codex (Remote)** or **Grok Build (Remote)**. Each session launches a separate ACP process in that project's directory.
+Connect to the worker in Paseo. Open a project there and select **Claude Code (Remote)**, **Codex (Remote)**, **Grok Build (Remote)** or **DeepSeek Harness (Remote)**. Each session launches a separate ACP process in that project's directory.
 
 You can browse remote models before selecting a project. Pick a model to see its supported thinking levels. The first lookup connects to the center and may install the worker runtime on a lazy Codex setup. Discovery uses an isolated session without sending a prompt. If a model rejects selection, it is skipped.
 
-With plugin 1.1.3 and CLI 0.1.7, a blue arrow identifies remote providers in the picker and Usage. Claude's Default rows include the model and effort when the SDK can resolve them. For concrete startup choices, Codex and Grok keep their IDs and show the default next to the selected value. Grok Auto remains separate. The picker shows the last catalog snapshot. Check Session connection for the live selection after switching models or resetting effort.
+With plugin 1.1.3 and CLI 0.1.7, a blue arrow identifies remote providers in the picker and Usage. Claude's Default rows include the model and effort when the SDK can resolve them. For concrete startup choices, Codex, Grok and DSH keep their IDs and show the default next to the selected value. Grok Auto remains separate. The picker shows the last catalog snapshot. Check Session connection for the live selection after switching models or resetting effort.
 
-Paseo caches global and project catalogs separately. Refresh providers after changing accounts on the center. To inspect the list on the worker, run `paseo provider models cli-remote-codex --thinking`, replacing the ID with `cli-remote-cc` or `cli-remote-grok` for the other providers.
+Paseo caches global and project catalogs separately. Refresh providers after changing accounts on the center. To inspect the list on the worker, run `paseo provider models cli-remote-codex --thinking`, replacing the ID with `cli-remote-cc`, `cli-remote-grok` or `cli-remote-dsh` for the other providers.
 
 Under **Settings → Plugins → cli-remote**, leave **Center host** empty to use the worker's binding. Use an SSH alias in `~/.ssh/config` for a custom port or key. An explicit host only affects this plugin and does not change the saved worker binding. The executable defaults to `cli-remote` on PATH, with `~/.local/bin` and `~/.bun/bin` as fallbacks.
 
 - Save settings before running checks. The host's settings apply to new sessions across all connected clients. Existing sessions keep their original processes.
-- Disable each provider independently. All three default to the center daemon. Turning off Codex daemon mode requires SSH reverse forwarding. Claude and Grok always require the daemon.
+- Disable each provider independently. All four default to the center daemon. Turning off Codex daemon mode requires SSH reverse forwarding. Claude, Grok and DSH always require the daemon.
 - Check the center's identity and version, or run an individual backend's `doctor` on the worker. The Codex check runs a real sandbox command if the runtime is installed. A missing runtime produces a warning and stays uninstalled until first use. A policy denial needs administrator review.
 - **Sync** follows the version selected by the center over SSH. The dashboard shows a progress bar when the transfer size is known and a spinner while waiting for data or size information. The worker downloads missing files from GitHub Releases and npm with SSH fallback. Set `CLI_REMOTE_DOWNLOAD=ssh` in the daemon environment to use only SSH. It requires a bound worker. The launcher version can differ from the signed version selected for a session. Update the plugin separately with `paseo plugin update cli-remote` for Git installations or `paseo plugin reload cli-remote` for local edits.
 
 For Grok Build, use `grok login` on the center. Run `cli-remote grok doctor` from a project on the worker. This checks the Grok ACP connection, blocking hooks and worker MCP discovery without sending a prompt. Approve project tool requests one at a time in Paseo.
+
+DeepSeek Harness requires CLI 0.1.9 and plugin 1.1.4 or later. Sign in with `dsh web` on the center. Run `cli-remote dsh doctor` on the worker. The picker only lists models available through the account channel. DSH resumes context without replaying earlier messages and has no subscription meter in this plugin.
 
 ## Dashboard and session connection
 
@@ -59,7 +61,7 @@ To change just one connected Codex agent, open **Session connection**. If the sa
 
 ## Subscription usage
 
-Open **Usage** or run `paseo usage`. Each enabled provider shows the plan, percentage used, percentage remaining and reset times when available. The center may report a weekly limit alone, both a five-hour and a weekly limit, or additional model limits. Workers sharing the same center login see the same quota.
+Open **Usage** or run `paseo usage`. For Claude, Codex and Grok, each enabled provider shows the plan, percentage used, percentage remaining and reset times when available. The center may report a weekly limit alone, both a five-hour and a weekly limit, or additional model limits. Workers sharing the same center login see the same quota.
 
 Use Refresh in Paseo or run `paseo usage --refresh`. To bypass the center cache directly, run `cli-remote usage --refresh` on the worker, adding `--host <host>` for a plugin-specific center. Usage always requires the center daemon, including when Codex sessions use direct SSH. Check both cli-remote versions and the center login if reports are unavailable.
 

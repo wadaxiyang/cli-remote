@@ -42,8 +42,8 @@ cli-remote init worker --host devbox
 | Center host | 临时指定本插件使用的中心机。留空时沿用工作机配置。 |
 | SSH command | 可选，设置 `CLI_REMOTE_SSH`。端口和密钥建议放进 SSH 配置文件。 |
 | Worker executable | 默认从 PATH、`~/.local/bin` 和 `~/.bun/bin` 寻找 `cli-remote`，也可指定绝对路径。 |
-| Providers | 分别控制 Claude Code、Codex 和 [Grok Build](grok.md) 的新会话及额度展示。 |
-| Codex daemon mode | 默认开启。关闭后 Codex 改用 SSH 反向转发。Claude 和 Grok 始终通过守护进程运行。 |
+| Providers | 分别启用 Claude Code、Codex、[Grok Build](grok.md) 和 [DeepSeek Harness](dsh.md)。DSH 暂无额度展示。 |
+| Codex daemon mode | 默认开启。关闭后 Codex 改用 SSH 反向转发。Claude、Grok 和 DSH 始终通过守护进程运行。 |
 | Default Codex permissions | 预设此工作机新会话的 [Codex 权限](#codex-权限)。默认沿用上游设置。选择完全访问后需点击“确认默认完全访问”才会保存。 |
 | Quota alerts | 默认关闭。开启后每 5 分钟检查已启用的后端，也会在查询额度时检查。剩余比例阈值默认为 20%，可设为 1 至 99 的整数。 |
 | Check | 设置页的单项检查在工作机用户主目录运行。要验证项目实际使用的环境，请从工作区打开控制面板。 |
@@ -66,6 +66,7 @@ paseo plugin ls cli-remote
 paseo provider models cli-remote-cc --thinking
 paseo provider models cli-remote-codex --thinking
 paseo provider models cli-remote-grok --thinking
+paseo provider models cli-remote-dsh --thinking
 ```
 
 ### 工作区控制面板
@@ -129,6 +130,7 @@ paseo plugin logs cli-remote
 paseo provider diagnostic cli-remote-cc
 paseo provider diagnostic cli-remote-codex
 paseo provider diagnostic cli-remote-grok
+paseo provider diagnostic cli-remote-dsh
 ```
 
 若插件显示 `disabled`，请确认 Paseo 已启用第三方插件。若出现 `ACP connection closed`，请用运行 Paseo Daemon 的用户检查 `cli-remote status`、SSH 和相应后端的 `doctor`。
@@ -170,6 +172,7 @@ cli-remote codex --daemon doctor
 ```
 
 - **Claude Code** 默认由守护进程启动 ACP 会话、辅助命令和版本检查。服务不可用时会报错，`auto` 也不会回退到直连。
+- **DeepSeek Harness** 使用中心机 `dsh web` 登录的账号和官方 ACP，工作机工具逐次审批。详见[账号通道和恢复行为](dsh.md)。
 - **Grok Build** 始终通过守护模式运行，模型和历史由官方 CLI 管理，文件与命令通过 MCP 在工作机执行。详见 [Grok Build](grok.md)。
 - **Codex** 默认使用 SSH 反向转发，SSH 需要允许 `-R` 并保留端口分配提示。加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on` 即可启用守护模式，仅需 SSH 标准输入输出。
 
@@ -208,10 +211,10 @@ cli-remote cleanup --apply
 
 三个命令都支持 `--json`，便于脚本读取。
 
-- **中心机**的 `doctor` 检查守护进程、三个官方 CLI 的版本、账号订阅接口和已有的 Codex 包缓存。未缓存属于正常状态，校验失败时会提示使用 `prefetch` 修复。中心机不代替工作机测试沙箱。
-- **工作机**的 `doctor` 检查 SSH、中心机身份与守护进程，随后分别运行三家后端的守护模式诊断。可以用 `--host` 临时指定中心机。请在项目目录运行。诊断使用本机已激活的程序，版本不一致时提示运行 `cli-remote update`。检查期间不下载或修复程序。Codex 执行包尚未安装时显示警告，执行环境、沙箱和完全访问均未测试。首次启动 Codex 后请重新检查。执行包损坏会报错，可启动 Codex 修复。已安装时实际测试工作机沙箱，Grok 会创建不发送提示词的诊断会话。账号检查会刷新额度，不会请求模型生成回答。
-- 工作机使用 `--backend cc|codex|grok` 可将版本、账号和执行检查限定到一个后端。`--codex-direct` 用于诊断 Codex SSH 反向转发，账号查询仍依赖中心机守护进程。
-- 有失败项时退出码为非零，其他可执行的检查仍会继续。订阅接口没有提供额度时显示警告。只安装了部分后端时，使用 `cli-remote cc doctor`、`cli-remote codex --daemon doctor` 或 `cli-remote grok doctor` 单独排查。
+- **中心机**的 `doctor` 检查守护进程、官方 CLI 的版本、可用的账号订阅接口和已有的 Codex 包缓存。未缓存属于正常状态，校验失败时会提示使用 `prefetch` 修复。中心机不代替工作机测试沙箱。
+- **工作机**的 `doctor` 检查 SSH、中心机身份与守护进程，随后分别运行各后端的守护模式诊断。可以用 `--host` 临时指定中心机。请在项目目录运行。诊断使用本机已激活的程序，版本不一致时提示运行 `cli-remote update`。检查期间不下载或修复程序。Codex 执行包尚未安装时显示警告，执行环境、沙箱和完全访问均未测试。首次启动 Codex 后请重新检查。执行包损坏会报错，可启动 Codex 修复。已安装时实际测试工作机沙箱，Grok 和 DSH 会创建不发送提示词的诊断会话。账号检查会刷新额度，不会请求模型生成回答。
+- 工作机使用 `--backend cc|codex|grok|dsh` 可将版本、账号和执行检查限定到一个后端。`--codex-direct` 用于诊断 Codex SSH 反向转发，账号查询仍依赖中心机守护进程。
+- 有失败项时退出码为非零，其他可执行的检查仍会继续。订阅接口没有提供额度时显示警告。只安装了部分后端时，使用 `cli-remote cc doctor`、`cli-remote codex --daemon doctor`、`cli-remote grok doctor` 或 `cli-remote dsh doctor` 单独排查。
 - **日志**只读取当前用户在本机的 `~/.local/state/cli-remote/logs/`。默认显示最近 50 条，`--lines` 可选 1 到 1000。每条记录仅含 UTC 时间、版本、事件、结果和可选的错误类别。约 1 MiB 时轮换，保留上一份。不导入系统日志或厂商原始输出。
 - **清理**默认只预览。加 `--apply` 才会删除超过 7 天的废弃下载目录、断点文件、轮换日志和可确认不再使用的签名版本及 Codex 缓存。保留当前版、上一版、运行中程序、会话、机器配置和凭据。旧清单未声明 Codex 版本时保留相关缓存。中心机有活动实例、等待重连的实例或守护进程状态不明时跳过版本缓存清理。
 - 在 Linux 上还会检查本用户创建超过 60 秒的 Codex 执行端点。只有记录、启动时间、程序和端点路径匹配且原父进程已经离开时，才会向残留的 `exec-server` 发送终止信号。进程退出后可再次清理端点目录。不会按进程名批量结束程序。
@@ -229,6 +232,7 @@ cli-remote cleanup --apply
 
 - Claude Code 要求至少 `2.1.248`。工作机检查中心机守护进程能否启动 CLI，并通过 SDK 读取订阅。工具替换、审批和恢复由模拟模型回归测试覆盖。
 - Codex 的中心机 App Server 与工作机 Exec Server 使用同一版本。已识别的版本不一致时，在发送执行端点之前停止连接。请核对中心机 `codex --version` 和报告中的 `workerCodex`。升级 cli-remote 不会改动已安装的官方 CLI。
+- DSH 检查中心机工具配置、账号模型、HTTP MCP 和恢复能力。中心机未安装 DSH 时，综合诊断给出警告，指定 DSH 诊断会失败。
 - Grok Build 检查 ACP 版本、恢复能力、HTTP MCP、可拒绝的阻塞工具钩子和中心机工作目录。发行渠道与程序内部使用两套版本号，诊断按内部版本比较。
 
 报告中的 `bundled` 和 `paseo` 来自[兼容性清单](../compatibility.json)。Paseo 字段标明插件要求和测试版本，不要求在中心机安装 Paseo。
@@ -242,6 +246,8 @@ cli-remote cleanup --apply
 **Claude Code** 在 `cc/<范围哈希>/` 使用独立的 `CLAUDE_CONFIG_DIR`。会话镜像保留原生格式。恢复、分叉和删除需要本地记录。独立目录不会自动读取原有 Claude 用户目录中的会话、用户级 MCP 和审批设置。可通过 ACP 客户端传入 MCP 或使用项目配置。
 
 **Codex** 在 `codex/<范围哈希>/` 保存线程 ID 及已完成的用户和助手文本。继续对话依赖中心机的原生线程。目前仅提供 ACP 入口，暂不支持额外目录、会话分叉或删除。为减少额外请求，cli-remote 预设会话标题并关闭提示建议。自动审批仍可能发起模型请求，具体用量取决于任务和上游行为。
+
+**DeepSeek Harness** 在 `dsh/<范围哈希>/` 记录会话 ID 和创建时间。恢复时由中心机 DSH 继续原上下文，不重放历史。
 
 **Grok Build** 在 `grok/<范围哈希>/` 记录会话 ID 和创建时间。历史由中心机 Grok 保存并在加载时回放。
 

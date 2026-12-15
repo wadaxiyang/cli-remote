@@ -28,7 +28,7 @@ try {
     packages = join(cache, ".cli-remote/packages");
   }
   const archive = process.env.CLI_REMOTE_TEST_ARCHIVE || join(packages!, codexPackage(target()).name);
-  run([process.execPath, "test", "test/e2e/claude.test.ts", "test/e2e/codex.test.ts", "test/e2e/usage.test.ts", "test/e2e/grok.test.ts", "test/standalone.test.ts"], {
+  run([process.execPath, "test", "test/e2e/claude.test.ts", "test/e2e/codex.test.ts", "test/e2e/usage.test.ts", "test/e2e/worker-acp.test.ts", "test/standalone.test.ts"], {
     ...process.env, CLI_REMOTE_TEST_SSH: "1", CLI_REMOTE_TEST_BIN: binary, CLI_REMOTE_TEST_ARCHIVE: archive,
     CLI_REMOTE_TEST_RELEASE: join(tmp, "next"), CLI_REMOTE_TEST_PACKAGES: packages,
   });

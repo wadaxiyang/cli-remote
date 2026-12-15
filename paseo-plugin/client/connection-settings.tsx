@@ -143,7 +143,7 @@ function Form({ theme, saved, saving, saveError, save }: FormProps) {
             label={t("Codex daemon mode", "Codex 守护模式")}
             value={draft.codexDaemon}
             disabled={!draft.codex}
-            hint={t("Reconnect after SSH interruptions. Turning this off uses SSH reverse forwarding. Claude and Grok always use the daemon.", "开启后 SSH 中断可重连。关闭后使用 SSH 反向转发。Claude 和 Grok 始终使用守护进程。")}
+            hint={t("Reconnect after SSH interruptions. Turning this off uses SSH reverse forwarding. Claude, Grok and DSH always use the daemon.", "开启后 SSH 中断可重连。关闭后使用 SSH 反向转发。Claude、Grok 和 DSH 始终使用守护进程。")}
             onValueChange={(codexDaemon) => setDraft((d) => ({ ...d, codexDaemon }))}
           />
           <SettingsSelect<Connection["codexMode"]>
@@ -218,6 +218,7 @@ function Form({ theme, saved, saving, saveError, save }: FormProps) {
                     backend === "cc"
                       ? t("Check Claude via cli-remoted.", "通过守护进程检查 Claude。")
                       : backend === "grok" ? t("Check Grok ACP and the worker MCP connection.", "检查 Grok ACP 与工作机 MCP 连接。")
+                      : backend === "dsh" ? t("Check DeepSeek account ACP and worker MCP.", "检查 DeepSeek 账号通道与工作机 MCP 连接。")
                       : t("Check the account, executor and worker sandbox.", "检查账号、执行器和工作机沙箱。")
                   }
                   action={backend}

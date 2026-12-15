@@ -4,7 +4,7 @@ import { isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import { backends, type Connection } from "../shared/settings";
+import { backends, meteredBackends, type Connection } from "../shared/settings";
 import {
   cleanup, cleanupSchema, eventSchema, links, linkSchema, quotas, quotaSchema, recentLogs, reportSchema, work,
 } from "../shared/dashboard";
@@ -50,7 +50,7 @@ export function maintenance(read: Read) {
 
 export function dashboard(server: PluginServerContext, read: Read, active = selections()) {
   const alert = quotaAlerts(input => server.notifications.send(input));
-  const meters = backends.map(backend => {
+  const meters = meteredBackends.map(backend => {
     const source = usageSource(backend, read, alert);
     server.registerUsageSource(source);
     return { backend, source };
@@ -137,13 +137,13 @@ export function dashboard(server: PluginServerContext, read: Read, active = sele
       throw new Error("Update the worker CLI to diagnose Codex permissions.");
     }
     if (action === "codex" && !c.codex) throw new Error("Codex is disabled.");
-    if (!scoped && c.codexDaemon && backends.every(b => c[b])) {
+    if (!scoped && !c.dsh && c.codexDaemon && meteredBackends.every(b => c[b])) {
       // v0.1.2–3 can return structured checks for all three daemon providers.
       const result = await run(launch(c), ["doctor", "--host", host, "--json"], 1_080_000, signal, cwd);
       if (signal.aborted) return;
       const aggregate = reportSchema.safeParse(tryJson(result.output));
       if (aggregate.success) {
-        for (const backend of backends) {
+        for (const backend of meteredBackends) {
           const checks = aggregate.data.checks.filter(check => ["daemon", "ssh", "accounts"].includes(check.name)
             || check.name.split(" ")[0] === backend);
           await push({ stage: backend, backend, report: { ...aggregate.data, checks } });

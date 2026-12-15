@@ -31,8 +31,14 @@ export function mcpGateway(signal: AbortSignal) {
         return session.transport.handleRequest(request);
       }
       if (request.method !== "POST") return new Response(null, { status: 405 });
-      if (route.guard && (await request.clone().json() as { method: string }).method !== "initialize") {
-        return new Response(null, { status: 403 });
+      if (route.guard) {
+        const message = await request.clone().json() as { id?: string | number; method: string };
+        // Newer MCP clients probe discovery before falling back to initialize.
+        // A 403 signals an authorization failure, not an unsupported method.
+        if (message.method === "server/discover") return Response.json({
+          jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" },
+        });
+        if (message.method !== "initialize") return new Response(null, { status: 403 });
       }
       const controller = new AbortController();
       const transport = new Http({

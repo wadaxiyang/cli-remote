@@ -8,7 +8,8 @@ import { createLineParser } from "./wire";
 type Service = "exec" | "mcp";
 type Ports = { exec?: number; mcp: number };
 type Packet =
-  | { type: "ready"; ports: Ports; cwd?: string }
+  | { type: "ready"; ports: Ports; cwd?: string; version?: string }
+  | { type: "unavailable"; reason: "missing" | "profile" }
   | { type: "open"; id: number; service: Service }
   | { type: "data"; id: number; data: string }
   | { type: "close"; id: number };
@@ -16,19 +17,22 @@ type Packet =
 // The daemon can spool traffic during a disconnect. Seal it before the
 // sequence queue so SQLite never receives plaintext RPC, WS headers or tokens.
 // The per-instance key travels only in the initial spawn over SSH.
+function sendPacket(output: Writable, key: Buffer, role: "center" | "worker", packet: Packet) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(Buffer.from(role));
+  const data = cipher.update(JSON.stringify(packet));
+  output.write(Buffer.concat([iv, data, cipher.final(), cipher.getAuthTag()]).toString("base64") + "\n");
+}
+
 function link(input: Readable, output: Writable, key: Buffer, role: "center" | "worker",
-  rpc: Writable, signal: AbortSignal, control: (packet: Extract<Packet, { type: "ready" | "open" }>) => void,
+  rpc: Writable, signal: AbortSignal, control: (packet: Extract<Packet, { type: "ready" | "open" | "unavailable" }>) => void,
   fail: (error: Error) => void) {
   const sockets = new Map<number, Socket>();
-  const outgoing = Buffer.from(role);
   const incoming = Buffer.from(role === "center" ? "worker" : "center");
 
   function send(packet: Packet) {
     if (signal.aborted) return;
-    const iv = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(outgoing);
-    const data = cipher.update(JSON.stringify(packet));
-    output.write(Buffer.concat([iv, data, cipher.final(), cipher.getAuthTag()]).toString("base64") + "\n");
+    sendPacket(output, key, role, packet);
   }
   function forward(id: number, stream: Readable) {
     stream.on("data", (data: Buffer) => {
@@ -71,13 +75,18 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
 }
 
 // The vendor process and loopback listeners belong to the daemon instance.
-// Grok needs only worker MCP. Codex also opens an execution channel.
-export async function serveRelay(grok = false) {
+// Grok and DSH need only worker MCP. Codex also opens an execution channel.
+export async function serveRelay(backend: "grok" | "dsh" | "codex") {
   const key = Buffer.from(process.env.CLI_REMOTE_RELAY_KEY ?? "", "hex");
   delete process.env.CLI_REMOTE_RELAY_KEY;
   if (key.length !== 32) throw new Error("missing relay key");
   const controller = new AbortController();
-  const app = grok ? spawn("grok", ["agent", "--no-leader", "stdio"], {
+  const dsh = backend === "dsh" ? await (await import("./dsh/profile")).prepare() : undefined;
+  if (dsh?.reason) {
+    sendPacket(process.stdout, key, "center", { type: "unavailable", reason: dsh.reason });
+    return;
+  }
+  const app = backend !== "codex" ? spawn(dsh?.bin ?? backend, dsh?.args ?? ["agent", "--no-leader", "stdio"], {
     stdio: ["pipe", "pipe", "ignore"],
   }) : spawn("codex", ["app-server", "--stdio"], {
     env: { ...process.env, CODEX_EXEC_SERVER_URL: "none" }, stdio: ["pipe", "pipe", "inherit"],
@@ -95,7 +104,7 @@ export async function serveRelay(grok = false) {
   app.once("error", stop).once("close", stop);
   app.stdin.on("error", stop);
   const mux = link(process.stdin, process.stdout, key, "center", app.stdin, controller.signal, stop, stop);
-  if (grok) {
+  if (backend === "grok") {
     const { guardedOutput } = await import("./grok/policy");
     mux.forward(0, guardedOutput(app, stop));
   } else mux.forward(0, app.stdout);
@@ -116,8 +125,8 @@ export async function serveRelay(grok = false) {
     });
   }
   try {
-    const [exec, mcp] = await Promise.all([grok ? undefined : listen("exec"), listen("mcp")]);
-    mux.send({ type: "ready", ports: { exec, mcp }, cwd: grok ? process.cwd() : undefined });
+    const [exec, mcp] = await Promise.all([backend !== "codex" ? undefined : listen("exec"), listen("mcp")]);
+    mux.send({ type: "ready", ports: { exec, mcp }, cwd: backend !== "codex" ? process.cwd() : undefined, version: dsh?.version });
     await new Promise<void>(resolve => {
       if (controller.signal.aborted) resolve();
       else controller.signal.addEventListener("abort", () => resolve(), { once: true });
@@ -125,24 +134,26 @@ export async function serveRelay(grok = false) {
   } finally { stop(); }
 }
 
-export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, fail: (e: Error) => void, grokDir?: string) {
+export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, fail: (e: Error) => void, acp?: { backend: "grok" | "dsh"; cwd: string }) {
   const key = randomBytes(32);
   const remote = channel({
     ssh, workerHost: ssh.at(-1), signal, steal: false,
-    spawn: { argv: ["cli-remoted", grokDir ? "grok-relay" : "codex-relay"], cwd: grokDir ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
+    spawn: { argv: ["cli-remoted", (acp?.backend ?? "codex") + "-relay"], cwd: acp?.cwd ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
   });
   const stdin = new PassThrough(), stdout = new PassThrough();
-  return new Promise<{ stdin: Writable; stdout: Readable; ports: Ports; cwd?: string }>((resolve, reject) => {
+  return new Promise<{ stdin: Writable; stdout: Readable; ports: Ports; cwd?: string; version?: string }>((resolve, reject) => {
     function stop(error: Error) {
       reject(error);
       if (!signal.aborted) fail(error);
     }
     remote.on("error", stop);
-    remote.on("exit", () => stop(new Error(grokDir ? "Grok relay exited. Check the center cli-remoted version and grok login." : "Codex daemon instance exited")));
+    remote.on("exit", () => stop(new Error(acp ? acp.backend + " relay exited. Check the center cli-remoted version and login." : "Codex daemon instance exited")));
     const mux = link(remote.stdout!, remote.stdin!, key, "worker", stdout, signal, msg => {
+      if (msg.type === "unavailable") return stop(new Error(msg.reason === "missing"
+        ? "DSH not installed on the center" : "DSH profile check failed. Verify the center DSH version and ACP profile."));
       if (msg.type === "ready") {
         if (!msg.ports?.mcp || (local.exec && !msg.ports.exec)) return stop(new Error("missing relay port"));
-        resolve({ stdin, stdout, ports: msg.ports, cwd: msg.cwd });
+        resolve({ stdin, stdout, ports: msg.ports, cwd: msg.cwd, version: msg.version });
       }
       else if (msg.type === "open" && ((msg.service === "exec" && local.exec) || msg.service === "mcp")) {
         mux.bind(msg.id, createConnection(local[msg.service]!, "127.0.0.1"));

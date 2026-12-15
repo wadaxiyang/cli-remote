@@ -13,7 +13,7 @@ export default function contribute(client: PluginClientContext) {
   client.addAgentPanel({ id: "connection-status", title: agent, icon, Component: AgentConnection, locations: ["workspace", "explorer"] });
   client.addCommandCenterItem({
     id: "open-settings", title: settings, icon,
-    keywords: ["codex", "claude", "grok", "remote", "ssh", "host"],
+    keywords: ["codex", "claude", "grok", "dsh", "deepseek", "remote", "ssh", "host"],
     context: "global", onSelect: ({ openSettings }) => openSettings("connection"),
   });
   client.addCommandCenterItem({

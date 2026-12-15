@@ -273,7 +273,7 @@ export async function dispatchLocal(args: string[]) {
       (cmd === "daemon" && (sub === "install" || sub === "release")) ||
       (sub === "daemon" && args[2] === "install")) return;
   if (m?.role !== "worker") return selectCenter();
-  if (["cc", "claude", "codex", "grok"].includes(cmd) &&
+  if (["cc", "claude", "codex", "grok", "dsh"].includes(cmd) &&
       !["--help", "-h", "--version", "-v"].includes(sub)) return;
   return selectCachedWorker(m.host);
 }

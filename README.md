@@ -2,16 +2,16 @@
 
 简体中文 | [English](README.en.md)
 
-**在一台机器上登录，在多台服务器上使用 Codex、Claude Code 和 Grok Build。**
+**在一台机器上登录，在多台服务器上使用 Codex、Claude Code、Grok Build 和 DeepSeek Harness。**
 
 cli-remote 通过 SSH 连接两台机器。**中心机**运行已登录的官方 CLI，负责模型请求和会话。**工作机**保存项目，用自己的依赖和工具链改代码、跑测试、查看 Git 差异。
 
-多台工作机可以共用一台中心机，登录凭据始终留在中心机。你可以在支持 [Agent Client Protocol（ACP）](https://agentclientprotocol.com/) 的编辑器或终端客户端里分别添加 Codex、Claude Code 和 Grok Build。
+多台工作机可以共用一台中心机，登录凭据始终留在中心机。你可以在支持 [Agent Client Protocol（ACP）](https://agentclientprotocol.com/) 的编辑器或终端客户端里分别添加 Codex、Claude Code、Grok Build 和 DeepSeek Harness。
 
 ```text
   Workstation                               Center
   ┌──────────────────────────┐              ┌──────────────────────────┐
-  │ ACP client               │              │ Codex / Claude / Grok    │
+  │ ACP client               │              │ Codex, Claude, Grok, DSH │
   │          ↕               │     SSH      │          ↕               │
   │ cli-remote               │ ◀──────────▶ │ cli-remote               │
   │          ↕               │              │          ↕               │
@@ -45,6 +45,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | Codex CLI | `0.177.4` | `codex login` |
 | Claude Code | `2.1.248` 或更高 | `claude auth login` |
 | Grok Build | `2.0.21`（已验证） | `grok login` |
+| DeepSeek Harness | `0.3.0-rc.2` | `dsh web` |
 
 ```sh
 cli-remote init center
@@ -66,7 +67,7 @@ cli-remote init worker --host devbox
 
 终端会显示下载进度条、速度和已传输大小。已知文件大小时还会显示百分比和预计剩余时间。连续两秒没有收到数据时，进度条会显示等待时长。设置 `CLI_REMOTE_PROGRESS=0` 可关闭进度条。
 
-只用 Claude Code 或 Grok Build 时，在第二条命令末尾加 `--lazy`，首次启动 Codex 时再安装。工作机禁止访问公网时，设置 `CLI_REMOTE_DOWNLOAD=ssh`。
+只用 Claude Code、Grok Build 或 DSH 时，在第二条命令末尾加 `--lazy`，首次启动 Codex 时再安装。工作机禁止访问公网时，设置 `CLI_REMOTE_DOWNLOAD=ssh`。
 
 ### 4. 在项目目录检查连接
 
@@ -77,6 +78,7 @@ cli-remote init worker --host devbox
 | Codex，支持断线重连 | `cli-remote codex --daemon doctor` | `cli-remote codex --daemon` |
 | Claude Code，默认支持重连 | `cli-remote cc doctor` | `cli-remote cc` |
 | [Grok Build](docs/grok.md)，使用守护进程 | `cli-remote grok doctor` | `cli-remote grok` |
+| [DeepSeek Harness](docs/dsh.md)，使用账号登录 | `cli-remote dsh doctor` | `cli-remote dsh` |
 | Codex，使用 SSH 反向转发 | `cli-remote codex doctor` | `cli-remote codex` |
 
 使用 `--lazy` 且尚未安装 Codex 时，检查会提示 `worker runtime: missing`。首次启动 Codex 后请重新检查。
@@ -107,15 +109,15 @@ paseo plugin ls cli-remote
 
 CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 GitHub 安装的插件可在工作机运行 `paseo plugin update cli-remote` 单独更新。
 
-本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)**、**Codex (Remote)** 或 **Grok Build (Remote)**。三个后端默认使用守护模式。
+本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)**、**Codex (Remote)**、**Grok Build (Remote)** 或 **DeepSeek Harness (Remote)**。四个后端默认使用守护模式。
 
-新建会话时，打开模型选择器即可查看三家远程后端的模型和可用的思考强度。可以先选模型，再选工作机项目。首次读取需要连接中心机，后续由 Paseo 缓存。[模型选择与排查](docs/usage.md#模型与思考强度)
+新建会话时，打开模型选择器即可查看各远程后端的模型和可用的思考强度。可以先选模型，再选工作机项目。首次读取需要连接中心机，后续由 Paseo 缓存。[模型选择与排查](docs/usage.md#模型与思考强度)
 
 在工作区的 **Command Center** 搜索 `cli-remote`，打开 **控制面板** 查看两端版本和项目连接、诊断已启用的后端、同步更新或查看工作机日志。选中 Agent 后打开 **会话连接**，可以看到该会话的传输方式、重连状态和成功重连次数。
 
 在 **Settings → Plugins → cli-remote** 中可以分别启停后端和开启额度预警。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)
 
-打开 Paseo 的 **Usage** 面板，或运行 `paseo usage`，可查看已启用后端的中心机订阅额度。也可以直接运行 `cli-remote usage`。[额度查询与刷新](docs/usage.md#订阅额度)
+打开 Paseo 的 **Usage** 面板，或运行 `paseo usage`，可查看 Claude、Codex 和 Grok 的中心机订阅额度。DSH 暂无额度展示。也可以直接运行 `cli-remote usage`。[额度查询与刷新](docs/usage.md#订阅额度)
 
 ## 接入编辑器
 
@@ -139,18 +141,22 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
     "Grok Build (remote)": {
       "command": "cli-remote",
       "args": ["grok"]
+    },
+    "DeepSeek Harness (remote)": {
+      "command": "cli-remote",
+      "args": ["dsh"]
     }
   }
 }
 ```
 
-在 Agent 面板选择 **Codex (remote)**、**Claude Code (remote)** 或 **Grok Build (remote)** 新建会话。每个进程服务一个项目，客户端传入的 `cwd` 必须与进程启动目录一致。
+在 Agent 面板选择 **Codex (remote)**、**Claude Code (remote)**、**Grok Build (remote)** 或 **DeepSeek Harness (remote)** 新建会话。每个进程服务一个项目，客户端传入的 `cwd` 必须与进程启动目录一致。
 
 ## 日常使用
 
 | 你想做什么 | 在哪里运行 | 命令 |
 | --- | --- | --- |
-| 诊断三家后端与当前机器环境 | 任一端 | `cli-remote doctor` |
+| 诊断各后端与当前机器环境 | 任一端 | `cli-remote doctor` |
 | 持续查看当前项目的连接变化 | 工作机 | `cli-remote connections --json --watch` |
 | 查看最近 50 条本机事件 | 任一端 | `cli-remote logs` |
 | 预览可清理的缓存和残留进程 | 任一端 | `cli-remote cleanup` |
@@ -200,5 +206,6 @@ cli-remote 基于 [cc-remote](https://github.com/AkaraChen/cc-remote) 的 SSH �
 | Codex CLI | [codex-acp](https://github.com/agentclientprotocol/codex-acp) 对接 [OpenAI Codex](https://github.com/openai/codex)。中心机运行 App Server，工作机运行 Exec Server。详见[接入设计](docs/codex.md)。 |
 | Claude Code | [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) 与 [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) 负责会话和工具调度。详见[源码跟进记录](docs/upstream.md)。 |
 | Grok Build | [Grok Build](https://github.com/xai-org/grok-build) 通过 `grok agent --no-leader stdio` 运行，复用工作机 MCP 工具和加密通道。详见[接入与验证](docs/grok.md)。 |
+| DeepSeek Harness | [官方 ACP](https://github.com/deepseek-ai/deepseek-harness) 使用中心机的 DeepSeek 账号，复用 Grok 的工作机工具桥接。详见[接入与验证](docs/dsh.md)。 |
 
 [MIT License](LICENSE)

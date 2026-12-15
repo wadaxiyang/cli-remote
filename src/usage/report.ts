@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { SDKControlGetUsageResponse } from "@anthropic-ai/claude-agent-sdk";
 
-export const backends = ["cc", "codex", "grok"] as const;
+import { meteredBackends as backends } from "../backends";
+export { backends };
 export type Backend = typeof backends[number];
 export type Selection = Backend | "all";
 export const selected = (name: Selection): readonly Backend[] => name === "all" ? backends : [name];

@@ -53,7 +53,7 @@ jobs:
           bun-version: "1.4.5"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: ${{ matrix.group == 'dsh' && '24' || '22' }}
       - name: Show source changes
         if: matrix.group == 'transport' || matrix.group == 'grok'
         run: |
@@ -87,7 +87,13 @@ jobs:
           version=$(jq -r '.grok' <<<"$CANDIDATE_VERSIONS")
           curl --retry 3 -fsSL "https://x.ai/cli/grok-$version-linux-x86_64" -o "$RUNNER_TEMP/grok"
           chmod u+x "$RUNNER_TEMP/grok"
-          bun scripts/check-grok.ts "$RUNNER_TEMP/grok"
+          bun scripts/check-worker-acp.ts grok "$RUNNER_TEMP/grok"
+      - name: Probe DSH restricted profile and ACP without login
+        if: matrix.group == 'dsh'
+        run: |
+          version=$(jq -r '.["@deepseek-ai/dsh"]' <<<"$CANDIDATE_VERSIONS")
+          npm install --prefix "$RUNNER_TEMP/dsh" --ignore-scripts --no-audit --no-fund --no-save "@deepseek-ai/dsh@$version"
+          bun scripts/check-worker-acp.ts dsh "$RUNNER_TEMP/dsh/node_modules/.bin/dsh"
       - name: Check Paseo CLI and plugin
         if: matrix.group == 'paseo'
         working-directory: paseo-plugin

@@ -40,7 +40,7 @@ export function nodeId() {
   return z.uuidv4().parse(readFileSync(file, "utf8").trim());
 }
 
-export function workspaceState(backend: "codex" | "cc" | "grok", host: string, cwd: string, machine?: string,
+export function workspaceState(backend: "codex" | "cc" | "grok" | "dsh", host: string, cwd: string, machine?: string,
   state = process.env.XDG_STATE_HOME || join(home, ".local/state")) {
   if (!isAbsolute(cwd) || !statSync(cwd).isDirectory()) throw new Error("invalid project directory");
   const project = realpathSync(cwd);

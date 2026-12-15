@@ -1,4 +1,4 @@
-// Minimal Grok ACP peer, with real HTTP MCP clients running on the center.
+// Minimal Grok/DSH ACP peer, with real HTTP MCP clients running on the center.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { writeFileSync } from "node:fs";
@@ -14,7 +14,13 @@ function request(method: string, params: object) {
     send({ id, method, params });
   });
 }
-const uid = "grok-session";
+const dsh = process.argv[2] === "dsh";
+const uid = process.argv[2] + "-session";
+const choice = (provider: string) => ({ group: provider, name: provider, options: [
+  { value: JSON.stringify([provider, "deepseek-flash"]), name: "Flash" },
+] });
+const configOptions = dsh ? [{ id: "model", type: "select", name: "Model", currentValue: choice("deepseek-account").options[0].value,
+  options: [choice("deepseek-account"), choice("deepseek-official")] }] : undefined;
 let active: Frame["id"];
 const tools = new Map<string, Client>();
 const cwd = process.cwd();
@@ -27,26 +33,37 @@ async function handle(frame: Frame) {
     return;
   }
   if (method === "initialize") {
+    if (dsh) return send({ id, result: { protocolVersion: 1, agentCapabilities: {
+      sessionCapabilities: { resume: {}, list: {} }, mcpCapabilities: { http: true },
+    } } });
     return send({ id, result: { protocolVersion: 1, _meta: { currentWorkingDirectory: cwd, agentVersion: "test" },
       agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, _meta: {
         "x.ai/hooks": { blockingEvents: ["pre_tool_use"], decisions: ["deny"] },
       } },
     } });
   }
-  if (method === "session/new" || method === "session/load") {
-    if (p.cwd !== cwd || p._meta.yoloMode || JSON.stringify(p).includes("only-on-worker")) throw Error("unsafe settings");
-    const hookCallbackId = p._meta["x.ai/hooks"].PreToolUse[0].hookCallbackIds[0];
-    const hook = (toolName: string) => request("_x.ai/hooks/run", { hookCallbackId, hookEventName: "pre_tool_use", toolName });
-    if ((await hook("run_terminal_command")).decision !== "deny" ||
-        (await hook("worker__Read")).decision !== "continue") throw Error("bad execution location");
+  if (dsh && method === "session/set_config_option") return send({ id, result: { configOptions } });
+  if (method === "session/new" || method === (dsh ? "session/resume" : "session/load")) {
+    if (p.cwd !== cwd || p._meta?.yoloMode || JSON.stringify(p).includes("only-on-worker")) throw Error("unsafe settings");
+    if (dsh && p._meta) throw Error("unexpected upstream options");
+    if (!dsh) {
+      const hookCallbackId = p._meta["x.ai/hooks"].PreToolUse[0].hookCallbackIds[0];
+      const hook = (toolName: string) => request("_x.ai/hooks/run", { hookCallbackId, hookEventName: "pre_tool_use", toolName });
+      if ((await hook("run_terminal_command")).decision !== "deny" ||
+          (await hook("worker__Read")).decision !== "continue") throw Error("bad execution location");
+    }
     for (const server of p.mcpServers) {
       const client = new Client({ name: "test", version: "1" });
       const headers = Object.fromEntries(server.headers.map((h: any) => [h.name, h.value]));
+      if (dsh) {
+        const probe = await fetch(server.url, { method: "POST", headers, body: JSON.stringify({ method: "server/discover", id: 1 }) });
+        if ((await probe.json() as any).error.code !== -32601) throw Error("MCP discovery");
+      }
       await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers } }));
       await client.listTools();
       tools.set(server.name, client);
     }
-    return send({ id, result: { sessionId: p.sessionId ?? uid, _meta: { currentWorkingDirectory: cwd } } });
+    return send({ id, result: { sessionId: p.sessionId ?? uid, configOptions, _meta: { currentWorkingDirectory: cwd } } });
   }
   if (method === "session/cancel") {
     return send({ id: active, result: { stopReason: "cancelled" } });
@@ -60,7 +77,7 @@ async function handle(frame: Frame) {
   }
   const args = { file_path: "output.txt", content: "hello" };
   const answer = await request("session/request_permission", { sessionId: uid,
-    toolCall: { toolCallId: "1", title: "worker__Write", rawInput: { tool_input: args } },
+    toolCall: { toolCallId: "1", title: dsh ? "mcp__worker__Write" : "worker__Write", rawInput: { tool_input: args } },
     options: [{ optionId: "yes", name: "Once", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }],
   });
   if (answer.outcome?.optionId !== "yes") return send({ id, result: { stopReason: "cancelled" } });

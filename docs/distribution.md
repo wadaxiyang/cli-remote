@@ -131,7 +131,7 @@ cli-remote prefetch release linux-arm64
 cli-remote prefetch codex linux-arm64
 ```
 
-已激活所需版本时跳过第一步。只使用 Claude 或 Grok 的工作机可用 `init worker --lazy` 并省略 Codex 预下载。工作机仍需先安装可执行的 Lite。离线运行时可在 B 设置 `CLI_REMOTE_DOWNLOAD=ssh`。如果 A 也离线且没有缓存，B 将收到错误，已激活版本保持不变。
+已激活所需版本时跳过第一步。只使用 Claude、Grok 或 DSH 的工作机可用 `init worker --lazy` 并省略 Codex 预下载。工作机仍需先安装可执行的 Lite。离线运行时可在 B 设置 `CLI_REMOTE_DOWNLOAD=ssh`。如果 A 也离线且没有缓存，B 将收到错误，已激活版本保持不变。
 
 ### 更新
 

@@ -5,13 +5,13 @@ import { z } from "zod";
 import pkg from "../package.json";
 import { atomicWrite, mkdir } from "./distribution/files";
 import { home, nodeId } from "./platform";
-import type { Backend } from "./usage/report";
+import { backends, type Backend } from "./backends";
 import { validHost } from "./machine";
 
 // One record per ACP process. Only the local adapter and its transport children
 // share the key. Never store protocol frames, native session IDs or SSH argv.
 const record = z.object({
-  id: z.uuidv4(), backend: z.enum(["cc", "codex", "grok"]), host: z.string(),
+  id: z.uuidv4(), backend: z.enum(backends), host: z.string(),
   workerId: z.uuidv4(), project: z.string(), version: z.string(),
   agentId: z.string().max(160).optional(), workspaceId: z.string().max(256).optional(),
   transport: z.enum(["daemon", "ssh"]), started: z.number(), changed: z.number(),

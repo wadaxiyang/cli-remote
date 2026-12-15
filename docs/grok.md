@@ -34,4 +34,4 @@ cli-remote usage grok
 
 - 真实双机验证覆盖工作机独有文件读取、`pwd`、写入比对、重启后加载和拒绝写入。中心机与工作机之间使用测试专用的 SSH 隧道。
 - 本机隔离目录下以真实 Grok 验证取消和中心机内置终端被拒绝。通过 Paseo 0.21.3 Daemon 完成真实对话和额度查询。
-- `test/e2e/grok.test.ts` 用模拟 Grok 和真实 MCP 服务验证工具、审批、目录归属、恢复、取消及执行过程中断线重连。独立版测试使用回环 OpenSSH。尚未在真实 Grok 推理期间断网验收。
+- `test/e2e/worker-acp.test.ts` 用模拟 Grok 和真实 MCP 服务验证工具、审批、目录归属、恢复、取消及执行过程中断线重连。独立版测试使用回环 OpenSSH。尚未在真实 Grok 推理期间断网验收。

@@ -12,7 +12,7 @@ import { machine, validHost } from "./machine";
 import { selfCmd } from "./platform";
 import { assess, bundled, parseVersion, paseo, workerCodex, type Version } from "./compatibility";
 import { localUsage, reasons, remoteUsage, reports } from "./usage/cli";
-import { backends, type Backend } from "./usage/report";
+import { backends, type Backend } from "./backends";
 import { PROTOCOL } from "./wire";
 import { contact } from "./workers";
 
@@ -21,7 +21,7 @@ type Result = "ok" | "warn" | "fail";
 type Check = { name: string; result: Result; detail: string };
 
 function reportedVersion(backend: Backend, output: string) {
-  const prefix = { cc: "remote claude: ", codex: "remote: ", grok: "remote: Grok Build " }[backend];
+  const prefix = { cc: "remote claude: ", codex: "remote: ", grok: "remote: Grok Build ", dsh: "remote: DeepSeek Harness " }[backend];
   const line = output.split("\n").find(l => l.startsWith(prefix));
   return parseVersion(line?.slice(prefix.length).split(" via ")[0]);
 }
@@ -65,14 +65,19 @@ async function probe(backend: Backend, host: string, info: Version, direct: bool
     } else if (backend === "codex" && !error) return ["fail", "update worker to verify Codex permissions"];
     if (error) throw error;
     if (!stdout.includes(direct ? "transport: SSH forwarding" : "transport: cli-remoted")) return ["fail", "transport not confirmed"];
-    return ["ok", { cc: "Claude CLI via daemon", codex: "exec-server and " + (mode ?? "upstream") + " mode", grok: "ACP, blocking hooks and worker MCP" }[backend], true];
+    return ["ok", { cc: "Claude CLI via daemon", codex: "exec-server and " + (mode ?? "upstream") + " mode", grok: "ACP, blocking hooks and worker MCP", dsh: "account ACP, restricted profile and worker MCP" }[backend], true];
   } catch (error) {
     const err = (error as { stderr?: string }).stderr ?? "";
     info.version = reportedVersion(backend, (error as { stdout?: string }).stdout ?? "") ??
       parseVersion(err.match(/(?:codex|cc) (\d+\.\d+\.\d+(?:-[\w.-]+)?): (?:worker exec-server requires|requires Claude Code)/)?.[1]);
-    if (/Grok requires compatible ACP|exec-server registration failed|work environment verification failed/.test(err)) {
+    if (/(?:Grok|DSH) requires compatible ACP|exec-server registration failed|work environment verification failed/.test(err)) {
       return ["fail", "required remote execution capabilities not confirmed", false];
     }
+    if (backend === "dsh" && err.includes("DSH not installed")) {
+      info.missing = true;
+      return ["fail", "install dsh on the center and sign in with dsh web"];
+    }
+    if (backend === "dsh" && err.includes("DSH profile")) return ["fail", "cannot confirm DSH account and disabled center tools", false];
     if (/bubblewrap missing/.test(err)) return ["fail", "bubblewrap missing. Reinstall the Codex runtime"];
     if (/loopback: Failed RTM_NEWADDR/i.test(err)) return ["fail", "worker sandbox blocked at loopback network setup (RTM_NEWADDR). Check AppArmor or container policy"];
     if (/AppArmor|user namespaces/i.test(err)) return ["fail", "worker sandbox blocked. Check AppArmor, user namespaces or container policy"];
@@ -90,7 +95,7 @@ export async function doctor(args: string[]) {
     else if (arg === "--backend" && !only && backends.some(b => b === args[0])) only = args.shift() as Backend;
     else if (arg === "--codex-direct") direct = true;
     else if (arg === "--codex-mode" || arg === "--full-access") mode = parseMode(arg === "--full-access" ? "full-access" : args.shift(), mode);
-    else throw new Error("usage: cli-remote doctor [--host <host>] [--backend cc|codex|grok] [--codex-direct] [--codex-mode <mode> | --full-access] [--json]");
+    else throw new Error("usage: cli-remote doctor [--host <host>] [--backend cc|codex|grok|dsh] [--codex-direct] [--codex-mode <mode> | --full-access] [--json]");
   }
   const m = machine();
   const checks: Check[] = [];
@@ -115,6 +120,7 @@ export async function doctor(args: string[]) {
     for (const backend of selected) {
       if (!online && !(reached && direct && backend === "codex")) continue;
       const [result, detail, compatible] = await probe(backend, host, versions[backend] = {}, direct && backend === "codex", checks, mode);
+      if (!only && backend === "dsh" && versions.dsh?.missing) continue;
       capabilities[backend] = compatible;
       add(backend === "codex" && detail.startsWith("worker runtime") ? "codex runtime" : backend, result, detail);
     }
@@ -142,7 +148,7 @@ export async function doctor(args: string[]) {
       } catch { add(name, "fail", "run cli-remote prefetch codex " + name); }
     }
   } else add("role", "fail", "run cli-remote init center or init worker --host <host>");
-  if (online) {
+  if (online && only !== "dsh") {
     try {
       const data = host ? await remoteUsage(host, only ?? "all", true) : await localUsage("all", true);
       for (const [backend, report] of reports(only ?? "all", data)) {
@@ -152,7 +158,9 @@ export async function doctor(args: string[]) {
       }
     } catch { capabilities.cc = undefined; add("accounts", "fail", "could not query center accounts"); }
   }
-  const upstreams = selected.map(b => assess(b, versions[b] ?? {}, capabilities[b]));
+  const optionalMissing = !only && versions.dsh?.missing;
+  if (optionalMissing) add("dsh", "warn", "optional DSH not installed on the center");
+  const upstreams = selected.filter(b => !optionalMissing || b !== "dsh").map(b => assess(b, versions[b] ?? {}, capabilities[b]));
   for (const row of upstreams) {
     const level = row.status === "incompatible" ? "fail" : row.status === "untested" ? "warn" : "ok";
     add(row.backend + " version", level, (row.installed ?? "unknown") + " " + row.status +

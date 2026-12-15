@@ -2,16 +2,16 @@
 
 [简体中文](README.md) | English
 
-**Sign in on one machine. Use Codex, Claude Code and Grok Build across your Linux servers.**
+**Sign in on one machine. Use Codex, Claude Code, Grok Build and DeepSeek Harness across your Linux servers.**
 
 cli-remote connects two machines over SSH. The **center** runs the official CLI, handles model requests, and maintains native sessions. The **worker** holds your project. Edits, tests, and Git commands run there with the project's own dependencies and toolchain.
 
-Multiple workers can share one center. Provider credentials stay on the center. Add Codex, Claude Code and Grok Build as separate agents in an editor or terminal client that supports the [Agent Client Protocol (ACP)](https://agentclientprotocol.com/).
+Multiple workers can share one center. Provider credentials stay on the center. Add Codex, Claude Code, Grok Build and DeepSeek Harness as separate agents in an editor or terminal client that supports the [Agent Client Protocol (ACP)](https://agentclientprotocol.com/).
 
 ```text
   Workstation                               Center
   ┌──────────────────────────┐              ┌──────────────────────────┐
-  │ ACP client               │              │ Codex / Claude / Grok    │
+  │ ACP client               │              │ Codex, Claude, Grok, DSH │
   │          ↕               │     SSH      │          ↕               │
   │ cli-remote               │ ◀──────────▶ │ cli-remote               │
   │          ↕               │              │          ↕               │
@@ -45,6 +45,7 @@ Install only the official CLIs you intend to use. Make sure the user service and
 | Codex CLI | `0.177.4` | `codex login` |
 | Claude Code | `2.1.248` or later | `claude auth login` |
 | Grok Build | `2.0.21` (tested) | `grok login` |
+| DeepSeek Harness | `0.3.0-rc.2` | `dsh web` |
 
 ```sh
 cli-remote init center
@@ -77,6 +78,7 @@ Run the check for your chosen backend from the project root on the worker.
 | Codex with reconnect | `cli-remote codex --daemon doctor` | `cli-remote codex --daemon` |
 | Claude Code with reconnect by default | `cli-remote cc doctor` | `cli-remote cc` |
 | Grok Build with the daemon | `cli-remote grok doctor` | `cli-remote grok` |
+| DeepSeek Harness with account login | `cli-remote dsh doctor` | `cli-remote dsh` |
 | Codex with SSH reverse forwarding | `cli-remote codex doctor` | `cli-remote codex` |
 
 If you used `--lazy` and see `worker runtime: missing`, run the check again after starting Codex for the first time.
@@ -107,7 +109,7 @@ paseo plugin ls cli-remote
 
 The CLI uses `0.x.x` and the Paseo plugin uses `1.x.x`. Each updates independently. For GitHub installations, run `paseo plugin update cli-remote` on the worker to update the plugin.
 
-For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)**, **Codex (Remote)** or **Grok Build (Remote)**. All three default to daemon mode.
+For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)**, **Codex (Remote)**, **Grok Build (Remote)** or **DeepSeek Harness (Remote)**. All four default to daemon mode.
 
 The model picker lists remote models and their available thinking levels before you select a project. Paseo caches the results after the first connection to the center.
 
@@ -115,7 +117,7 @@ Search for `cli-remote` in the workspace **Command Center**. Open **Dashboard** 
 
 Use **Settings → Plugins → cli-remote** to toggle providers and opt into quota alerts. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).
 
-Open **Usage** in Paseo or run `paseo usage` to see the center's subscription limits for enabled providers. Each row reflects a window reported by the vendor, such as a weekly limit or a five-hour limit. Workers sharing a login see the same quota.
+Open **Usage** in Paseo or run `paseo usage` to see the center's subscription limits for Claude, Codex and Grok. DSH has no quota display yet. Each row reflects a window reported by the vendor, such as a weekly limit or a five-hour limit. Workers sharing a login see the same quota.
 
 ## Editor setup
 
@@ -139,12 +141,16 @@ For [custom agents in Zed](https://zed.dev/docs/ai/external-agents), merge the f
     "Grok Build (remote)": {
       "command": "cli-remote",
       "args": ["grok"]
+    },
+    "DeepSeek Harness (remote)": {
+      "command": "cli-remote",
+      "args": ["dsh"]
     }
   }
 }
 ```
 
-Choose **Codex (remote)**, **Claude Code (remote)** or **Grok Build (remote)** in the Agent panel to start a session. Each process serves one project. The client's `cwd` must match the directory where it starts the process.
+Choose **Codex (remote)**, **Claude Code (remote)**, **Grok Build (remote)** or **DeepSeek Harness (remote)** in the Agent panel to start a session. Each process serves one project. The client's `cwd` must match the directory where it starts the process.
 
 ## Common commands
 
@@ -152,7 +158,7 @@ Choose **Codex (remote)**, **Claude Code (remote)** or **Grok Build (remote)** i
 | --- | --- | --- |
 | Show usage, remaining quota and reset times | Either | `cli-remote usage` or `cli-remote usage --json` |
 | Bypass the center’s 60-second cache | Either | `cli-remote usage grok --refresh` |
-| Check all three backends and the local environment | Either | `cli-remote doctor` |
+| Check all backends and the local environment | Either | `cli-remote doctor` |
 | Follow connections for this project | Worker | `cli-remote connections --json --watch` |
 | Read the last 50 local events | Either | `cli-remote logs` |
 | Preview stale caches and orphaned processes | Either | `cli-remote cleanup` |
@@ -198,5 +204,6 @@ cli-remote maintains its own copy of the SSH transport, process management, and 
 | Codex CLI | [codex-acp](https://github.com/agentclientprotocol/codex-acp) connects to [OpenAI Codex](https://github.com/openai/codex). The center runs App Server and the worker runs Exec Server. See the [design notes](docs/codex.md). |
 | Claude Code | [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) and the [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) handle sessions and tool dispatch. See the [upstream tracking notes](docs/upstream.md). |
 | Grok Build | [Grok Build](https://github.com/xai-org/grok-build) runs its official ACP agent on the center. The worker serves MCP tools through the encrypted daemon channel. [Integration notes (中文)](docs/grok.md). |
+| DeepSeek Harness | [Official ACP](https://github.com/deepseek-ai/deepseek-harness) uses the center’s DeepSeek account and the same worker MCP bridge as Grok. Context resumes without transcript replay. |
 
 [MIT License](LICENSE)
