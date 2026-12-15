@@ -13,8 +13,7 @@ import {
 } from "../shared/dashboard";
 import { ConnectionSettings } from "./connection-settings";
 import { useWords } from "./locale";
-import { Card, Button, Detail, line, name, time, stateText, useQuotas, type Colors, type Texts } from "./widgets";
-import { walletTotals } from "../shared/overview";
+import { Card, Button, Detail, line, name, time, stateText, type Colors, type Texts } from "./widgets";
 import { WorkerConnections } from "./overview";
 import { useHealth } from "./health";
 
@@ -128,36 +127,6 @@ export function AgentConnection(props: PluginAgentPanelProps) {
   </ScrollView>;
 }
 
-function Usage({ c, enabled, threshold }: { c: Colors; enabled: Backend[]; threshold: number }) {
-  const t = useWords();
-  const { reports, loading, error, refresh } = useQuotas();
-  return <Card c={c} title={t("Usage and balances", "订阅额度与余额")}>
-    {enabled.map(backend => {
-      const row = reports[backend];
-      return <View key={backend} style={{ gap: 7 }}>
-        <Detail c={c} label={name(backend)} value={row?.status === "available" ? walletTotals(row) || row.planLabel || "✓"
-          : !row && loading ? "…" : t("Unavailable", "暂不可用")} />
-        {row?.details?.map(d => <Detail key={d.id} c={c}
-          label={d.id.startsWith("bonus-") ? t("Bonus balance", "赠送余额") : t("Recharge balance", "充值余额")}
-          value={d.value} />)}
-        {row?.windows.map(w => <View key={w.id} style={{ gap: 3 }}>
-          <Detail c={c} label={w.label === "Weekly" ? t("Weekly", "每周") : w.label === "5h" ? t("5 hours", "5 小时") : w.label}
-            value={t(w.remainingPct + "% left", "剩余 " + w.remainingPct + "%")} />
-          <View style={{ height: 6, borderRadius: 3, backgroundColor: c.surface2 }}>
-            <View style={{ width: (w.remainingPct + "%") as `${number}%`, height: 6, borderRadius: 3,
-              backgroundColor: w.remainingPct === 0 ? c.statusDanger : w.remainingPct <= threshold ? c.statusWarning : c.statusSuccess }} />
-          </View>
-          {w.resetsAt && <Text style={{ color: c.foregroundMuted }}>{t("Resets", "重置")} · {time(w.resetsAt)}</Text>}
-        </View>)}
-        {row?.observedAt && <Text style={{ color: c.foregroundMuted }}>{t("Measured", "查询时间")} · {time(row.observedAt)}</Text>}
-      </View>;
-    })}
-    {error && <Text style={{ color: c.statusDanger }}>{t("Unable to refresh usage.", "刷新额度失败。")}</Text>}
-    <View style={line}><Button c={c} disabled={loading} text={loading ? t("Refreshing…", "刷新中…") : t("Refresh usage", "刷新额度")}
-      press={refresh} /></View>
-  </Card>;
-}
-
 function Logs({ c }: { c: Colors }) {
   const t = useWords();
   const read = useRpc(recentLogs);
@@ -211,7 +180,7 @@ function advice(t: Texts, check: Report["checks"][number]) {
   if (/sandbox|AppArmor/.test(check.detail)) return t("Ask the worker administrator to check AppArmor, user namespaces and container policy.", "请工作机管理员检查 AppArmor、用户命名空间和容器策略。");
   if (check.name === "ssh") return t("Check the SSH alias, port and center role.", "检查 SSH 别名、端口和中心机角色。");
   if (check.name === "daemon") return t("Run cli-remote daemon status on the center.", "在中心机执行 cli-remote daemon status。");
-  if (check.name.includes("account")) return t("Check the center login and network, then refresh usage.", "检查中心机登录和网络，再刷新额度。");
+  if (check.name.includes("account")) return t("Check the center login and network, then refresh Usage in Paseo.", "检查中心机登录和网络，再到 Paseo 的 Usage 中刷新。");
   if (check.name.endsWith(" version")) return t("Compare the center CLI with the tested version.", "请核对中心机 CLI 和测试版本。");
   return t("Check recent worker logs.", "请查看最近的工作机日志。");
 }
@@ -293,7 +262,6 @@ function Control({ panel, saved, revision, directory }: {
   };
   const syncing = action === "sync" && progress && !progress.done;
   const percent = syncing ? transferPercent(progress.stage) : undefined;
-  const column = workspaceId ? { gap: 14 } : { flexBasis: 390, flexGrow: 1, flexShrink: 1, gap: 14 };
   const connectionCard = <>
     <Card c={c} title={t("Connection", "连接")}>
       <Detail c={c} label={t("Worker", "工作机")} value={(worker?.hostname ?? panel.host.label) + " · " + (worker?.version ?? "—")} />
@@ -352,12 +320,7 @@ function Control({ panel, saved, revision, directory }: {
       <Text style={{ color: c.foreground, fontSize: 20, fontWeight: "700" }}>{workspaceId ? "cli-remote" : panel.host.label}</Text>
       {directory && <Text selectable style={{ color: c.foregroundMuted }}>{directory}</Text>}
     </View>
-    <View style={workspaceId ? { gap: 14 } : { flexDirection: "row", flexWrap: "wrap", gap: 14 }}>
-      <View style={column}>{connectionCard}</View>
-      {!!enabled.length && <View style={column}>
-        <Usage c={c} enabled={enabled} threshold={saved.threshold} />
-      </View>}
-    </View>
+    {connectionCard}
     <View style={line}>
       {(["logs", "cleanup", "settings"] as const).map(id =>
         <Button c={c} key={id} disabled={!!action} text={(tab === id ? "✓ " : "") +

@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 import { backends, meteredBackends, type Connection } from "../shared/settings";
 import {
-  cleanup, cleanupSchema, eventSchema, links, linkSchema, quotas, quotaSchema, recentLogs, reportSchema, work, workerLinks, type Link,
+  cleanup, cleanupSchema, eventSchema, links, linkSchema, recentLogs, reportSchema, work, workerLinks, type Link,
 } from "../shared/dashboard";
 import { doctor, launch, run, status, sync } from "./launch";
 import { selections } from "./selections";
@@ -63,13 +63,6 @@ export function dashboard(server: PluginServerContext, read: Read, active = sele
   }, 300_000);
   timer.unref();
 
-  server.handle(quotas, async ({ refresh }, { push, signal }) => {
-    const c = await read();
-    await Promise.all(meters.filter(m => c[m.backend]).map(async ({ backend, source }) => {
-      const report = await source.current(refresh);
-      if (!signal.aborted) await push(quotaSchema.parse({ backend, ...report }));
-    }));
-  });
   const clean = maintenance(read);
   server.handle(cleanup, ({ token }) => clean(token));
   server.handle(recentLogs, async () =>

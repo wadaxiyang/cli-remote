@@ -15,8 +15,8 @@ import { healthMonitor, probe } from "../server/health";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { dashboard, maintenance } from "../server/dashboard";
 import { selections } from "../server/selections";
-import { health, remoteDraft, summaryWindows, walletTotals } from "../shared/overview";
-import { workerLinks, quotaSchema, linkSchema, work, links, transferPercent, type Report } from "../shared/dashboard";
+import { health, remoteDraft } from "../shared/overview";
+import { workerLinks, linkSchema, work, links, transferPercent, type Report } from "../shared/dashboard";
 import { canOfferFullAccess, confirmFullAccess } from "../shared/permissions";
 import { quotaAlerts, usageSource } from "../server/usage";
 import { backends, meteredBackends, connectionSchema, ids } from "../shared/settings";
@@ -353,7 +353,7 @@ for (const backend of backends)
     }
   });
 
-test("DSH account balances populate native Usage and the panel without percentage windows", async t => {
+test("DSH account balances populate native Usage without percentage windows", async t => {
   const { command, cleanup } = fixture();
   t.after(cleanup);
   const c = connectionSchema.parse({ command, sshCommand: "test ssh" });
@@ -371,18 +371,14 @@ test("DSH account balances populate native Usage and the panel without percentag
     ["recharge-cny", "¥1,234.56"], ["bonus-cny", "<¥0.01"], ["recharge-usd", "-$0.01"],
   ]);
   assert.equal(JSON.stringify(result).includes("private"), false);
-  const quota = quotaSchema.parse({ backend: "dsh", ...result });
-  assert.deepEqual(quota.details, result.details);
-  assert.equal(walletTotals(quota), "¥1234.56 · -$0.01");
-  assert.deepEqual(await source.current(false), result);
-  const refreshed = await source.current(true);
+  const refreshed = await source.fetch(account.input);
   assert.equal(refreshed.status, "available");
   assert.equal(refreshed.details?.[0].value, "¥0.00");
   assert.equal(refreshed.balances?.[0].remaining, 0);
-  assert.equal(walletTotals(quotaSchema.parse({ backend: "dsh", ...refreshed })), "¥0.00 · -$0.01");
   assert.equal(refreshed.balances?.[0].id, result.balances?.[0].id);
   c.host = "bad";
-  assert.equal((await source.current(true)).status, "error");
+  const [bad] = await source.discover({ kind: "global" });
+  assert.equal((await source.fetch(bad.input)).status, "error");
   c.dsh = false;
   assert.deepEqual(await source.discover({ kind: "global" }), []);
 });
@@ -450,7 +446,7 @@ test("quota warnings are opt-in, window-specific, deduplicated and reset with th
   assert.match(sent[3], /2099-01-08/);
 });
 
-test("the dashboard reuses an existing quota reading and can explicitly refresh", async t => {
+test("quota alerts reuse native Usage readings, including after a refresh", async t => {
   const fixtureCli = fixture();
   t.after(fixtureCli.cleanup);
   const c = connectionSchema.parse({ command: fixtureCli.command, sshCommand: "test ssh", host: "center" });
@@ -458,9 +454,10 @@ test("the dashboard reuses an existing quota reading and can explicitly refresh"
   const [account] = await source.discover({ kind: "global" });
   const report = await source.fetch(account.input);
   assert.equal(await source.current(), report);
-  const fresh = await source.current(true);
+  const fresh = await source.fetch(account.input);
   assert.equal(fresh.status, "available");
   assert.equal(fresh.windows.length, 2);
+  assert.equal(await source.current(), fresh);
   c.cc = false;
   assert.equal((await source.current()).status, "error");
 });
@@ -657,12 +654,16 @@ test("preflight only applies to our four providers in the new workspace composer
   assert.equal(health({ ...worker, centerDaemon: false }, false, true), "ready");
 });
 
-test("quick usage keeps weekly-only plans and omits secondary windows when a summary exists", () => {
-  const weekly = { id: "weekly", label: "Weekly", remainingPct: 0 };
-  const row = quotaSchema.parse({ backend: "cc", status: "available", windows: [weekly] });
-  assert.deepEqual(summaryWindows(row), [weekly]);
-  row.windows.push({ ...weekly, id: "short", label: "5h", summary: true });
-  assert.deepEqual(summaryWindows(row).map(w => w.id), ["short"]);
+test("the dashboard registers only native Usage sources for quota and balance display", t => {
+  const sources: string[] = [];
+  const handlers: string[] = [];
+  const stop = dashboard({
+    registerUsageSource(source: { id: string }) { sources.push(source.id); },
+    handle(contract: { name: string }) { handlers.push(contract.name); },
+  } as unknown as PluginServerContext, async () => connectionSchema.parse({}));
+  t.after(stop);
+  assert.deepEqual(sources, backends.map(b => ids[b]));
+  assert.ok(!handlers.includes("worker.quotas"));
 });
 
 test("worker diagnostics run in the home directory and reject project or session overrides", async t => {

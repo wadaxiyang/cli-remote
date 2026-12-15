@@ -135,7 +135,7 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>, a
     };
   }
 
-  async function get(refresh?: boolean, expected?: string): Promise<UsageReport> {
+  async function get(expected?: string): Promise<UsageReport> {
     try {
       const current = await target();
       if (!current || (expected && current.key !== expected)) {
@@ -147,9 +147,9 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>, a
       const hit = cached?.key === key && Date.now() - cached.at < cacheTtlMs &&
         cached.report.status === "available" &&
         !cached.report.windows.some(w => w.resetsAt && Date.parse(w.resetsAt) <= Date.now());
-      if (hit && refresh === false) return cached!.report;
+      if (hit && expected === undefined) return cached!.report;
       // Native Usage invokes fetch on a cache hit only for an explicit refresh.
-      const request = query(current, refresh ?? hit).then(async report => {
+      const request = query(current, hit).then(async report => {
         if (report.status === "available") {
           cached = { key, at: Date.now(), report };
           if (alert) await alert(await read(), backend, key, report);
@@ -178,8 +178,8 @@ export function usageSource(backend: Backend, read: () => Promise<Connection>, a
     },
     async fetch(value) {
       const parsed = input.safeParse(value);
-      return parsed.success ? get(undefined, parsed.data.key) : { status: "error", error: "Invalid account." };
+      return parsed.success ? get(parsed.data.key) : { status: "error", error: "Invalid account." };
     },
   };
-  return Object.assign(source, { current: (refresh = false) => get(refresh) });
+  return Object.assign(source, { current: () => get() });
 }

@@ -5,10 +5,10 @@ import {
   type PluginComposerItemProps, type PluginPopoverProps, type PluginSidebarItemProps, type PluginSurfaceProps,
 } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { backends, connectionSettings, type Backend, type Connection } from "../shared/settings";
+import { connectionSettings, type Backend } from "../shared/settings";
 import { workerLinks, type Link } from "../shared/dashboard";
-import { health, remoteDraft, summaryWindows, walletTotals } from "../shared/overview";
-import { Button, Card, Detail, line, name, stateText, time, useQuotas, type Colors, type Texts } from "./widgets";
+import { health, remoteDraft } from "../shared/overview";
+import { Button, Card, Detail, line, name, stateText, time, type Colors, type Texts } from "./widgets";
 import { useWords } from "./locale";
 import { useForeground, useHealth } from "./health";
 
@@ -85,14 +85,14 @@ function QuickPanel(props: PluginPopoverProps) {
     </View>
     {settings.status === "ready"
       ? <Summary key={JSON.stringify([props.host.id, settings.revision])} id={props.host.id}
-          c={c} saved={settings.values} revision={settings.revision} />
+          c={c} revision={settings.revision} />
       : <Text style={{ color: c.foregroundMuted }}>{label(t, settings.status === "loading" ? "checking" : "settings")}</Text>}
     <Button c={c} text={t("Manage · Diagnostics & updates  →", "管理 · 诊断与更新  →")}
       press={() => props.openScreen({ screenId: "overview" })} />
   </ScrollView>;
 }
 
-function Summary({ id, c, saved, revision }: { id: string; c: Colors; saved: Connection; revision: string }) {
+function Summary({ id, c, revision }: { id: string; c: Colors; revision: string }) {
   const t = useWords();
   const check = useHealth(id, revision, "quick");
   const { worker, state } = check;
@@ -107,30 +107,11 @@ function Summary({ id, c, saved, revision }: { id: string; c: Colors; saved: Con
       <Detail c={c} label={t("Active connections", "活跃连接")} value={links.incomplete ? "—" : links.loading ? "…" :
         String(links.count) + (links.retrying ? " · " + links.retrying + t(" reconnecting", " 个重连中") : "")} />
     </View>
-    {check.connected && backends.some(b => saved[b]) && <QuickUsage c={c} saved={saved} />}
     <View style={line}>
       <Button c={c} text={t("Check", "检查连接")} disabled={check.checking} press={check.refresh} />
       <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{time(check.checked)}</Text>
     </View>
   </>;
-}
-
-function QuickUsage({ c, saved }: { c: Colors; saved: Connection }) {
-  const t = useWords();
-  const { reports, loading } = useQuotas();
-  return <View style={{ borderTopWidth: 1, borderColor: c.border, paddingTop: 10, gap: 7 }}>
-    <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{t("Remaining usage & balance", "剩余额度与余额")}</Text>
-    {backends.filter(b => saved[b]).map(b => {
-      const row = reports[b];
-      const windows = row ? summaryWindows(row) : [];
-      const value = row?.status === "available" ? walletTotals(row) || windows.map(w =>
-        (w.label === "Weekly" ? t("Week", "周") : w.label) + " " + w.remainingPct + "%").join(" · ")
-        : !row && loading ? "…" : "—";
-      return <Detail key={b} c={c} label={name(b)} value={value}
-        color={windows.some(w => !w.remainingPct) ? c.statusDanger :
-          windows.some(w => w.remainingPct <= saved.threshold) ? c.statusWarning : undefined} />;
-    })}
-  </View>;
 }
 
 function ConnectionRow({ panel, row }: { panel: PluginSurfaceProps; row: Link }) {

@@ -119,7 +119,7 @@ The model picker lists remote models and their available thinking levels before 
 
 Set per-provider defaults in plugin settings and change individual sessions with Paseo’s permission picker. Use **Import session** to reopen Remote sessions from the same worker and center. From CLI v0.1.11 and plugin v1.1.8, Grok and DSH default to Auto and restore the last saved permission mode on import. Reviews may use additional model tokens.
 
-Click **cli-remote** at the top of the sidebar for center status, active connections, remaining usage and wallet balances. Open **Manage worker** for diagnostics, sync and maintenance without a project. Choosing a Remote provider in **New workspace** shows a connection check beside the model picker.
+Click **cli-remote** at the top of the sidebar for center status and active connections. Open **Manage worker** for diagnostics, sync and maintenance without a project. Choosing a Remote provider in **New workspace** shows a connection check beside the model picker.
 
 Search for `cli-remote` in the workspace **Command Center**. Open **Dashboard** to compare versions, inspect project connections, run diagnostics, sync updates or read worker logs. With an agent selected, open **Session connection** to see its transport, connection state and successful reconnect count.
 

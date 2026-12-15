@@ -29,7 +29,7 @@ cli-remote doctor --backend dsh
 
 ## 账号余额
 
-在中心机或工作机运行 `cli-remote usage dsh` 查看充值和赠送余额，使用 `--refresh` 跳过中心机缓存。Paseo 的 **Usage → DeepSeek Harness (Remote)** 详情和插件的 **订阅额度与余额** 面板也能查看。从 CLI v0.1.10 和插件 v1.1.5 起支持余额查询。
+在中心机或工作机运行 `cli-remote usage dsh` 查看充值和赠送余额，使用 `--refresh` 跳过中心机缓存。在 Paseo 中打开 **Usage → DeepSeek Harness (Remote)** 查看明细。从 CLI v0.1.10 和插件 v1.1.5 起支持余额查询。
 
 在 **Usage → DeepSeek Harness (Remote)** 中点击 **Total (CNY)** 右侧的图钉，侧栏就会在 DeepSeek 图标旁显示人民币金额，例如 `128.56`。每台客户端首次使用时需要手动固定一次。美元钱包可以单独固定 **Total (USD)**。Paseo 控制侧栏的舍入和大额缩写，查看小额或精确余款时请以详情和 CLI 的 JSON 为准。
 

@@ -45,7 +45,7 @@ DeepSeek Harness requires CLI 0.1.9 and plugin 1.1.4 or later. Sign in with `dsh
 
 ## Sidebar and worker management
 
-Click **cli-remote** at the top of the sidebar for a quick view of your worker, center, active connections, remaining usage and balances. The dot turns green when SSH and the daemon are available and versions match, yellow for a version difference, red for a failed check and gray while checking, unconfigured or unknown. Adjust visibility in **Settings → Sidebar**.
+Click **cli-remote** at the top of the sidebar for a quick view of your worker, center and active connections. The dot turns green when SSH and the daemon are available and versions match, yellow for a version difference, red for a failed check and gray while checking, unconfigured or unknown. Adjust visibility in **Settings → Sidebar**.
 
 Open **Manage · Diagnostics & updates** or search for **Manage worker** in the Command Center without opening a project. Diagnostics run in the worker user’s home directory. The connection list covers the current Paseo daemon’s tracked projects on this center and refreshes every 15 seconds. Select a row to open the agent.
 
@@ -73,9 +73,9 @@ To change just one connected Codex agent, open **Session connection**. If the sa
 
 ## Usage and balances
 
-Open **Usage → DeepSeek Harness (Remote)** or the plugin dashboard to view the center account’s recharge and bonus balances. You can also run `cli-remote usage dsh --refresh`. Balance support requires CLI 0.1.10 and plugin 1.1.5 or later. Select the pin beside **Total (CNY)** or **Total (USD)** once on each device. Totals combine recharge and bonus amounts within each currency. Paseo 0.21.3 has no native yuan unit, so each credit represents one yuan. The sidebar displays just the number for CNY and may abbreviate large amounts. Balances do not trigger percentage alerts.
+Open **Usage → DeepSeek Harness (Remote)** to view the center account’s recharge and bonus balances. You can also run `cli-remote usage dsh --refresh`. Balance support requires CLI 0.1.10 and plugin 1.1.5 or later. Select the pin beside **Total (CNY)** or **Total (USD)** once on each device. Totals combine recharge and bonus amounts within each currency. Paseo 0.21.3 has no native yuan unit, so each credit represents one yuan. The sidebar displays just the number for CNY and may abbreviate large amounts. Balances do not trigger percentage alerts.
 
-Open **Usage** or run `paseo usage`. For Claude, Codex and Grok, each enabled provider shows the plan, percentage used, percentage remaining and reset times when available. The center may report a weekly limit alone, both a five-hour and a weekly limit, or additional model limits. Workers sharing the same center login see the same quota.
+Open Paseo’s **Usage** or run `paseo usage` to check limits for Claude, Codex and Grok. Paseo controls how percentages appear. The plugin’s sidebar panel and dashboard do not poll for usage. The center may report a weekly limit alone, both a five-hour and a weekly limit, or additional model limits. Workers sharing the same center login see the same quota.
 
 Use Refresh in Paseo or run `paseo usage --refresh`. To bypass the center cache directly, run `cli-remote usage --refresh` on the worker, adding `--host <host>` for a plugin-specific center. Usage always requires the center daemon, including when Codex sessions use direct SSH. Check both cli-remote versions and the center login if reports are unavailable.
 

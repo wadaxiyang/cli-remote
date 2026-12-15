@@ -53,18 +53,3 @@ export const work = defineSubscription({
   event: z.object({ stage: z.string(), report: reportSchema.optional(), backend: backend.optional(),
     done: z.boolean().optional(), ok: z.boolean().optional() }),
 });
-export const quotaSchema = z.object({
-  backend, status: z.enum(["available", "unavailable", "error"]), planLabel: z.string().optional(),
-  observedAt: z.string().optional(),
-  balances: z.array(z.object({ id: z.enum(["total-cny", "total-usd"]), remaining: z.number() })).optional(),
-  details: z.array(z.object({ id: z.string(), label: z.string(), value: z.string() })).optional(),
-  windows: z.array(z.object({
-    id: z.string(), label: z.string(), remainingPct: z.number(), resetsAt: z.string().nullable().optional(),
-    summary: z.boolean().optional(),
-  })).default([]),
-});
-export type Quota = z.infer<typeof quotaSchema>;
-export const quotas = defineSubscription({
-  name: "worker.quotas", input: z.object({ refresh: z.boolean(), nonce: z.number() }).strict(),
-  event: quotaSchema,
-});

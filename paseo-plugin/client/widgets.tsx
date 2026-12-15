@@ -1,10 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useSubscription } from "@getpaseo/plugin/client";
 import { labels, type Backend } from "../shared/settings";
-import { quotas, type Link, type Quota } from "../shared/dashboard";
-import { useForeground } from "./health";
+import type { Link } from "../shared/dashboard";
 import type { useWords } from "./locale";
 
 export type Colors = PluginTheme["colors"];
@@ -42,19 +40,4 @@ export function stateText(t: Texts, { state, attempts }: Link) {
   return { connecting: t("Connecting", "连接中"), connected: t("Connected", "已连接"),
     reconnecting: t("Reconnecting", "重连中"), failed: t("Connection failed", "连接失败"),
     closed: t("Closed", "已关闭") }[state];
-}
-
-export function useQuotas() {
-  const visible = useForeground();
-  const [input, setInput] = useState({ nonce: 0, refresh: false });
-  const [reports, setReports] = useState<Partial<Record<Backend, Quota>>>({});
-  const subscription = useSubscription(quotas, input, row => setReports(all => ({ ...all, [row.backend]: row })));
-  useEffect(() => {
-    if (!visible) return;
-    const timer = setInterval(() => setInput(v => ({ nonce: v.nonce + 1, refresh: false })), 65_000);
-    return () => clearInterval(timer);
-  }, [visible]);
-  const loading = subscription.status === "connecting" || subscription.status === "live";
-  return { reports, loading, error: subscription.status === "error",
-    refresh: () => setInput(v => ({ nonce: v.nonce + 1, refresh: true })) };
 }
