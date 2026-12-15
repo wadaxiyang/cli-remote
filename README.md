@@ -51,7 +51,7 @@ cli-remote init center
 cli-remote daemon status
 ```
 
-初始化会启动用户级守护进程 `cli-remoted`，并从 npm 下载和校验两种架构的 Codex 执行包，供工作机取用。
+初始化会启动用户级守护进程 `cli-remoted`。中心机更新只安装本机架构的 Lite。其他架构的 Lite 和工作机 Codex 执行包在首次 SSH 回退时按需缓存，也可以[提前准备离线缓存](docs/distribution.md#离线预下载)。
 
 ### 3. 在工作机绑定中心机
 

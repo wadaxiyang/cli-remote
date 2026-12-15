@@ -51,7 +51,7 @@ cli-remote init center
 cli-remote daemon status
 ```
 
-This starts the user service `cli-remoted` and caches verified Codex execution packages from npm for both worker architectures.
+This starts the user service `cli-remoted`. Updates install Lite for the center's own architecture. The center caches other Lite builds and Codex execution packages on the first SSH fallback. You can also [prefetch packages for offline workers](docs/distribution.md#离线预下载).
 
 ### 3. Connect a worker
 

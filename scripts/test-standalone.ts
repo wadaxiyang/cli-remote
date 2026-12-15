@@ -2,7 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { target, targets } from "../src/distribution/files";
+import { target } from "../src/distribution/files";
 import { codexPackage } from "../src/distribution/runtime";
 
 const tmp = mkdtempSync(join(tmpdir(), "cli-remote-binaries-"));
@@ -14,7 +14,7 @@ try {
   const file = join(tmp, "key");
   writeFileSync(file, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
   for (const dir of ["base", "next"]) {
-    run([process.execPath, "scripts/build.ts", "--release", target()], {
+    run([process.execPath, "scripts/build.ts", "--release", dir === "base" ? target() : "--all"], {
       ...process.env, CLI_REMOTE_SIGNING_KEY: file, CLI_REMOTE_DIST: join(tmp, dir),
     });
   }
@@ -24,9 +24,7 @@ try {
   mkdirSync(cache);
   let packages = process.env.CLI_REMOTE_TEST_PACKAGES;
   if (!packages && !process.env.CLI_REMOTE_TEST_ARCHIVE) {
-    for (const platform of Object.keys(targets)) {
-      run([binary, "prefetch", "codex", platform], { HOME: cache, PATH: "/usr/bin:/bin" });
-    }
+    run([binary, "prefetch", "codex", target()], { HOME: cache, PATH: "/usr/bin:/bin" });
     packages = join(cache, ".cli-remote/packages");
   }
   const archive = process.env.CLI_REMOTE_TEST_ARCHIVE || join(packages!, codexPackage(target()).name);

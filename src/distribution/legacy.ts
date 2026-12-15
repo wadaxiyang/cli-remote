@@ -1,5 +1,6 @@
 // v0.1.0 and v0.1.1 parse management commands before checking for updates.
 // Up to v0.1.5 both launchers handle transfers without terminal bars.
+// Through v0.1.7 the center launcher downloads every architecture on update.
 // Digests are the uncompressed "files" entries in their signed release.json.
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
@@ -18,6 +19,10 @@ export const legacyDigest = (value: string) => legacy.has(value);
 // Keep legacyDigest limited to builds that cannot forward the manifest.
 const oldLauncher = new Set([
   ...legacy,
+  "98b66492ee6f92d97b7ec055db7485b10a34a99fd40ad2bbfd84f157233da3e8",
+  "f578e25ee9c8d25d3f74169e4c0f951dfadeed1375a2acc17ab0007967de2cb4",
+  "c0b26be13aa5e86ebf73f968d654bd33d9fd47763e4222ca8e684e2011c4be9d",
+  "0d4122bebe48127c4996166919159e65948e528991a51b430496819e3bb3552f",
   "402ab42fc64c210de98b42f312d03601459ce74cd05578c2e9f461cca60c32d3",
   "7bedf9b4910cd176de518794765dd93a03ca7a49435f5d79d1d23cb6b06de44e",
   "664793ebdbbd4767101f2b67fe7388bd8970e4cd138874a9e7a98d3ffc7bfca9",

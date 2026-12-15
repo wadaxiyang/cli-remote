@@ -46,7 +46,7 @@ cli-remote cc doctor
 cli-remote codex doctor
 ```
 
-- A 预取并校验两种架构的 Codex 包，安装 `~/.local/bin/cli-remoted` 作为 SSH 入口并启动服务。重复初始化会复用缓存和兼容的运行中服务。保留 Lite 的安装路径。无可用的 systemd 用户服务时使用后台进程，也可指定 `CLI_REMOTE_NO_SYSTEMD=1`。
+- A 跳过 Codex 执行包预取，安装 `~/.local/bin/cli-remoted` 作为 SSH 入口并启动服务。重复初始化会复用缓存和兼容的运行中服务。保留 Lite 的安装路径。无可用的 systemd 用户服务时使用后台进程，也可指定 `CLI_REMOTE_NO_SYSTEMD=1`。
 - B 通过 SSH 检查 A 的角色和协议，默认安装本机架构的 Codex 执行包。运行 `cli-remote init worker --host devbox --lazy` 可推迟到首次启动 Codex。按需安装的工作机执行 `update` 时也会跳过执行包。去掉 `doctor` 参数即可启动 ACP。Codex 可加 `--daemon` 开启断线重连。
 - 角色按用户保存在 `~/.config/cli-remote/machine.json`，权限为 `0600`。初始化完成后才替换配置。更换中心机时在 B 重跑 `init worker`。A 要改作工作机时，先等会话结束再执行 `cli-remote daemon uninstall` 取消中心机角色。`status` 显示角色和关联机器，`daemon status` 检查本机运行中的服务。
 - [Paseo 插件](usage.md#paseo-插件) 用 `status --json` 读取本地角色、绑定和生效版本，带 `--host devbox` 时还会通过 SSH 核对中心机角色、协议和版本。`update --host devbox` 仅对已绑定的工作机生效，按指定中心机同步且不会改写绑定。
@@ -73,7 +73,7 @@ cli-remote codex doctor
 ## 组件来源和缓存
 
 - Bun 运行时、两个 ACP 适配器、MCP 桥接和守护程序一起编译。安装完成后，B 运行和更新时无需系统 Bun、Node.js、npm 或外部解压命令。项目依赖、自定义 MCP 服务及其运行环境仍由 B 提供。
-- A 在 `~/.cli-remote/packages/` 缓存两个架构的官方 Codex 包。可在 A 用 `cli-remote prefetch codex linux-x64` 补齐缓存。
+- A 在 `~/.cli-remote/releases/` 按摘要缓存 Lite，在 `~/.cli-remote/packages/` 按版本和架构缓存 Codex 执行包。收到 SSH 请求时，A 先校验缓存，缺失或损坏时按需获取。并发请求共用同一份下载，校验通过后才向 B 发送。
 - B 通过 SSH 获取 A 选定的清单并验证 Ed25519 签名。签名无效直接停止。B 只取本机架构的文件，不查询最新版本。已校验的程序和执行包优先复用。仅 Lite 更新且 Codex 版本不变时，无需重传 Codex。
 - 缓存缺失或损坏时，B 从 GitHub Releases 的指定版本下载 Lite，按清单校验 gzip 和可执行文件的 SHA-256。Codex 平台包从 npm 官方地址下载，按所选程序内嵌的 `bun.lock` 校验 SHA-512。连接失败、超时或文件校验失败时，B 自动通过 SSH 向 A 请求相应文件并独立校验。工作机设置 `CLI_REMOTE_DOWNLOAD=ssh` 可跳过公网请求，不影响首次获取 Lite 的安装脚本。
 - 首次通过 `install.sh` 下载 Lite 时，交互式终端使用 curl 的进度条。后续下载由 cli-remote 在标准错误上单行刷新进度。GitHub、npm 和支持报告大小的 SSH 中心机会显示百分比、已传输大小、速度和预计剩余时间。SSH 按文件大小计量，具体网络流量可能受压缩影响。旧中心机或未提供文件大小的 HTTP 服务使用滚动指示条。两秒未收到数据时显示等待时长，恢复传输后继续计速。
@@ -121,6 +121,18 @@ test -e "$CLI_REMOTE_SIGNING_KEY" || openssl genpkey -algorithm ED25519 -out "$C
 gh secret set CLI_REMOTE_SIGNING_KEY --repo wadaxiyang/cli-remote < "$HOME/.config/cli-remote/release.pem"
 ```
 
+### 离线预下载
+
+只要 B 可以直接下载，或者 A 在 B 首次回退到 SSH 时可以联网，就无需手动预下载。若两端都将离线，先在 A 上激活所需的签名清单，按 B 的架构准备文件。以下以 ARM64 为例，x64 工作机改用 `linux-x64`。
+
+```sh
+cli-remote update
+cli-remote prefetch release linux-arm64
+cli-remote prefetch codex linux-arm64
+```
+
+已激活所需版本时跳过第一步。只使用 Claude 或 Grok 的工作机可用 `init worker --lazy` 并省略 Codex 预下载。工作机仍需先安装可执行的 Lite。离线运行时可在 B 设置 `CLI_REMOTE_DOWNLOAD=ssh`。如果 A 也离线且没有缓存，B 将收到错误，已激活版本保持不变。
+
 ### 更新
 
 在 A 选择一种来源，B 无需配置发布站或密钥。`update` 默认读取 GitHub 仓库最新 Release 的资产，也可设置 `CLI_REMOTE_RELEASE_SOURCE`。私有部署可以把发行目录复制到 A。
@@ -135,11 +147,11 @@ cli-remote update
 cli-remote update --rollback
 ```
 
-A 验证清单签名和目标架构，按签名清单分别核对 gzip 包和解压后程序的 SHA-256，并试启动本机版本。已初始化的 A 还会根据候选版本的锁文件预取并校验两个架构的 Codex 包。所有检查成功后才原子替换 `~/.cli-remote/releases/` 下的激活记录。断线、签名无效或包损坏都会中止更新。已有 daemon 实例包括断线等待重连的实例都结束后，服务再切换版本。
+A 验证完整签名清单，只安装并试启动本机架构的 Lite。已有匹配摘要的程序可以直接复用。下载时分别核对 gzip 包和解压后程序的 SHA-256。其他架构按需从签名版本对应的 GitHub 标签获取。指定本地目录或 HTTPS 镜像时，A 保存该版本的来源，回滚时同时恢复。请保留目录或提前预下载所需架构。镜像地址不应包含凭据、查询参数或片段。所有检查成功后才原子替换 `~/.cli-remote/releases/` 下的激活记录。断线、签名无效或包损坏都会中止更新。已有 daemon 实例包括断线等待重连的实例都结束后，服务再切换版本。
 
 B 在初始化、执行 `cli-remote update` 或启动新的 ACP 时通过 SSH 向 A 查询版本。A 首次激活签名清单之前，请在两端安装同一发行版。清单激活后，B 按内置公钥验证清单，只获取自己平台的程序，按摘要保存在 `~/.local/share/cli-remote/releases/`。与已绑定中心机同步成功后，工作机保存经签名验证的激活清单。下次调用管理命令、`--help` 或 `--version` 会先选择缓存中的生效版本，无需为查看本地信息额外连接中心机。指定其他目标的临时调用不会覆盖绑定的激活记录。工作机拒绝 `update --from`、`update --rollback` 和 `prefetch`，这些操作由 A 统一执行。若校验或启动检查失败，本次启动报错，已运行会话保持原版本。设 `CLI_REMOTE_PIN=1` 可以固定使用当前直接调用的可执行文件，仍须保证与 A 兼容。旧 Codex 包只有已缓存时才可继续分发。
 
-默认安装路径下的官方 v0.1.0 至 v0.1.5 启动文件会自动升级。中心机在新版守护进程启动时处理，工作机在同步新版签名版本后处理。首次升级由旧启动器下载 Lite，进度条从之后的下载开始生效。v0.1.4 及更早的工作机首次获取新版 Lite 仍走 SSH。只有原文件和新版都通过摘要检查才会原子替换，并保留原版用于回滚。自定义脚本、符号链接、非默认安装位置和自行签名的旧构建不自动替换。使用这些安装方式时，请自行更新入口一次。后续版本通过激活清单选择，无需反复覆盖启动文件。
+默认安装路径下的官方 v0.1.0 至 v0.1.7 启动文件会自动升级。旧启动器执行首次升级时仍可能下载两个架构的 Lite，换成 v0.1.8 或更高版本的启动器后才按需下载。中心机在新版守护进程启动时处理，工作机在同步新版签名版本后处理。首次升级由旧启动器下载 Lite，进度条从之后的下载开始生效。v0.1.4 及更早的工作机首次获取新版 Lite 仍走 SSH。只有原文件和新版都通过摘要检查才会原子替换，并保留原版用于回滚。自定义脚本、符号链接、非默认安装位置和自行签名的旧构建不自动替换。使用这些安装方式时，请自行更新入口一次。后续版本通过激活清单选择，无需反复覆盖启动文件。
 
 ## 沙箱诊断
 
@@ -158,7 +170,7 @@ CLI_REMOTE_TEST_SSH=1 bun test
 bun run test:standalone
 ```
 
-最后一项需要本机 OpenSSH 服务端和开发依赖。脚本使用临时密钥生成两次签名构建，隔离两端 HOME，使用模拟模型验证下载、缓存、升级、回滚、会话和工具。默认由临时中心机下载两个 Linux 平台的官方 Codex 包。可设置 `CLI_REMOTE_TEST_PACKAGES` 指向存有两份原始压缩包的目录。仅设置 `CLI_REMOTE_TEST_ARCHIVE` 指向本机平台单个压缩包时跳过双架构角色测试。实机运行、回环测试和交叉编译需分别记录。
+最后一项需要本机 OpenSSH 服务端和开发依赖。脚本使用临时密钥生成两次签名构建，隔离两端 HOME，使用模拟模型验证下载、缓存、升级、回滚、会话和工具。测试构建两个架构的 Lite，在本机验证异构文件分发。临时中心机只下载本机平台的 Codex 包。可设置 `CLI_REMOTE_TEST_PACKAGES` 指向存有该压缩包的目录。仅设置 `CLI_REMOTE_TEST_ARCHIVE` 指向单个压缩包时跳过双机角色测试。实机运行、回环测试和交叉编译需分别记录。
 
 ### 验证范围
 

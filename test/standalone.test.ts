@@ -8,7 +8,7 @@ import { tmpdir, userInfo } from "node:os";
 import { ask } from "../src/daemon";
 import { codexPackage, installRuntime } from "../src/distribution/runtime";
 import { PROTOCOL, encodeMsg, quote } from "../src/wire";
-import { target, targets } from "../src/distribution/files";
+import { digest, target, targets } from "../src/distribution/files";
 import { loopback } from "./e2e/loopback";
 
 const bin = process.env.CLI_REMOTE_TEST_BIN, release = process.env.CLI_REMOTE_TEST_RELEASE;
@@ -122,15 +122,14 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     }, stdin: "ignore", timeout: 30000 });
   }
   try {
-    for (const name of Object.keys(targets)) {
-      const file = codexPackage(target(name)).name;
-      copyFileSync(join(packages!, file), join(cache, file));
-    }
     const init = run(center, "init", "center");
     expect(init.exitCode, init.stderr.toString()).toBe(0);
     expect(init.stdout.toString()).toContain("role: center");
-    expect(init.stdout.toString()).toContain("linux-x64.tgz");
-    expect(init.stdout.toString()).toContain("linux-arm64.tgz");
+    expect(init.stdout.toString()).not.toContain(".tgz");
+    const file = codexPackage(target()).name;
+    expect(existsSync(join(cache, file))).toBeFalse();
+    copyFileSync(join(packages!, file), join(cache, file));
+    expect(run(center, "prefetch", "codex", target()).stdout.toString()).toContain(file);
     const pid = () => readFileSync(join(center, ".cli-remote/daemon.pid"), "utf8");
     const initial = pid();
     // Repeating setup with a live daemon must not interrupt any session.
@@ -162,6 +161,7 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(JSON.parse(inspected.stdout.toString())).toMatchObject({ ...local, centerVersion: local.version, centerDaemon: true });
     expect(run(worker, "status", "--json", "--host", "-invalid").success).toBeFalse();
     expect(run(worker, "prefetch", "codex", target()).exitCode).toBe(1);
+    expect(run(worker, "prefetch", "release", target()).exitCode).toBe(1);
     expect(run(worker, "update", "--from", release).exitCode).toBe(1);
     const saved = readFileSync(config, "utf8");
     expect(run(worker, "init", "worker", "--host", "-bad").exitCode).toBe(1);
@@ -173,7 +173,7 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
 
     const updated = run(center, "update", "--from", release);
     expect(updated.exitCode, updated.stderr.toString()).toBe(0);
-    expect(updated.stdout.toString()).toContain("linux-arm64.tgz");
+    expect(updated.stdout.toString()).not.toContain(".tgz");
     expect(run(center, "init", "center").success).toBeTrue();
     const beforeSync = run(worker, "cc", "doctor");
     expect(beforeSync.success).toBeTrue();
@@ -223,3 +223,51 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     rmSync(dir, { recursive: true, force: true });
   }
 }, 90000);
+
+if (bin && release) test("center fetches signed foreign Lite only on demand and never serves corrupt bytes", async () => {
+  const home = mkdtempSync(join(tmpdir(), "cli-remote-lazy-"));
+  const env = { HOME: home, SHELL: "/bin/bash", PATH: "/usr/bin:/bin", HTTPS_PROXY: "http://127.0.0.1:1" };
+  const run = (...args: string[]) => Bun.spawnSync([bin, ...args], { cwd: home, env, stdin: "ignore" });
+  const foreign = Object.keys(targets).find(p => p !== target())!;
+  const source = join(home, "mirror");
+  const name = (p: string) => "cli-remote-" + p + ".gz";
+  try {
+    mkdirSync(source);
+    for (const f of ["release.json", name(target())]) copyFileSync(join(release, f), join(source, f));
+    expect(run("prefetch", "release", foreign).success).toBeFalse();
+    const update = run("update", "--from", "mirror");
+    expect(update.exitCode, update.stderr.toString()).toBe(0);
+    const manifest = run("daemon", "release").stdout.toString();
+    expect(manifest.trim()).toBe(readFileSync(join(release, "release.json"), "utf8").trim());
+    const { files } = JSON.parse(JSON.parse(manifest).payload);
+    const hash = files[foreign];
+    const dir = [...new Bun.Glob(".cli-remote/releases/*/active.json").scanSync({ cwd: home, absolute: true })][0];
+    const cache = join(dir, "..", hash);
+    expect(existsSync(cache)).toBeFalse();
+    expect(run("daemon", "release", "0".repeat(64)).success).toBeFalse();
+    const archive = join(source, name(foreign));
+    writeFileSync(archive, "broken");
+    const bad = run("daemon", "release", hash);
+    expect(bad.success).toBeFalse();
+    expect(bad.stdout.length).toBe(0);
+    expect(bad.stderr.toString()).toContain("SHA-256 mismatch");
+    expect(existsSync(cache)).toBeFalse();
+    copyFileSync(join(release, name(foreign)), archive);
+    const fetch = () => Bun.spawn([bin, "daemon", "release", hash], { cwd: home, env, stdout: "ignore", stderr: "pipe" });
+    const first = fetch(), second = fetch();
+    expect(await Promise.all([first.exited, second.exited])).toEqual([0, 0]);
+    expect(await digest(cache)).toBe(hash);
+    writeFileSync(cache, "broken");
+    expect(run("prefetch", "release", foreign).success).toBeTrue();
+    expect(await digest(cache)).toBe(hash);
+    rmSync(archive);
+    expect(await fetch().exited).toBe(0);
+    expect(run("update", "--rollback").success).toBeTrue();
+    expect(run("daemon", "release", hash).success).toBeFalse();
+    rmSync(cache);
+    expect(run("update", "--rollback").success).toBeTrue();
+    expect(existsSync(cache)).toBeFalse();
+    copyFileSync(join(release, name(foreign)), archive);
+    expect(await fetch().exited).toBe(0);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}, 30000);

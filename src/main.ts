@@ -22,7 +22,7 @@ const usage = `Usage: cli-remote init center
        cli-remote cc [--host <host>] --cli <claude arguments...>
        cli-remote update [--from <directory|https-url> | --rollback]
        cli-remote update --host <host>  (worker only, does not change the binding)
-       cli-remote prefetch codex <linux-x64|linux-arm64>
+       cli-remote prefetch <release|codex> <linux-x64|linux-arm64>
        cli-remote daemon <install|uninstall|status|kill <id>|stop>
 
 Run from the project directory. Default transport: ACP over stdio.
@@ -71,7 +71,8 @@ async function main(args: string[]) {
     } else await release.dispatchLocal(process.argv.slice(2));
   }
   if (backend === "prepare-center" && selected && machine()?.role !== "worker") {
-    return (await import("./distribution/runtime")).prepareCenter();
+    // Pre-0.1.8 launchers invoke this hook before activation. Worker packages are lazy.
+    return;
   }
   if (["doctor", "logs", "cleanup", "connections"].includes(backend!) && args.length === 1 && ["--help", "-h"].includes(args[0])) {
     return console.log(usage);
@@ -111,6 +112,7 @@ async function main(args: string[]) {
   }
   if (backend === "--help" || backend === "-h") return console.log(usage);
   if (backend === "--version" || backend === "-v") return console.log(pkg.version);
+  if (backend === "prefetch" && args[0] === "release") return (await import("./distribution/release")).prefetchRelease(args.slice(1));
   if (backend === "prefetch") return (await import("./distribution/runtime")).serveRuntime(args, true);
   const cc = backend === "cc" || backend === "claude";
   if (backend === "daemon" || ((cc || backend === "codex" || backend === "grok") && args[0] === "daemon")) {

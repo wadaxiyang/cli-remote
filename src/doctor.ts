@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { parseMode, type CodexMode } from "./codex/permissions";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
@@ -131,7 +132,12 @@ export async function doctor(args: string[]) {
     for (const name of Object.keys(targets)) {
       const platform = target(name);
       try {
-        await verifyArchive(join(centerRoot, "packages", codexPackage(platform).name), platform);
+        const file = join(centerRoot, "packages", codexPackage(platform).name);
+        if (!existsSync(file)) {
+          add(name, "ok", "Codex package not cached, fetched on demand");
+          continue;
+        }
+        await verifyArchive(file, platform);
         add(name, "ok", "Codex package verified");
       } catch { add(name, "fail", "run cli-remote prefetch codex " + name); }
     }

@@ -6,11 +6,10 @@ import { runDaemonCli, writeLauncher } from "../daemon-cli";
 import { machine, saveMachine, validHost, type Machine } from "../machine";
 import { standalone } from "../platform";
 import { PROTOCOL } from "../wire";
-import { commitWorker, preparePackages, selectWorker } from "./release";
+import { commitWorker, selectWorker } from "./release";
 import { installRuntime } from "./runtime";
 
 async function initCenter() {
-  await preparePackages();
   // Repeating init must not restart a running service or interrupt a session.
   const running = await ask<{ protocol: number }>({ version: true }).catch(() => undefined);
   if (running) {

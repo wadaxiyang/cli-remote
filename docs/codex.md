@@ -50,7 +50,7 @@ B 上的 shell、工作区和工具链
 
 ## 守护模式
 
-`cli-remote init center` 在 A 预取两个 Linux 架构的执行包，并安装由同一入口生成的 `cli-remoted` 包装脚本。B 使用 `codex --daemon` 或 `CLI_REMOTE_DAEMON=on`。守护模式无需 `ssh -R`。不能连接到守护进程时会报告失败，不会改在 A 执行项目命令。
+`cli-remote init center` 在 A 安装 `cli-remoted` 包装脚本。A 首次收到工作机的 SSH 请求时按需缓存对应架构的执行包，也可[离线预下载](distribution.md#离线预下载)。B 使用 `codex --daemon` 或 `CLI_REMOTE_DAEMON=on`。守护模式无需 `ssh -R`。不能连接到守护进程时会报告失败，不会改在 A 执行项目命令。
 
 1. `src/channel.ts` 经 SSH 连接 `cli-remoted attach`。A 的守护进程通过用户专用 Unix 套接字接入，按实例启动 Codex 中继及其 App Server。B 继续持有执行器和 MCP 网关。
 2. `src/relay.ts` 在 A 维持两个回环监听端口。App Server 的标准输入输出、执行器 WebSocket 和 MCP HTTP 连接分开编号，通过同一条通道发送。B 只允许连接到本实例的两个工作机端口。

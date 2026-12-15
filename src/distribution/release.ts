@@ -27,7 +27,7 @@ export type Manifest = {
   files: Partial<Record<Target, string>>;
   gzip: Partial<Record<Target, string>>;
 };
-type History = { active: string | null; previous?: string | null; host?: string };
+type History = { active: string | null; previous?: string | null; host?: string; source?: string; previousSource?: string };
 const workerRoot = join(dataRoot, "releases");
 const workerState = join(workerRoot, "active.json");
 let pending: string | undefined;
@@ -136,56 +136,74 @@ async function readAsset(source: string, name: string, path: string, limit: numb
   copyFileSync(file, path);
 }
 
+// Lazy fills must use the selected version, even after GitHub advances latest.
+// Only the center records a private mirror or an absolute offline directory.
+function taggedSource(m: Manifest) {
+  return `https://github.com/wadaxiyang/cli-remote/releases/download/v${m.version}`;
+}
+
+function centerAsset(m: Manifest, platform: Target, source = taggedSource(m)) {
+  const hash = m.files[platform];
+  if (!hash) throw new Error("missing release for " + platform);
+  return locked(join(root, hash), () => install(root, hash, async dest => {
+    // A freshly installed signed launcher may itself be this exact asset.
+    if (platform === target() && m.id === build && await digest(process.execPath) === hash) {
+      copyFileSync(process.execPath, dest);
+      return;
+    }
+    const archive = dest + ".gz";
+    await readAsset(source, "cli-remote-" + platform + ".gz", archive, binaryLimit);
+    if (process.stderr.isTTY && process.env.CLI_REMOTE_PROGRESS !== "0") console.error("cli-remote: verifying and unpacking", platform);
+    if (await digest(archive) !== m.gzip[platform]) throw new Error("gzip SHA-256 mismatch");
+    // Only inflate a signed asset. install() verifies the resulting executable too.
+    await pipeline(createReadStream(archive), createGunzip(), createWriteStream(dest, { flags: "wx", mode: 0o600 }));
+  }));
+}
+
 export async function update(args: string[]) {
   if (!key) throw new Error("updates require a signed standalone build (bun run release)");
   const old = history();
-  let next: string | null;
+  let next: string | null, source: string | undefined;
   if (args.length === 1 && args[0] === "--rollback") {
     if (old.previous === undefined) throw new Error("no previous release");
     next = old.previous;
+    source = old.previousSource;
   } else {
     if (args.length && (args.length !== 2 || args[0] !== "--from" || !args[1])) {
       throw new Error("usage: cli-remote update [--from <directory|https-url> | --rollback]");
     }
-    const source = args[1] || process.env.CLI_REMOTE_RELEASE_SOURCE || defaultSource;
+    const location = args[1] || process.env.CLI_REMOTE_RELEASE_SOURCE || defaultSource;
     mkdir(root);
     const temp = mkdtempSync(join(root, ".manifest-")), file = join(temp, "release.json");
     try {
-      await readAsset(source, "release.json", file, manifestLimit);
+      await readAsset(location, "release.json", file, manifestLimit);
       next = readFileSync(file, "utf8");
     } finally { rmSync(temp, { recursive: true, force: true }); }
     const manifest = checkSignature(next, key);
     const current = old.active ? checkSignature(old.active, key).version : pkg.version;
     if (Bun.semver.order(manifest.version, current) < 0) throw new Error("refusing downgrade, use update --rollback");
-    // Even a matching build can be the first signed manifest served to workers.
-    if (!manifest.files[target()]) throw new Error("missing center platform in release");
-    // Publish only after every advertised architecture has been verified.
-    for (const [platform, hash] of Object.entries(manifest.files)) {
-      await install(root, hash, async dest => {
-        const archive = dest + ".gz";
-        await readAsset(source, "cli-remote-" + platform + ".gz", archive, binaryLimit);
-        if (process.stderr.isTTY && process.env.CLI_REMOTE_PROGRESS !== "0") console.error("cli-remote: verifying and unpacking", platform);
-        if (await digest(archive) !== manifest.gzip[target(platform)]) throw new Error("gzip SHA-256 mismatch");
-        // Only inflate a signed asset. install() verifies the resulting executable too.
-        await pipeline(createReadStream(archive), createGunzip(), createWriteStream(dest, { flags: "wx", mode: 0o600 }));
-      });
+    if (location !== defaultSource) {
+      if (location.startsWith("https://")) {
+        const url = new URL(location);
+        if (url.username || url.password || url.search || url.hash) throw new Error("use a release directory URL without credentials, query or fragment");
+        source = location;
+      } else source = resolve(location);
     }
   }
 
   if (next) {
     const m = checkSignature(next, key);
-    for (const hash of Object.values(m.files)) {
-      if (await digest(join(root, hash)) !== hash) throw new Error("release cache damaged");
-    }
-    const check = Bun.spawnSync([join(root, m.files[target()]!), "--build-id"], { timeout: 10000 });
+    const binary = await centerAsset(m, target(), source);
+    const check = Bun.spawnSync([binary, "--build-id"], { timeout: 10000 });
     if (!check.success || check.stdout.toString().trim() !== m.id) throw new Error("new binary failed startup check");
-    if (machine()?.role === "center") {
-      await preparePackages(join(root, m.files[target()]!));
-    }
   }
-  if (old.active === next) { console.log("already up to date"); return; }
-  if (history().active !== old.active) throw new Error("another update completed, retry");
-  atomicWrite(state, JSON.stringify({ active: next, previous: old.active }));
+  const same = old.active === next;
+  if (same && old.source === source) { console.log("already up to date"); return; }
+  const latest = history();
+  if (latest.active !== old.active || latest.source !== old.source) throw new Error("another update completed, retry");
+  atomicWrite(state, JSON.stringify(same ? { ...old, source } :
+    { active: next, source, previous: old.active, previousSource: old.source }));
+  if (same) { console.log("release source updated"); return; }
   console.log("active release:", next ? checkSignature(next, key).version : "original binary");
   const { ask } = await import("../daemon");
   try {
@@ -196,12 +214,25 @@ export async function update(args: string[]) {
 
 // Invoked via SSH. No paths or URLs are supplied by the worker.
 export async function serveRelease(args: string[]) {
-  const active = key && history().active;
-  if (args.length === 0) return console.log(active || "null");
-  if (args.length !== 1 || !active || !Object.values(checkSignature(active, key).files).includes(args[0])) {
-    throw new Error("unknown release asset");
-  }
-  await sendFile(join(root, args[0]));
+  const { active, source } = history();
+  if (args.length === 0) return console.log(key && active || "null");
+  if (args.length !== 1 || !key || !active) throw new Error("unknown release asset");
+  const m = checkSignature(active, key);
+  const platform = Object.keys(m.files).find(name => m.files[target(name)] === args[0]);
+  if (!platform) throw new Error("unknown release asset");
+  const file = await centerAsset(m, target(platform), source);
+  if (history().active !== active) throw new Error("center release changed, retry");
+  await sendFile(file);
+}
+
+export async function prefetchRelease(args: string[]) {
+  if (args.length !== 1) throw new Error("usage: cli-remote prefetch release <linux-x64|linux-arm64>");
+  const { active, source } = history();
+  if (!key || !active) throw new Error("run cli-remote update on the center to select a signed release first");
+  const platform = target(args[0]);
+  await centerAsset(checkSignature(active, key), platform, source);
+  if (history().active !== active) throw new Error("center release changed, retry");
+  console.log("verified cli-remote", platform);
 }
 
 function launch(path: string, manifest?: string) {
@@ -270,17 +301,6 @@ export async function selectCenter() {
   if (path) launch(path);
 }
 
-// Keep the daemon launcher bound to the original executable, even after
-// upgrades. Only the package checks use the selected build's lockfile.
-export async function preparePackages(path?: string) {
-  path ??= await centerBinary();
-  if (!path) return (await import("./runtime")).prepareCenter();
-  const prepare = Bun.spawn([path, "--selected", "prepare-center"], {
-    stdin: "ignore", stdout: "inherit", stderr: "inherit",
-  });
-  if (await prepare.exited !== 0) throw new Error("failed to prepare center packages, keeping current release");
-}
-
 async function fetchManifest(host: string, cc: boolean) {
   const dir = workerRoot;
   mkdir(dir);
@@ -296,7 +316,7 @@ async function fetchManifest(host: string, cc: boolean) {
 export async function fetchWorkerRelease(m: Manifest, platform: Target, dest: string, dir: string, ssh: () => Promise<void>) {
   const hash = m.gzip[platform]!;
   // The center picks the exact tag, including rollbacks. Never query latest.
-  const url = `https://github.com/wadaxiyang/cli-remote/releases/download/v${m.version}/cli-remote-${platform}.gz`;
+  const url = `${taggedSource(m)}/cli-remote-${platform}.gz`;
   await workerDownload({ url, file: join(dir, hash + ".part"), hash, algorithm: "sha256", limit: binaryLimit },
     async archive => {
       try {

@@ -1,11 +1,12 @@
 import { test, expect } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { entry } from "./client";
 import { daemonControl } from "./daemon";
 import { loopback } from "./loopback";
 import { claudeReport, codexReport } from "../../src/usage/report";
+import { codexPackage } from "../../src/distribution/runtime";
 import { cli, workerCodex } from "../../src/compatibility";
 
 test("missing or invalid limits never imply a full remaining allowance", () => {
@@ -48,8 +49,6 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
     };
     const run = (home: string, ...args: string[]) => command(home, "usage", ...args);
     expect(daemonControl(host, path, "install").success).toBe(true);
-    // Mark the center after the signed test upgrade so this read-only fixture
-    // never prefetches Codex execution packages.
     mkdirSync(join(host, ".config/cli-remote"), { recursive: true });
     writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
     const result = await run(worker, "--json");
@@ -86,14 +85,25 @@ echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":43.369,"re
     // This center deliberately has no cached archives. Version and account
     // probes should still run independently and redact vendor output.
     const diagnostic = await command(host, "doctor", "--json");
-    expect(diagnostic.code).toBe(1);
+    expect(diagnostic.code).toBe(0);
     const report = JSON.parse(diagnostic.out);
     expect(report.upstreams).toMatchObject([
       { backend: "cc", installed: cli.cc.tested, status: "verified" },
       { backend: "codex", installed: workerCodex },
       { backend: "grok", installed: "99.1.0", status: "untested" },
     ]);
-    expect(report.checks.some((c: any) => c.name === "linux-x64" && c.result === "fail")).toBeTrue();
+    expect(report.checks.find((c: any) => c.name === "linux-x64")).toMatchObject({
+      result: "ok", detail: expect.stringContaining("not cached"),
+    });
+    const packages = join(host, ".cli-remote/packages");
+    const file = join(packages, codexPackage("linux-x64").name);
+    expect(existsSync(file)).toBeFalse();
+    mkdirSync(packages, { recursive: true });
+    writeFileSync(file, "corrupt");
+    const broken = await command(host, "doctor", "--json");
+    expect(broken.code).toBe(1);
+    expect(JSON.parse(broken.out).checks.find((c: any) => c.name === "linux-x64").result).toBe("fail");
+    expect(readFileSync(file, "utf8")).toBe("corrupt");
     if (process.env.CLI_REMOTE_TEST_BIN) {
       const pending = await command(worker, "doctor", "--backend", "codex", "--json");
       expect(pending.code, pending.err).toBe(0);
