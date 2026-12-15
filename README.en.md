@@ -113,6 +113,8 @@ For local development, replace the second command with `paseo plugin install "$P
 
 The model picker lists remote models and their available thinking levels before you select a project. Paseo caches the results after the first connection to the center.
 
+Click **cli-remote** at the top of the sidebar for center status, active connections, remaining usage and wallet balances. Open **Manage worker** for diagnostics, sync and maintenance without a project. Choosing a Remote provider in **New workspace** shows a connection check beside the model picker.
+
 Search for `cli-remote` in the workspace **Command Center**. Open **Dashboard** to compare versions, inspect project connections, run diagnostics, sync updates or read worker logs. With an agent selected, open **Session connection** to see its transport, connection state and successful reconnect count.
 
 Use **Settings → Plugins → cli-remote** to toggle providers and opt into quota alerts. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).

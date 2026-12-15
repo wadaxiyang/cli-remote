@@ -94,15 +94,31 @@ export function run(
   });
 }
 
+// Usage discovery can ask all providers for their binding simultaneously.
+// Share only pending reads in the daemon environment. Never reuse a result
+// across provider launch environments or after a command completes.
+const pendingStatus = new Map<string, ReturnType<typeof run>>();
+function readStatus(plan: ProviderLaunch, host: string | undefined, scoped: boolean) {
+  const args = host ? ["status", "--json", "--host", host] : ["status", "--json"];
+  const start = () => run(plan, args, host ? 25_000 : 10_000);
+  if (scoped) return start();
+  const key = JSON.stringify([plan.command, plan.env.CLI_REMOTE_SSH, host]);
+  const pending = pendingStatus.get(key);
+  if (pending) return pending;
+  const request = start().finally(() => pendingStatus.delete(key));
+  pendingStatus.set(key, request);
+  return request;
+}
+
 export async function status(c: Connection, remote: boolean, env?: ProviderLaunch["env"]) {
   const plan = launch(c, undefined, env);
-  const result = await run(plan, ["status", "--json"], 10_000);
+  const result = await readStatus(plan, undefined, !!env);
   if (!result.ok) throw new Error("Cannot read worker status. Update the cli-remote executable.");
   const worker = workerSchema.parse(JSON.parse(result.output));
   const host = c.host || plan.env.CLI_REMOTE_HOST || worker.host;
   if (!remote) return { ...worker, binding: worker.host, host };
   if (!host) throw new Error("Run cli-remote init worker --host <host> or set the center host.");
-  const check = await run(plan, ["status", "--json", "--host", host], 25_000);
+  const check = await readStatus(plan, host, !!env);
   if (!check.ok) throw new Error("Center unavailable. Check SSH and cli-remote on the center.");
   return { ...workerSchema.parse(JSON.parse(check.output)), binding: worker.host, host };
 }

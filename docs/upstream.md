@@ -18,6 +18,7 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 - SDK 从 `@getpaseo/plugin@0.10.3` 升至 `0.21.3`。使用 [命令式 ACP Provider](https://github.com/getpaseo/paseo/blob/main/docs/plugins.md#contribute-a-provider) 分别注册四个后端，SDK 负责启动子进程和传递会话目录。移除原插件的手写 ACP 流转接。
 - 连接由 Paseo 复用。启动新项目进程前重新读取设置，现有会话保留原来的启动参数。升级 SDK 时验证启动参数是否仍按会话读取，保留四个后端的目录校验。
+- 插件 1.1.6 通过 SDK 0.21.3 的 `addSidebarHeaderItem`、`openPopover` 和 `addScreen` 提供主机入口。新建工作区的预检由 `addComposerItem` 读取 `useComposer().agent.provider`，普通会话和其他 Provider 不显示。用隔离的 Paseo 0.21.3 Daemon、网页客户端和模拟工作机验证侧栏、管理页、手动诊断、设置和切换 Provider。窄屏测试使用浏览器，未做原生移动端验收。
 - 插件 1.1.3 的 Provider 与 Usage 共用 `icons/` 下的 SVG。主图形取自 [Lobe Icons 的 Claude、OpenAI 和 Grok](https://github.com/lobehub/lobe-icons/tree/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons)，重新排版并添加远程角标。保留 [MIT 声明](../paseo-plugin/icons/LICENSE)。Paseo 0.21.3 使用缓存目录渲染菜单，连接面板按工作区、Agent 和后端展示实时 `session.config`，关闭连接后清除。
 - CLI 0.1.7 在 Claude ACP 的 `buildModelConfigOption` 和 `withEffortInEffect` 中只为默认行补充标签。使用 SDK 的 `resolvedModel` 和 `getSettings().applied.effort`，两种 ACP 版本恢复默认时均重新读取。升级时核对 `test/claude/defaults.test.ts`，确保默认 ID 和清除显式档位的语义不变。以真实三家 CLI、Paseo SDK 和同机模拟 SSH 验证模型列表，另验证 Claude 切换强度后恢复默认。
 - 插件 1.1.2 使用 Paseo 的 `on_demand` 模型缓存。缓存键区分后端、绑定、工作机版本、启动配置和目录。SDK 0.21.3 的 `perModelThinkingOptions` 在切换任一模型失败时会终止整个列表。插件通过独立的 SDK 连接发送 `session.open` 和 `session.configure`，读取每次确认的 `session.config`。不发送提示词，不复用交互会话。升级 SDK 时检查是否已支持跳过单个被拒绝的选项。

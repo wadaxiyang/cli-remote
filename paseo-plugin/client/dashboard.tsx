@@ -1,58 +1,24 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import type { PluginTheme, SubscriptionEvent } from "@getpaseo/plugin";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, ScrollView, Text, View } from "react-native";
+import { useMutation } from "@tanstack/react-query";
+import type { SubscriptionEvent } from "@getpaseo/plugin";
 import {
   useAgent, useComposers, useRpc, useSettings, useSubscription, useWorkspace,
-  type PluginWorkspacePanelProps, type PluginAgentPanelProps,
+  type PluginScreenProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps,
 } from "@getpaseo/plugin/client";
 import { canOfferFullAccess, confirmFullAccess, fullMode } from "../shared/permissions";
-import { backends, codexMode, connectionSettings, ids, labels, statusRpc, type Backend, type Connection } from "../shared/settings";
+import { backends, codexMode, connectionSettings, ids, type Backend, type Connection } from "../shared/settings";
 import {
-  cleanup, links, quotas, recentLogs, transferPercent, work, type Link, type Quota, type Report,
+  cleanup, links, recentLogs, transferPercent, work, type Link, type Report,
 } from "../shared/dashboard";
 import { ConnectionSettings } from "./connection-settings";
 import { useWords } from "./locale";
+import { Card, Button, Detail, line, name, time, stateText, useQuotas, type Colors, type Texts } from "./widgets";
+import { walletTotals } from "../shared/overview";
+import { useHealth, WorkerConnections } from "./overview";
 
-type Colors = PluginTheme["colors"];
-type Texts = ReturnType<typeof useWords>;
 type Task = "sync" | "doctor";
 type Progress = SubscriptionEvent<typeof work>;
-const line = { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" } as const;
-const time = (value?: string | number | null) => value ? new Date(value).toLocaleString() : "—";
-const name = (backend: Backend) => labels[backend].replace(" (Remote)", "");
-
-function Card({ c, title, children }: { c: Colors; title: string; children: ReactNode }) {
-  return <View style={{ backgroundColor: c.surface1, borderColor: c.border, borderWidth: 1, borderRadius: 12, padding: 14, gap: 10 }}>
-    <Text style={{ color: c.foreground, fontSize: 16, fontWeight: "600" }}>{title}</Text>
-    {children}
-  </View>;
-}
-
-function Button({ c, text, press, disabled, danger }: {
-  c: Colors; text: string; press(): void; disabled?: boolean; danger?: boolean;
-}) {
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} onPress={press} disabled={disabled}
-    style={({ pressed }) => ({ backgroundColor: c.surface2, borderRadius: 8, paddingVertical: 9, paddingHorizontal: 12,
-      opacity: disabled ? 0.48 : pressed ? 0.7 : 1 })}>
-    <Text style={{ color: danger ? c.statusDanger : c.foreground, fontWeight: "600" }}>{text}</Text>
-  </Pressable>;
-}
-
-function Detail({ c, label, value, color }: { c: Colors; label: string; value: string; color?: string }) {
-  return <View style={{ ...line, justifyContent: "space-between" }}>
-    <Text style={{ color: c.foregroundMuted }}>{label}</Text>
-    <Text selectable style={{ color: color ?? c.foreground, flexShrink: 1 }}>{value}</Text>
-  </View>;
-}
-
-function stateText(t: Texts, { state, attempts }: Link) {
-  if (state === "failed" && attempts) return t("Retry failed", "重试失败");
-  return { connecting: t("Connecting", "连接中"), connected: t("Connected", "已连接"),
-    reconnecting: t("Reconnecting", "重连中"), failed: t("Connection failed", "连接失败"),
-    closed: t("Closed", "已关闭") }[state];
-}
-
 function CodexPermissions({ c, agentId, report }: { c: Colors; agentId: string; report?: Report }) {
   const t = useWords();
   const agent = useAgent(agentId);
@@ -163,19 +129,12 @@ export function AgentConnection(props: PluginAgentPanelProps) {
 
 function Usage({ c, enabled, threshold }: { c: Colors; enabled: Backend[]; threshold: number }) {
   const t = useWords();
-  const [input, setInput] = useState({ nonce: 0, refresh: false });
-  const [reports, setReports] = useState<Partial<Record<Backend, Quota>>>({});
-  const subscription = useSubscription(quotas, input, row => setReports(all => ({ ...all, [row.backend]: row })));
-  useEffect(() => {
-    const timer = setInterval(() => setInput(v => ({ nonce: v.nonce + 1, refresh: false })), 65_000);
-    return () => clearInterval(timer);
-  }, []);
-  const loading = subscription.status === "connecting" || subscription.status === "live";
+  const { reports, loading, error, refresh } = useQuotas();
   return <Card c={c} title={t("Usage and balances", "订阅额度与余额")}>
     {enabled.map(backend => {
       const row = reports[backend];
       return <View key={backend} style={{ gap: 7 }}>
-        <Detail c={c} label={name(backend)} value={row?.status === "available" ? row.planLabel ?? "✓"
+        <Detail c={c} label={name(backend)} value={row?.status === "available" ? walletTotals(row) || row.planLabel || "✓"
           : !row && loading ? "…" : t("Unavailable", "暂不可用")} />
         {row?.details?.map(d => <Detail key={d.id} c={c}
           label={d.id.startsWith("bonus-") ? t("Bonus balance", "赠送余额") : t("Recharge balance", "充值余额")}
@@ -192,9 +151,9 @@ function Usage({ c, enabled, threshold }: { c: Colors; enabled: Backend[]; thres
         {row?.observedAt && <Text style={{ color: c.foregroundMuted }}>{t("Measured", "查询时间")} · {time(row.observedAt)}</Text>}
       </View>;
     })}
-    {subscription.status === "error" && <Text style={{ color: c.statusDanger }}>{t("Unable to refresh usage.", "刷新额度失败。")}</Text>}
+    {error && <Text style={{ color: c.statusDanger }}>{t("Unable to refresh usage.", "刷新额度失败。")}</Text>}
     <View style={line}><Button c={c} disabled={loading} text={loading ? t("Refreshing…", "刷新中…") : t("Refresh usage", "刷新额度")}
-      press={() => setInput(v => ({ nonce: v.nonce + 1, refresh: true }))} /></View>
+      press={refresh} /></View>
   </Card>;
 }
 
@@ -289,7 +248,7 @@ function Diagnosis({ c, results }: { c: Colors; results: Partial<Record<Backend,
   })}</>;
 }
 
-function Job({ workspaceId, action, receive }: { workspaceId: string; action: Task; receive(p: Progress): void }) {
+function Job({ workspaceId, action, receive }: { workspaceId?: string; action: Task; receive(p: Progress): void }) {
   const subscription = useSubscription(work, { workspaceId, action }, receive);
   useEffect(() => {
     if (subscription.status === "error") receive({ stage: action, done: true, ok: false });
@@ -297,16 +256,14 @@ function Job({ workspaceId, action, receive }: { workspaceId: string; action: Ta
   return null;
 }
 
-function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps; saved: Connection; revision: string }) {
+type Panel = PluginWorkspacePanelProps | PluginScreenProps;
+function Control({ panel, saved, revision, directory }: {
+  panel: Panel; saved: Connection; revision: string; directory?: string;
+}) {
   const t = useWords();
   const c = panel.theme.colors;
-  const workspace = useWorkspace(panel.workspaceId);
-  const inspect = useRpc(statusRpc);
-  const key = ["cli-remote", panel.host.id, revision];
-  const local = useQuery({ queryKey: [...key, "local"], queryFn: () => inspect({ remote: false }), retry: false });
-  const remote = useQuery({ queryKey: [...key, "remote"], queryFn: () => inspect({ remote: true }),
-    enabled: !!local.data?.host, refetchInterval: 60_000, retry: false });
-  const worker = remote.isError ? local.data : remote.data ?? local.data;
+  const workspaceId = "workspaceId" in panel ? panel.workspaceId : undefined;
+  const { worker, localError, remoteError, checked, checking, refresh, connected } = useHealth(panel.host.id, revision);
   const enabled = backends.filter(b => saved[b]);
   const [action, setAction] = useState<Task>();
   const [progress, setProgress] = useState<Progress>();
@@ -324,8 +281,7 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
     if (p.done) {
       setAction(undefined);
       if (action === "sync" && p.ok) setReports({});
-      void local.refetch();
-      void remote.refetch();
+      refresh();
     }
   }
   const stages: Record<string, string> = {
@@ -336,41 +292,40 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
   };
   const syncing = action === "sync" && progress && !progress.done;
   const percent = syncing ? transferPercent(progress.stage) : undefined;
-  const checked = Math.max(remote.dataUpdatedAt, remote.errorUpdatedAt);
-  return <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
-    <View style={{ gap: 6 }}>
-      <Text style={{ color: c.foreground, fontSize: 20, fontWeight: "700" }}>cli-remote</Text>
-      <Text selectable style={{ color: c.foregroundMuted }}>{workspace?.directory ?? panel.host.label}</Text>
-    </View>
+  const column = workspaceId ? { gap: 14 } : { flexBasis: 390, flexGrow: 1, flexShrink: 1, gap: 14 };
+  const connectionCard = <>
     <Card c={c} title={t("Connection", "连接")}>
       <Detail c={c} label={t("Worker", "工作机")} value={(worker?.hostname ?? panel.host.label) + " · " + (worker?.version ?? "—")} />
       {worker?.workerId && <Detail c={c} label={t("Worker ID", "工作机 ID")} value={worker.workerId} />}
       <Detail c={c} label={t("Binding", "工作机绑定")} value={worker?.binding ?? t("Unbound", "未绑定")} />
-      <Detail c={c} label={t("Center", "中心机")} value={[worker?.host, worker?.centerHostname, worker?.centerVersion].filter(Boolean).join(" · ") || "—"} />
+      <Detail c={c} label={t("Center", "中心机")} value={[worker?.host, worker?.centerHostname !== worker?.host && worker?.centerHostname, worker?.centerVersion].filter(Boolean).join(" · ") || "—"} />
       {worker?.centerId && <Detail c={c} label={t("Center ID", "中心机 ID")} value={worker.centerId} />}
-      <Detail c={c} label="SSH" value={remote.isError ? t("Failed", "失败") : remote.data ? t("Connected", "已连接") : "—"}
-        color={remote.isError ? c.statusDanger : remote.data ? c.statusSuccess : c.foregroundMuted} />
+      <Detail c={c} label="SSH" value={remoteError ? t("Failed", "失败") : connected ? t("Connected", "已连接") : "—"}
+        color={remoteError ? c.statusDanger : connected ? c.statusSuccess : c.foregroundMuted} />
       <Detail c={c} label={t("Center daemon", "中心机守护进程")}
         value={worker?.centerDaemon == null ? "—" : worker.centerDaemon ? t("Running", "运行中") : t("Stopped", "未运行")}
         color={worker?.centerDaemon === false ? c.statusDanger : undefined} />
       <Detail c={c} label={t("Last check", "最近检查")} value={time(checked)} />
-      {(local.isError || remote.isError || worker?.centerDaemon === false) && <Text style={{ color: c.statusDanger }}>
-        {local.isError ? t("Check the worker executable in Settings.", "请在设置中检查工作机程序路径。")
-          : remote.isError ? t("Check SSH and the center role.", "请检查 SSH 和中心机角色。") : t("Check cli-remote daemon status on the center.", "请在中心机检查 cli-remote daemon status。")}</Text>}
+      {(localError || remoteError || worker?.centerDaemon === false) && <Text style={{ color: c.statusDanger }}>
+        {localError ? t("Check the worker executable in Settings.", "请在设置中检查工作机程序路径。")
+          : remoteError ? t("Check SSH and the center role.", "请检查 SSH 和中心机角色。") : t("Check cli-remote daemon status on the center.", "请在中心机检查 cli-remote daemon status。")}</Text>}
       {worker?.centerVersion && <Text style={{ color: c.foregroundMuted }}>
         {worker.centerVersion === worker.version ? t("Versions match", "两端版本一致")
           : t("Versions differ. Sync the worker with its center.", "两端版本不同，可从中心机同步。")}</Text>}
       {worker?.binding && worker.host !== worker.binding && <Text style={{ color: c.statusWarning }}>
         {t("Plugin override. Sync will not change the saved binding.", "插件使用了指定主机，同步不会更改工作机绑定。")}</Text>}
       <View style={line}>
-        <Button c={c} text={t("Check", "检查连接")} disabled={remote.isFetching || local.isFetching}
-          press={() => { void local.refetch(); void remote.refetch(); }} />
+        <Button c={c} text={t("Check", "检查连接")} disabled={checking}
+          press={refresh} />
         <Button c={c} text={t("Sync from center", "从中心机同步")} disabled={!!action || worker?.role !== "worker" || !worker.host}
           press={() => run("sync")} />
-        <Button c={c} text={t("Diagnose project", "一键诊断项目")} disabled={!!action || !enabled.length || !worker?.host || !workspace}
+        <Button c={c} text={workspaceId ? t("Diagnose project", "一键诊断项目") : t("Diagnose worker", "诊断工作机")}
+          disabled={!!action || !enabled.length || !worker?.host || (!!workspaceId && !directory)}
           press={() => run("doctor")} />
       </View>
-      {action && <Job workspaceId={panel.workspaceId} action={action} receive={receive} />}
+      {!workspaceId && <Text style={{ color: c.foregroundMuted }}>{t("Worker diagnostics run in the home directory. Use the workspace dashboard for project checks.",
+        "工作机诊断在用户主目录运行。要检查项目环境，请打开工作区控制面板。")}</Text>}
+      {action && <Job workspaceId={workspaceId} action={action} receive={receive} />}
       {progress && <View style={{ gap: 6 }}>
         <View style={line}>
           {syncing && percent === undefined && <ActivityIndicator size="small" color={c.foreground} />}
@@ -386,9 +341,22 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
       </View>}
       <Diagnosis c={c} results={reports} />
     </Card>
-    <Connections key={[worker?.host, worker?.version, worker?.features?.includes("connections")].join("/")}
-      c={c} workspaceId={panel.workspaceId} report={reports.codex?.report} />
-    {!!enabled.length && <Usage c={c} enabled={enabled} threshold={saved.threshold} />}
+    {workspaceId ? <Connections key={[worker?.host, worker?.version, worker?.features?.includes("connections")].join("/")}
+      c={c} workspaceId={workspaceId} report={reports.codex?.report} />
+      : <WorkerConnections panel={panel} revision={revision} host={worker?.host} />}
+  </>;
+  return <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }}
+    contentContainerStyle={{ padding: 14, gap: 14, width: "100%", maxWidth: 1200, alignSelf: "center" }}>
+    <View style={{ ...line, justifyContent: "space-between" }}>
+      <Text style={{ color: c.foreground, fontSize: 20, fontWeight: "700" }}>{workspaceId ? "cli-remote" : panel.host.label}</Text>
+      {directory && <Text selectable style={{ color: c.foregroundMuted }}>{directory}</Text>}
+    </View>
+    <View style={workspaceId ? { gap: 14 } : { flexDirection: "row", flexWrap: "wrap", gap: 14 }}>
+      <View style={column}>{connectionCard}</View>
+      {!!enabled.length && <View style={column}>
+        <Usage c={c} enabled={enabled} threshold={saved.threshold} />
+      </View>}
+    </View>
     <View style={line}>
       {(["logs", "cleanup", "settings"] as const).map(id =>
         <Button c={c} key={id} disabled={!!action} text={(tab === id ? "✓ " : "") +
@@ -402,10 +370,27 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
 }
 
 export function Dashboard(props: PluginWorkspacePanelProps) {
+  const workspace = useWorkspace(props.workspaceId);
+  return <Management panel={props} directory={workspace?.directory} />;
+}
+
+export function Overview(props: PluginScreenProps) {
+  const t = useWords();
+  if (props.params.tab === "settings") return <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
+    <View style={line}><Button c={props.theme.colors} text={t("← Manage worker", "← 工作机管理")}
+      press={() => props.openScreen({ screenId: "overview" })} /></View>
+    <ConnectionSettings key={props.host.id} {...props} />
+  </ScrollView>;
+  return <Management panel={props} />;
+}
+
+function Management({ panel: props, directory }: { panel: Panel; directory?: string }) {
   const settings = useSettings(connectionSettings);
   const t = useWords();
+  if (settings.status === "invalid") return <ConnectionSettings {...props} />;
   if (settings.status !== "ready") return <Text style={{ color: props.theme.colors.foreground }}>
     {settings.status === "loading" ? t("Loading…", "加载中…") : t("Check cli-remote settings.", "请检查 cli-remote 设置。")}
   </Text>;
-  return <Control key={props.workspaceId + settings.revision} panel={props} saved={settings.values} revision={settings.revision} />;
+  const scope = "workspaceId" in props ? props.workspaceId : props.params.tab;
+  return <Control key={JSON.stringify([props.host.id, scope, settings.revision])} panel={props} directory={directory} saved={settings.values} revision={settings.revision} />;
 }

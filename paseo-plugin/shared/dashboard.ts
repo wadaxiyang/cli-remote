@@ -18,6 +18,10 @@ export const links = defineSubscription({
   input: z.object({ workspaceId: workspace, agentId: z.string().optional() }).strict(),
   event: z.object({ connections: z.array(linkSchema), unavailable: z.boolean() }),
 });
+export const workerLinks = defineRpc({
+  name: "worker.connections", input: z.object({}).strict(),
+  output: z.object({ connections: z.array(linkSchema), incomplete: z.boolean() }),
+});
 export const reportSchema = z.object({
   ok: z.boolean(), version: z.string(),
   checks: z.array(z.object({ name: z.string(), detail: z.string(), result: z.enum(["ok", "warn", "fail"]) })),
@@ -45,13 +49,14 @@ export function transferPercent(stage: string) {
 
 export const work = defineSubscription({
   name: "workspace.operation",
-  input: z.object({ workspaceId: workspace, action: z.enum(["sync", "doctor", "codex"]), sessionMode: codexMode.optional() }).strict(),
+  input: z.object({ workspaceId: workspace.optional(), action: z.enum(["sync", "doctor", "codex"]), sessionMode: codexMode.optional() }).strict(),
   event: z.object({ stage: z.string(), report: reportSchema.optional(), backend: backend.optional(),
     done: z.boolean().optional(), ok: z.boolean().optional() }),
 });
 export const quotaSchema = z.object({
   backend, status: z.enum(["available", "unavailable", "error"]), planLabel: z.string().optional(),
   observedAt: z.string().optional(),
+  balances: z.array(z.object({ id: z.enum(["total-cny", "total-usd"]), remaining: z.number() })).optional(),
   details: z.array(z.object({ id: z.string(), label: z.string(), value: z.string() })).optional(),
   windows: z.array(z.object({
     id: z.string(), label: z.string(), remainingPct: z.number(), resetsAt: z.string().nullable().optional(),

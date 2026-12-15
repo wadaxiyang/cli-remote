@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 import { backends, meteredBackends, type Connection } from "../shared/settings";
 import {
-  cleanup, cleanupSchema, eventSchema, links, linkSchema, quotas, quotaSchema, recentLogs, reportSchema, work,
+  cleanup, cleanupSchema, eventSchema, links, linkSchema, quotas, quotaSchema, recentLogs, reportSchema, work, workerLinks, type Link,
 } from "../shared/dashboard";
 import { doctor, launch, run, status, sync } from "./launch";
 import { selections } from "./selections";
@@ -75,6 +75,32 @@ export function dashboard(server: PluginServerContext, read: Read, active = sele
   server.handle(recentLogs, async () =>
     z.array(eventSchema).parse(await json(await read(), ["logs", "--lines", "100"])));
 
+  server.handle(workerLinks, async (_, ctx) => {
+    const c = await read();
+    const { host, workerId, features } = await status(c, false);
+    const connections: Link[] = [];
+    if (!host || !features?.includes("connections")) return { connections, incomplete: true };
+    // The CLI filters by cwd, worker and center. Never enumerate saved projects
+    // or trust a directory supplied by a client. Bound concurrent local queries.
+    const pending = active.workspaces();
+    let incomplete = false;
+    async function inspect() {
+      while (pending.length) {
+        const workspaceId = pending.pop()!;
+        try {
+          const cwd = await directory(ctx, workspaceId);
+          const snapshot = await json(c, ["connections", "--host", host!], undefined, cwd);
+          for (const row of z.array(linkSchema).parse(snapshot.connections)) {
+            if (row.host === host && row.workspaceId === workspaceId &&
+                (!workerId || row.workerId === workerId) && active.owns(row)) connections.push(row);
+          }
+        } catch { incomplete = true; }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, pending.length) }, inspect));
+    return { connections: connections.sort((a, b) => b.started - a.started), incomplete };
+  });
+
   server.handle(links, async ({ workspaceId, agentId }, ctx) => {
     const { signal, push } = ctx;
     const cwd = await directory(ctx, workspaceId);
@@ -126,7 +152,9 @@ export function dashboard(server: PluginServerContext, read: Read, active = sele
       if (!signal.aborted) await push({ stage: "sync", done: true, ok: result.ok });
       return;
     }
-    const cwd = await directory(ctx, workspaceId);
+    if (!workspaceId && action === "codex") throw new Error("A session check requires a workspace.");
+    // Global diagnostics use run()'s worker home default, never an arbitrary project.
+    const cwd = workspaceId ? await directory(ctx, workspaceId) : undefined;
     const { host, features } = await status(c, false);
     if (!host) throw new Error("No center configured.");
     // A session can have a different mode from the worker's default. The

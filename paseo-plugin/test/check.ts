@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { findSvgIconProblem } from "@getpaseo/plugin";
 import { join } from "node:path";
 import {
@@ -13,7 +13,8 @@ import { provider } from "../index.server";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { dashboard, maintenance } from "../server/dashboard";
 import { selections } from "../server/selections";
-import { quotaSchema, linkSchema, work, links, transferPercent, type Report } from "../shared/dashboard";
+import { health, remoteDraft, summaryWindows, walletTotals } from "../shared/overview";
+import { workerLinks, quotaSchema, linkSchema, work, links, transferPercent, type Report } from "../shared/dashboard";
 import { canOfferFullAccess, confirmFullAccess } from "../shared/permissions";
 import { quotaAlerts, usageSource } from "../server/usage";
 import { backends, meteredBackends, connectionSchema, ids } from "../shared/settings";
@@ -28,14 +29,16 @@ function fixture() {
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "status") {
+  fs.appendFileSync(__filename+".reads",args.join(" ")+"\\n");
   console.log(JSON.stringify({role:"worker",version:"1.2.0",host:"default",centerVersion:args[2] ? "1.3.0" : undefined,features:fs.existsSync(__filename+".legacy") ? undefined : ["backend-doctor","connections","codex-mode"]}));
 } else if (args[0] === "connections") {
-  if (args.join(" ") !== "connections --json --watch --host default" || process.cwd() !== require("node:path").dirname(__filename)) process.exit(1);
+  const watch = args.includes("--watch");
+  if (args.join(" ") !== (watch ? "connections --json --watch --host default" : "connections --host default --json") || process.cwd() !== require("node:path").dirname(__filename)) process.exit(1);
   const base = {id:"one", agentId:"agent1", workspaceId:"p", workerId:"worker", host:"default", backend:"cc",
     version:"1", transport:"daemon", state:"connected", started:1, changed:1, attempts:0};
   console.log(JSON.stringify({ connections:[base, {...base,id:"two",agentId:"agent2"}, {...base,host:"other"},
     {...base,workspaceId:"q"}, {...base,agentId:undefined}]}));
-  setInterval(()=>{}, 1000);
+  if (watch) setInterval(()=>{}, 1000);
 } else if (args[0] === "doctor") {
   const backend = args[args.indexOf("--backend")+1];
   fs.appendFileSync(__filename+".trace",JSON.stringify({args,cwd:process.cwd()})+"\\n");
@@ -343,12 +346,15 @@ test("DSH account balances populate native Usage and the panel without percentag
     ["recharge-cny", "¥1,234.56"], ["bonus-cny", "<¥0.01"], ["recharge-usd", "-$0.01"],
   ]);
   assert.equal(JSON.stringify(result).includes("private"), false);
-  assert.deepEqual(quotaSchema.parse({ backend: "dsh", ...result }).details, result.details);
+  const quota = quotaSchema.parse({ backend: "dsh", ...result });
+  assert.deepEqual(quota.details, result.details);
+  assert.equal(walletTotals(quota), "¥1234.56 · -$0.01");
   assert.deepEqual(await source.current(false), result);
   const refreshed = await source.current(true);
   assert.equal(refreshed.status, "available");
   assert.equal(refreshed.details?.[0].value, "¥0.00");
   assert.equal(refreshed.balances?.[0].remaining, 0);
+  assert.equal(walletTotals(quotaSchema.parse({ backend: "dsh", ...refreshed })), "¥0.00 · -$0.01");
   assert.equal(refreshed.balances?.[0].id, result.balances?.[0].id);
   c.host = "bad";
   assert.equal((await source.current(true)).status, "error");
@@ -603,4 +609,96 @@ test("connection panel follows live choices only for the owning workspace and ag
   assert.ok(updates >= 2);
   await connection.close();
   assert.equal(watch.snapshot()[0].model, undefined);
+});
+
+test("preflight only applies to our four providers in the new workspace composer", () => {
+  for (const backend of backends) {
+    assert.equal(remoteDraft("new-workspace", ids[backend]), backend);
+    assert.equal(remoteDraft("agent", ids[backend]), undefined);
+    assert.equal(remoteDraft("draft", ids[backend]), undefined);
+  }
+  for (const other of [null, "codex", "cli-remote-other"]) {
+    assert.equal(remoteDraft("new-workspace", other), undefined);
+  }
+  const local = { role: "worker" as const, version: "1" };
+  const worker = { ...local, host: "center", centerVersion: "1", centerDaemon: true };
+  assert.equal(health(), "checking");
+  assert.equal(health(local), "unbound");
+  assert.equal(health(worker), "ready");
+  assert.equal(health(worker, true), "failed");
+  assert.equal(health({ ...worker, centerVersion: "2" }), "mismatch");
+  assert.equal(health({ ...worker, centerDaemon: undefined }), "unknown");
+  assert.equal(health({ ...worker, centerDaemon: false }), "stopped");
+  assert.equal(health({ ...worker, centerDaemon: false }, false, true), "ready");
+});
+
+test("quick usage keeps weekly-only plans and omits secondary windows when a summary exists", () => {
+  const weekly = { id: "weekly", label: "Weekly", remainingPct: 0 };
+  const row = quotaSchema.parse({ backend: "cc", status: "available", windows: [weekly] });
+  assert.deepEqual(summaryWindows(row), [weekly]);
+  row.windows.push({ ...weekly, id: "short", label: "5h", summary: true });
+  assert.deepEqual(summaryWindows(row).map(w => w.id), ["short"]);
+});
+
+test("worker diagnostics run in the home directory and reject project or session overrides", async t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const handlers = new Map<string, Function>();
+  const stop = dashboard({
+    registerUsageSource() {},
+    handle(contract: { name: string }, fn: Function) { handlers.set(contract.name, fn); },
+  } as unknown as PluginServerContext, async () =>
+    connectionSchema.parse({ command: f.command, cc: false, dsh: false, grok: false }));
+  t.after(stop);
+  const ctx = { signal: new AbortController().signal, push: async () => {} };
+  const run = handlers.get(work.name)!;
+  assert.equal(work.input.safeParse({ action: "doctor", cwd: "/" }).success, false);
+  await assert.rejects(run({ action: "codex" }, ctx), /workspace/);
+  await run(work.input.parse({ action: "doctor" }), ctx);
+  assert.equal(JSON.parse(readFileSync(f.command + ".trace", "utf8")).cwd, homedir());
+});
+
+test("worker overview reads only tracked workspaces and filters by project, agent and center", async t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const active = selections();
+  const read = async () => connectionSchema.parse({ command: f.command });
+  const handlers = new Map<string, Function>();
+  const stop = dashboard({
+    registerUsageSource() {},
+    handle(contract: { name: string }, fn: Function) { handlers.set(contract.name, fn); },
+  } as unknown as PluginServerContext, read, active);
+  t.after(stop);
+  let found = true;
+  const ctx = { paseo: { workspaces: { ref: (id: string) => ({
+    refresh: async () => found ? { id, workspaceDirectory: f.dir } : null,
+  }) } } };
+  const snapshot = async () => workerLinks.output.parse(await handlers.get(workerLinks.name)!({}, ctx));
+  assert.equal(workerLinks.input.safeParse({ workspaceId: "p" }).success, false);
+  assert.deepEqual(await snapshot(), { connections: [], incomplete: false });
+  const connection = await provider("cc", read, active).connect({
+    launch: { command: f.command, args: [], env: { TRACE: join(f.dir, "trace") } },
+    capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION],
+  });
+  t.after(() => connection.close());
+  const env = { PASEO_AGENT_ID: "agent1", PASEO_WORKSPACE_ID: "p" };
+  await request(connection, { type: "session.open", requestId: "start", sessionId: "s", history: "skip",
+    config: { cwd: f.dir, env, mcpServers: {}, settings: {}, persist: true } });
+  assert.deepEqual((await snapshot()).connections.map(r => r.id), ["one"]);
+  found = false;
+  assert.deepEqual(await snapshot(), { connections: [], incomplete: true });
+  await connection.close();
+  assert.deepEqual(await snapshot(), { connections: [], incomplete: false });
+});
+
+test("simultaneous status requests share reads without retaining stale results", async t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const c = connectionSchema.parse({ command: f.command });
+  await Promise.all(backends.map(() => status(c, true)));
+  const reads = () => readFileSync(f.command + ".reads", "utf8").trim().split("\n");
+  assert.deepEqual(reads(), ["status --json", "status --json --host default"]);
+  writeFileSync(f.command + ".legacy", "");
+  assert.equal((await status(c, false)).features, undefined);
+  assert.equal(reads().length, 3);
 });

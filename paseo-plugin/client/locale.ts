@@ -2,8 +2,8 @@ import { defineTranslations, useTranslation } from "@getpaseo/plugin/client";
 
 export const titles = defineTranslations({
   resources: {
-    en: { settings: "cli-remote · Connection settings", dashboard: "cli-remote · Dashboard", agent: "cli-remote · Session connection" },
-    zh: { settings: "cli-remote · 连接设置", dashboard: "cli-remote · 控制面板", agent: "cli-remote · 会话连接" },
+    en: { overview: "cli-remote · Manage worker", settings: "cli-remote · Connection settings", dashboard: "cli-remote · Dashboard", agent: "cli-remote · Session connection" },
+    zh: { overview: "cli-remote · 工作机管理", settings: "cli-remote · 连接设置", dashboard: "cli-remote · 控制面板", agent: "cli-remote · 会话连接" },
   },
 });
 

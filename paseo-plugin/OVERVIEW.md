@@ -43,6 +43,14 @@ For Grok Build, use `grok login` on the center. Run `cli-remote grok doctor` fro
 
 DeepSeek Harness requires CLI 0.1.9 and plugin 1.1.4 or later. Sign in with `dsh web` on the center. Run `cli-remote dsh doctor` on the worker. The picker only lists models available through the account channel. DSH resumes context without replaying earlier messages.
 
+## Sidebar and worker management
+
+Click **cli-remote** at the top of the sidebar for a quick view of your worker, center, active connections, remaining usage and balances. The dot turns green when SSH and the daemon are available and versions match, yellow for a version difference, red for a failed check and gray while checking, unconfigured or unknown. Adjust visibility in **Settings → Sidebar**.
+
+Open **Manage · Diagnostics & updates** or search for **Manage worker** in the Command Center without opening a project. Diagnostics run in the worker user’s home directory. The connection list covers the current Paseo daemon’s tracked projects on this center and refreshes every 15 seconds. Select a row to open the agent.
+
+In **New workspace**, selecting a Remote model shows a connection check next to the model picker. Tap to retry. This shares the sidebar’s one-minute check and never sends a prompt or blocks submission. Direct Codex mode does not require the daemon. Run project diagnostics for tool and permission checks.
+
 ## Dashboard and session connection
 
 Search for `cli-remote` in the workspace **Command Center**. The dashboard follows Paseo's English or Chinese locale.
