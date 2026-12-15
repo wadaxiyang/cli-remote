@@ -11,7 +11,7 @@ import {
 import { provider } from "../index.server";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { dashboard, maintenance } from "../server/dashboard";
-import { work, links, type Report } from "../shared/dashboard";
+import { work, links, transferPercent, type Report } from "../shared/dashboard";
 import { canOfferFullAccess, confirmFullAccess } from "../shared/permissions";
 import { quotaAlerts, usageSource } from "../server/usage";
 import { backends, connectionSchema, ids } from "../shared/settings";
@@ -130,6 +130,8 @@ test("inspect versions, diagnose the sandbox and sync only the selected center",
   const stages: string[] = [];
   assert.equal((await sync(c, undefined, stage => stages.push(stage))).output, "update --host override");
   assert.deepEqual(stages, ["runtime", "25% 2.0 MiB/8.0 MiB 1.0 MiB/s ETA 6s", "3.0 MiB 1.0 MiB/s"]);
+  assert.deepEqual(stages.map(transferPercent), [undefined, 25, undefined]);
+  assert.deepEqual(["0% starting", "100% done", "101% invalid"].map(transferPercent), [0, 100, undefined]);
   assert.equal((await sync({ ...c, host: "" })).output, "update --host default");
   assert.equal((await doctor(c, "cc")).output, "cc --host override --daemon doctor");
   const sandbox = await doctor(c, "codex");

@@ -55,7 +55,7 @@ export async function commitWorker(host: string) {
   if (!key || m?.role !== "worker" || m.host !== host || process.env.CLI_REMOTE_PIN === "1") return;
   // Older launchers sent --selected without forwarding the signed manifest.
   const upgrade = process.execPath.startsWith(workerRoot + "/") && (pending === undefined || workerHistory().active !== pending);
-  const legacy = upgrade ? await legacyLauncher(key, true) : undefined;
+  const legacy = upgrade ? await legacyLauncher(key) : undefined;
   if (legacy && pending === undefined) pending = await fetchManifest(host, false);
   if (pending === undefined) return;
   const active = pending === "null" ? null : pending;
@@ -126,7 +126,10 @@ async function install(dir: string, hash: string, fetchFile: (tmp: string) => Pr
 }
 
 async function readAsset(source: string, name: string, path: string, limit: number) {
-  if (source.startsWith("https://")) return download(source.replace(/\/$/, "") + "/" + name, path, limit);
+  if (source.startsWith("https://")) {
+    if (limit === binaryLimit) console.error("cli-remote: downloading", name);
+    return download(source.replace(/\/$/, "") + "/" + name, path, limit);
+  }
   if (source.includes("://")) throw new Error("use HTTPS or a local release directory");
   const file = resolve(source, name);
   if (Bun.file(file).size > limit) throw new Error("release file too large");
@@ -161,6 +164,7 @@ export async function update(args: string[]) {
       await install(root, hash, async dest => {
         const archive = dest + ".gz";
         await readAsset(source, "cli-remote-" + platform + ".gz", archive, binaryLimit);
+        if (process.stderr.isTTY && process.env.CLI_REMOTE_PROGRESS !== "0") console.error("cli-remote: verifying and unpacking", platform);
         if (await digest(archive) !== manifest.gzip[target(platform)]) throw new Error("gzip SHA-256 mismatch");
         // Only inflate a signed asset. install() verifies the resulting executable too.
         await pipeline(createReadStream(archive), createGunzip(), createWriteStream(dest, { flags: "wx", mode: 0o600 }));

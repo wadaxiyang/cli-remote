@@ -112,6 +112,7 @@ async function fetchRuntime(host: string, root: string, base: string, dest: stri
       await fromCenter(host, ["runtime", "codex", platform, version], file, limit);
       await verifyArchive(file, platform);
     });
+    if (process.stderr.isTTY && process.env.CLI_REMOTE_PROGRESS !== "0") console.error("cli-remote: unpacking", spec.name);
     // Keep the upstream vendor layout so Codex can locate its own bwrap.
     const extracted = join(tmp, "package/vendor", targets[platform]);
     await new Bun.Archive(await Bun.file(file).bytes()).extract(tmp);

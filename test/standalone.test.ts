@@ -116,7 +116,7 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
   function run(home: string, ...args: string[]) {
     return Bun.spawnSync([bin!, ...args], { cwd: home, env: {
       HOME: home, SHELL: "/bin/bash", PATH: path, CLI_REMOTE_NO_SYSTEMD: "1",
-      CLI_REMOTE_SSH: ssh.ssh, CLI_REMOTE_RELEASE_SOURCE: "/offline",
+      CLI_REMOTE_SSH: ssh.ssh, CLI_REMOTE_PROGRESS: "1", CLI_REMOTE_RELEASE_SOURCE: "/offline",
       // Public network unavailable. The worker must still bootstrap from SSH.
       HTTPS_PROXY: "http://127.0.0.1:1", https_proxy: "http://127.0.0.1:1",
     }, stdin: "ignore", timeout: 30000 });
@@ -151,6 +151,8 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(bound.exitCode, bound.stderr.toString()).toBe(0);
     expect(bound.stderr.toString()).toContain("fetching codex-");
     expect(bound.stderr.toString()).toContain("registry.npmjs.org download or verification failed, falling back to SSH");
+    expect(bound.stderr.toString()).toMatch(/cli-remote: 100% [\d.]+ MiB\/[\d.]+ MiB/);
+    expect(bound.stderr.toString()).not.toContain("transfer-size");
     expect(run(worker, "status").stdout.toString()).toContain("center: " + host);
     const local = JSON.parse(run(worker, "status", "--json").stdout.toString());
     expect(local).toMatchObject({ role: "worker", host, version: run(worker, "--version").stdout.toString().trim() });
@@ -181,6 +183,8 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(sync.exitCode, sync.stderr.toString()).toBe(0);
     expect(sync.stderr.toString()).not.toContain("fetching codex-");
     expect(sync.stderr.toString()).toContain("github.com download or verification failed, falling back to SSH");
+    expect(sync.stderr.toString()).toMatch(/cli-remote: 100% [\d.]+ MiB\/[\d.]+ MiB/);
+    expect(sync.stderr.toString()).not.toContain("transfer-size");
     const selected = JSON.parse(JSON.parse(readFileSync(join(release, "release.json"), "utf8")).payload);
     const build = () => JSON.parse(run(worker, "status", "--json").stdout.toString()).buildId;
     expect(build()).toBe(selected.id);

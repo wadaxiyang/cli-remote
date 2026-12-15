@@ -64,6 +64,8 @@ cli-remote init worker --host devbox
 
 工作机通过 SSH 绑定中心机，按中心机指定的版本安装本机架构的 Codex 执行包。缺少文件时优先从官方源下载（Lite 走 GitHub Releases，Codex 走 npm），失败后通过 SSH 从中心机获取。已校验的缓存可直接复用。
 
+终端会显示下载进度条、速度和已传输大小。已知文件大小时还会显示百分比和预计剩余时间。连续两秒没有收到数据时，进度条会显示等待时长。设置 `CLI_REMOTE_PROGRESS=0` 可关闭进度条。
+
 只用 Claude Code 或 Grok Build 时，在第二条命令末尾加 `--lazy`，首次启动 Codex 时再安装。工作机禁止访问公网时，设置 `CLI_REMOTE_DOWNLOAD=ssh`。
 
 ### 4. 在项目目录检查连接
@@ -103,7 +105,7 @@ paseo plugin install github:wadaxiyang/cli-remote:paseo-plugin
 paseo plugin ls cli-remote
 ```
 
-插件和 CLI 独立编号。通过 GitHub 安装的插件可在工作机运行 `paseo plugin update cli-remote` 单独更新。
+CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 GitHub 安装的插件可在工作机运行 `paseo plugin update cli-remote` 单独更新。
 
 本地开发时，将第二条命令换成在仓库根目录运行的 `paseo plugin install "$PWD/paseo-plugin"`。在桌面、网页或手机上连接工作机，打开项目，选择 **Claude Code (Remote)**、**Codex (Remote)** 或 **Grok Build (Remote)**。三个后端默认使用守护模式。
 

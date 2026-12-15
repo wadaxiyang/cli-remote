@@ -1,5 +1,5 @@
 // v0.1.0 and v0.1.1 parse management commands before checking for updates.
-// Through v0.1.4 the worker launcher also owns the SSH-only fetch path.
+// Up to v0.1.5 both launchers handle transfers without terminal bars.
 // Digests are the uncompressed "files" entries in their signed release.json.
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
@@ -15,37 +15,39 @@ const legacy = new Set([
   "a61dcb4b2e65b8f71977da80d030ff59a21fcc4577da3c85813eda2bc680ad29",
 ]);
 export const legacyDigest = (value: string) => legacy.has(value);
-// These builds pass the pending manifest, but still fetch every update
-// through SSH. Only promote them on workers, never on the center.
-const sshOnly = new Set([
+// Keep legacyDigest limited to builds that cannot forward the manifest.
+const oldLauncher = new Set([
+  ...legacy,
   "402ab42fc64c210de98b42f312d03601459ce74cd05578c2e9f461cca60c32d3",
   "7bedf9b4910cd176de518794765dd93a03ca7a49435f5d79d1d23cb6b06de44e",
   "664793ebdbbd4767101f2b67fe7388bd8970e4cd138874a9e7a98d3ffc7bfca9",
   "eebe508970babdaf5acc028207c85c8fe3da49a57e48d027d188704d5a6471a1",
   "947cc653f9e59b2b14406695920dd963917804ec51475835aadb5f6c9e3d645e",
   "6fa0289a7c53a8932bf09a94ebfb868aa37ac6af4c30e48e64bada1bb1e68a55",
+  "114028562bcb125fde6557e752bb97a487f104e0395ba20b56b32948e487a022",
+  "9389315719bc7132b6f0531258dbdd85ea054a6ad9b3e582a2eb59e601ecb7c7",
 ]);
 const launcher = join(home, ".local/bin/cli-remote");
 
-export async function legacyLauncher(key: string, worker = false) {
+export async function legacyLauncher(key: string) {
   if (createHash("sha256").update(key).digest("hex") !== official ||
       !existsSync(launcher) || !lstatSync(launcher).isFile()) return;
   const hash = await digest(launcher);
-  return legacy.has(hash) || (worker && sshOnly.has(hash)) ? hash : undefined;
+  return oldLauncher.has(hash) ? hash : undefined;
 }
 
 export async function originalLauncher(root: string) {
   const path = join(root, "original");
   if (!existsSync(path)) return;
   const hash = await digest(path);
-  if (!legacy.has(hash) && !sshOnly.has(hash)) throw new Error("original launcher damaged");
+  if (!oldLauncher.has(hash)) throw new Error("original launcher damaged");
   return path;
 }
 
 // Run only after activation. Preserve the pre-update executable for the
 // first rollback to a null manifest. Never replace a user wrapper or symlink.
 export async function promoteLauncher(root: string, original: string, hash: string) {
-  if ((!legacy.has(original) && !sshOnly.has(original)) || process.execPath !== join(root, hash)) return;
+  if (!oldLauncher.has(original) || process.execPath !== join(root, hash)) return;
   const tmp = mkdtempSync(join(dirname(launcher), ".upgrade-"));
   try {
     const next = join(tmp, "next");

@@ -64,6 +64,8 @@ cli-remote init worker --host devbox
 
 The worker binds to the center over SSH and installs the Codex package for its architecture. The center selects the version. On a cache miss the worker tries GitHub Releases for Lite and npm for Codex, then falls back to the center over SSH.
 
+Terminal downloads show a progress bar, bytes transferred and speed. When the file size is known, the bar includes a percentage and ETA. After two seconds without data, it shows the wait time. Set `CLI_REMOTE_PROGRESS=0` to hide the bar.
+
 Append `--lazy` to the second command to defer installation until the first Codex session. Set `CLI_REMOTE_DOWNLOAD=ssh` on workers that must skip public downloads.
 
 ### 4. Check the connection from your project
@@ -103,7 +105,7 @@ paseo plugin install github:wadaxiyang/cli-remote:paseo-plugin
 paseo plugin ls cli-remote
 ```
 
-The plugin and CLI are versioned independently. For GitHub installations, run `paseo plugin update cli-remote` on the worker to update the plugin.
+The CLI uses `0.x.x` and the Paseo plugin uses `1.x.x`. Each updates independently. For GitHub installations, run `paseo plugin update cli-remote` on the worker to update the plugin.
 
 For local development, replace the second command with `paseo plugin install "$PWD/paseo-plugin"` from the repository root. Connect to the worker from desktop, web, or mobile. Open a project and select **Claude Code (Remote)**, **Codex (Remote)** or **Grok Build (Remote)**. All three default to daemon mode.
 

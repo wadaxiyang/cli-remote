@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { PluginTheme, SubscriptionEvent } from "@getpaseo/plugin";
 import {
@@ -9,7 +9,7 @@ import {
 import { canOfferFullAccess, confirmFullAccess, fullMode } from "../shared/permissions";
 import { backends, codexMode, connectionSettings, ids, labels, statusRpc, type Backend, type Connection } from "../shared/settings";
 import {
-  cleanup, links, quotas, recentLogs, work, type Link, type Quota, type Report,
+  cleanup, links, quotas, recentLogs, transferPercent, work, type Link, type Quota, type Report,
 } from "../shared/dashboard";
 import { ConnectionSettings } from "./connection-settings";
 import { useWords } from "./locale";
@@ -329,6 +329,8 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
     activate: t("Activating release…", "激活版本…"), sync: t("Sync", "同步"), doctor: t("Diagnostics", "诊断"),
     cc: "Claude Code…", codex: "Codex…", grok: "Grok Build…",
   };
+  const syncing = action === "sync" && progress && !progress.done;
+  const percent = syncing ? transferPercent(progress.stage) : undefined;
   const checked = Math.max(remote.dataUpdatedAt, remote.errorUpdatedAt);
   return <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
     <View style={{ gap: 6 }}>
@@ -364,9 +366,19 @@ function Control({ panel, saved, revision }: { panel: PluginWorkspacePanelProps;
           press={() => run("doctor")} />
       </View>
       {action && <Job workspaceId={panel.workspaceId} action={action} receive={receive} />}
-      {progress && <Text style={{ color: !progress.done ? c.foreground : progress.ok ? c.statusSuccess : c.statusDanger }}>
-        {stages[progress.stage] ?? progress.stage}{progress.done ? progress.ok ? t(" complete", "完成") : t(" failed · See worker logs", "失败 · 请检查工作机日志") : ""}
-      </Text>}
+      {progress && <View style={{ gap: 6 }}>
+        <View style={line}>
+          {syncing && percent === undefined && <ActivityIndicator size="small" color={c.foreground} />}
+          <Text style={{ flexShrink: 1, color: !progress.done ? c.foreground : progress.ok ? c.statusSuccess : c.statusDanger }}>
+            {stages[progress.stage] ?? progress.stage}{progress.done ? progress.ok ? t(" complete", "完成") : t(" failed · See worker logs", "失败 · 请检查工作机日志") : ""}
+          </Text>
+        </View>
+        {percent !== undefined && <View accessibilityRole="progressbar"
+          accessibilityValue={{ min: 0, now: percent, max: 100 }}
+          style={{ height: 6, borderRadius: 3, backgroundColor: c.surface2 }}>
+          <View style={{ width: `${percent}%`, height: 6, borderRadius: 3, backgroundColor: c.statusSuccess }} />
+        </View>}
+      </View>}
       <Diagnosis c={c} results={reports} />
     </Card>
     <Connections key={[worker?.host, worker?.version, worker?.features?.includes("connections")].join("/")}

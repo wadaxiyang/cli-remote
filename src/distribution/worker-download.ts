@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { lstatSync, rmSync } from "node:fs";
 import { digest, receive } from "./files";
+import { withProgress, type TransferProgress } from "./progress";
 
 // Serialize verification, download and installation for one immutable asset.
 // A crashed process releases its SQLite lock, leaving the HTTP prefix resumable.
@@ -27,7 +28,7 @@ type Asset = {
   limit: number;
 };
 
-async function official(asset: Asset) {
+async function official(asset: Asset, progress?: TransferProgress) {
   const { file, url, limit } = asset;
   const partial = lstatSync(file, { throwIfNoEntry: false });
   const offset = partial?.isFile() && partial.size < limit ? partial.size : 0;
@@ -62,18 +63,13 @@ async function official(asset: Asset) {
     if (total > limit) throw new Error("asset too large");
     clearTimeout(idle);
     idle = setTimeout(abort, 15_000);
-    const received = await receive(response.body, file, limit, {
-      start, total, progress: true, onData: () => idle.refresh(),
+    await receive(response.body, file, limit, {
+      start, total, progress, onData: () => idle.refresh(),
     });
-    if (total && received !== total) throw new Error("truncated download");
   } finally {
     controller.abort();
     clearTimeout(idle);
     clearTimeout(deadline);
-  }
-  if (await digest(file, asset.algorithm) !== asset.hash) {
-    rmSync(file, { force: true });
-    throw new Error("checksum mismatch");
   }
 }
 
@@ -85,7 +81,11 @@ export async function workerDownload(asset: Asset, use: (file: string) => Promis
   if (process.env.CLI_REMOTE_DOWNLOAD !== "ssh") {
     console.error("cli-remote: fetching", name, "from", source);
     try {
-      await official(asset);
+      await withProgress(true, progress => official(asset, progress));
+      if (await digest(asset.file, asset.algorithm) !== asset.hash) {
+        rmSync(asset.file, { force: true });
+        throw new Error("checksum mismatch");
+      }
       await use(asset.file);
       rmSync(asset.file, { force: true });
       return;

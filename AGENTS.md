@@ -44,7 +44,7 @@
 
 ## 验证与升级
 
-- Paseo 插件与 CLI 独立编号。插件版本与其 `package-lock.json` 保持一致，CLI 的发布标签与根目录 `package.json` 保持一致。修改 Paseo 插件时在 `paseo-plugin/` 中运行 `npm ci`、`npm run typecheck` 和 `npm test`。按 [跟进记录](docs/upstream.md#paseo-插件) 检查真实 SDK 的工作目录与配置变更。
+- CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立编号。插件版本与其 `package-lock.json` 保持一致，CLI 的发布标签与根目录 `package.json` 保持一致。修改 Paseo 插件时在 `paseo-plugin/` 中运行 `npm ci`、`npm run typecheck` 和 `npm test`。按 [跟进记录](docs/upstream.md#paseo-插件) 检查真实 SDK 的工作目录与配置变更。
 - 参考 `test/e2e/client.ts` 和 `test/e2e/fakessh`。使用隔离的 HOME、项目目录和模拟模型，检查协议协商、流式事件、工具执行位置、审批允许与拒绝、取消、恢复和子进程清理。
 - 双机验证要覆盖真实 SSH、受限 Shell、不同工作机的同名路径、转发失败及断线重连。分别记录历史恢复与执行中续跑的结果，不把同机模拟等同于双机验收。
 - [compatibility.json](compatibility.json) 记录官方 CLI、内置依赖、Paseo 和源码基线。升级时同步更新清单和验证记录。安装后运行 `bun run check:deps`，确保两个适配器与项目根目录使用同一份公共 ACP SDK，Claude Agent SDK 和 Codex CLI 均满足适配器的依赖范围。运行 `bun scripts/check-protocols.ts` 检查 Codex 接口。候选升级只在一次性环境试装，不能让工作机联网查询上游版本。

@@ -36,6 +36,12 @@ export type Cleanup = z.infer<typeof cleanupSchema>;
 export const cleanup = defineRpc({
   name: "worker.cleanup", input: z.object({ token: z.uuid().optional() }).strict(), output: cleanupSchema,
 });
+// Older CLI releases report only the byte count on SSH transfers.
+export function transferPercent(stage: string) {
+  const match = /^(100|[0-9]{1,2})% /.exec(stage);
+  return match ? Number(match[1]) : undefined;
+}
+
 export const work = defineSubscription({
   name: "workspace.operation",
   input: z.object({ workspaceId: workspace, action: z.enum(["sync", "doctor", "codex"]), sessionMode: codexMode.optional() }).strict(),

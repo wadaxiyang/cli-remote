@@ -8,7 +8,11 @@ die() {
 }
 
 download() {
-  curl --proto '=https' --proto-redir '=https' --fail --show-error --silent \
+  meter=--silent
+  if [ -t 2 ] && [ "${CLI_REMOTE_PROGRESS:-}" != 0 ] && [ "$1" != SHA256SUMS ]; then
+    meter=--progress-bar
+  fi
+  curl --proto '=https' --proto-redir '=https' --fail --show-error "$meter" \
     --location --retry 3 --output "$2" "$base/$1"
 }
 

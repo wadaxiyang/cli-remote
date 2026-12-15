@@ -14,8 +14,9 @@ import { requireGrok } from "../src/grok/capabilities";
 
 const { cli, bundled, sources, paseo } = baseline;
 
-test("Paseo plugin lockfile tracks its independently versioned package", () => {
-  expect(pluginPackage.version).toMatch(/^\d+\.\d+\.\d+$/);
+test("CLI stays on 0.x.x and the independently versioned Paseo plugin stays on 1.x.x", () => {
+  expect(pkg.version).toMatch(/^0\.\d+\.\d+$/);
+  expect(pluginPackage.version).toMatch(/^1\.\d+\.\d+$/);
   expect(pluginLock.version).toBe(pluginPackage.version);
   expect(pluginLock.packages[""].version).toBe(pluginPackage.version);
 });
