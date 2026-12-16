@@ -38,29 +38,40 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
   const requireMatch = (version: string) => {
     if (version !== pkg.version) throw new Error("center release changed or worker version differs. Run cli-remote update again");
   };
+  let expected = bind ? process.env.CLI_REMOTE_INIT_CENTER : undefined;
   if (!m.lazy) {
     progress("runtime");
     const remote = await checkCenter(m.host);
     requireMatch(remote.version);
-    if (bind && process.env.CLI_REMOTE_INIT_CENTER && remote.centerId !== process.env.CLI_REMOTE_INIT_CENTER)
+    if (expected && remote.centerId !== expected)
       throw new Error("center identity changed during setup");
-    if (!bind) verifyCenter(m.host, remote.centerId);
+    expected = bind ? remote.centerId : verifyCenter(m.host, remote.centerId);
     await installRuntime(m.host);
   }
   progress("verify");
-  const center = await contact(m.host, bind ? localWorker() : undefined, bind);
+  const center = await contact(m.host, bind ? localWorker() : undefined, { bind, expected });
   requireMatch(center.version);
+  if (!center.centerId) throw new Error("update the center to enable identity verification");
   if (bind) {
-    if (!center.centerId) throw new Error("update the center to enable identity verification");
     saveMachine({ ...m, centerId: center.centerId });
     rememberCenter(m.host, center.centerId);
     if (previous?.role === "worker" && previous.host !== m.host) {
       await unregister(previous.host, center.centerId);
     }
     await printStatus(false, undefined, center);
-  } else console.log("synced", pkg.version, "from", m.host);
+  }
   progress("activate");
   await commitWorker(m.host);
+  if (!bind) {
+    // A pre-0.2 worker only stored its SSH alias. Pin the first verified
+    // sync for offline listings, without rebinding an update --host override.
+    if (previous?.role === "worker" && previous.host === m.host && !previous.centerId) {
+      const centerId = verifyCenter(m.host, center.centerId);
+      saveMachine({ ...previous, centerId });
+      rememberCenter(m.host, centerId);
+    }
+    console.log("synced", pkg.version, "from", m.host);
+  }
 }
 
 export async function init(args: string[], selected: boolean) {

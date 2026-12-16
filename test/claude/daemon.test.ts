@@ -393,3 +393,21 @@ test("fragmented large lines and replay backpressure preserve exact boundaries",
     expect(() => spool.replay("y", 0, () => {}, 2)).toThrow("gap");
   } finally { spool.close(); }
 });
+
+test("paused SQLite replays can interleave with writes and other instances", () => {
+  const spool = openSpool(":memory:");
+  try {
+    const lines = Array.from({ length: 64 }, (_, i) => String(i + 1));
+    spool.appendBatch("slow", 1, lines);
+    let cursor = 0;
+    const seen: string[] = [];
+    for (const [i, value] of lines.entries()) {
+      cursor = spool.replay("slow", cursor, (_, line) => { seen.push(line); return false; }, lines.length);
+      expect(cursor).toBe(i + 1);
+      spool.append("other", 1, value);
+      expect(spool.replay("other", 0, (_, line) => expect(line).toBe(value), 1)).toBe(1);
+      spool.drop("other");
+    }
+    expect(seen).toEqual(lines);
+  } finally { spool.close(); }
+});

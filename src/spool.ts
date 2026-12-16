@@ -17,7 +17,7 @@ export function openSpool(path: string) {
   `);
 
   const insert = db.query("INSERT INTO lines (id, seq, line, bytes) VALUES (?, ?, ?, ?)");
-  const selectReplay = db.query("SELECT seq, line FROM lines WHERE id = ? AND seq > ? ORDER BY seq");
+  const selectReplay = db.query<{ seq: number; line: string }, [string, number]>("SELECT seq, line FROM lines WHERE id = ? AND seq > ? ORDER BY seq");
   const trimQuery = db.query<{ delSeq: number | null; minKept: number | null; keptBytes: number }, [string, number, number]>(`
     WITH r AS (SELECT seq, bytes, ROW_NUMBER() OVER (ORDER BY seq DESC) rn, SUM(bytes) OVER (ORDER BY seq DESC ROWS UNBOUNDED PRECEDING) cum FROM lines WHERE id = ?1)
     SELECT MAX(CASE WHEN NOT (cum <= ?2 OR (rn = 1 AND bytes <= ?3)) THEN seq END) delSeq,
@@ -44,7 +44,9 @@ export function openSpool(path: string) {
       (lines.length ? insertBatch(id, startSeq, lines) : 0),
     replay: (id: string, afterSeq: number, write: (seq: number, line: string) => unknown, through?: number) => {
       let cursor = afterSeq;
-      for (const [seq, line] of selectReplay.values(id, afterSeq) as Iterable<[number, string]>) {
+      // Read one row at a time. A slow socket can pause after any write,
+      // so materializing the remaining backlog on each drain is quadratic.
+      for (const { seq, line } of selectReplay.iterate(id, afterSeq)) {
         if (through !== undefined && (seq !== cursor + 1 || seq > through)) throw new Error("spool sequence gap");
         cursor = seq;
         // Release the SQLite iterator before waiting for socket drain.

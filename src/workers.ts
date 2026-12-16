@@ -22,16 +22,17 @@ export async function checkCenter(host: string, args: string[] = [], cc = false)
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-export async function contact(host: string, worker: Worker | undefined = boundWorker(host), bind = false, cc = false) {
-  const previous = bind ? process.env.CLI_REMOTE_INIT_CENTER : knownCenter(host);
+export async function contact(host: string, worker: Worker | undefined = boundWorker(host),
+  { bind = false, cc = false, expected }: { bind?: boolean; cc?: boolean; expected?: string } = {}) {
+  const previous = expected ?? (bind ? undefined : knownCenter(host));
   const remote = await checkCenter(host, worker ? ["register", encodeWorker(worker), ...(previous ? [previous] : [])] : [], cc);
-  if (bind && previous && previous !== remote.centerId) throw new Error("center identity changed during setup");
+  if (expected && expected !== remote.centerId) throw new Error("center identity changed during setup");
   if (!bind && previous) verifyCenter(host, remote.centerId);
   return remote;
 }
 
 export async function sessionCenter(host: string, cc: boolean) {
-  const remote = await contact(host, boundWorker(host), false, cc);
+  const remote = await contact(host, undefined, { cc });
   const id = verifyCenter(host, remote.centerId);
   if (remote.version !== pkg.version) throw new Error("worker and center versions differ. Run cli-remote update");
   if (!knownCenter(host)) rememberCenter(host, id);
@@ -108,10 +109,11 @@ export async function printStatus(json = false, host?: string, known?: Identity)
     return undefined;
   }) : undefined);
   const center = m?.role === "center" ? await inventory() : undefined;
+  const localCenterId = m?.role === "worker" ? knownCenter(m.host) : undefined;
   if (json) {
     const { buildId } = await import("./distribution/release");
     console.log(JSON.stringify({ ...local, ...center, features: ["connections", "backend-doctor", "codex-mode", "grok-catalog", "cc-catalog"], buildId: buildId || undefined, centerVersion: remote?.version,
-      centerId: remote?.centerId ?? (m?.role === "worker" ? m.centerId : undefined), centerHostname: remote?.hostname, centerDaemon: remote?.daemon }));
+      centerId: remote ? remote.centerId : localCenterId, centerHostname: remote?.hostname, centerDaemon: remote?.daemon }));
     return;
   }
   console.log("role:", local.role);
@@ -121,7 +123,7 @@ export async function printStatus(json = false, host?: string, known?: Identity)
   if (m?.role === "worker") {
     console.log("worker ID:", local.workerId);
     console.log("center:", m.host);
-    if (m.centerId) console.log("center ID:", m.centerId);
+    if (localCenterId) console.log("center ID:", localCenterId);
     console.log("connection:", remote ? "connected" : "unavailable");
     if (remote) {
       if (remote.hostname) console.log("center hostname:", remote.hostname);

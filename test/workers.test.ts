@@ -131,6 +131,26 @@ test("daemon counts live and detached worker channels without changing reconnect
   } finally { close(); }
 }, 20000);
 
+test("sync pins a legacy binding before the first ACP launch and never adopts a temporary host", () => {
+  const { center, a, ok, run, close } = fixture();
+  try {
+    const config = join(a, ".config/cli-remote");
+    mkdirSync(config, { recursive: true });
+    const file = join(config, "machine.json");
+    const legacy = { role: "worker", host: "box", lazy: true };
+    writeFileSync(file, JSON.stringify(legacy));
+    ok(a, "update", "--host", "other");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(legacy);
+    ok(a, "update");
+    const idFile = join(center, ".config/cli-remote/node-id");
+    const centerId = readFileSync(idFile, "utf8").trim();
+    expect(JSON.parse(ok(a, "status", "--json"))).toMatchObject({ host: legacy.host, centerId });
+    writeFileSync(idFile, crypto.randomUUID());
+    expect(run(a, "update").success).toBeFalse();
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ...legacy, centerId });
+  } finally { close(); }
+}, 15000);
+
 test("aliases share a verified center and replacing it requires an explicit rebind", () => {
   const { center, a, ok, run, bind, close } = fixture();
   try {
