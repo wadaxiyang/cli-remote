@@ -42,6 +42,8 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
     progress("runtime");
     const remote = await checkCenter(m.host);
     requireMatch(remote.version);
+    if (bind && process.env.CLI_REMOTE_INIT_CENTER && remote.centerId !== process.env.CLI_REMOTE_INIT_CENTER)
+      throw new Error("center identity changed during setup");
     if (!bind) verifyCenter(m.host, remote.centerId);
     await installRuntime(m.host);
   }
@@ -62,6 +64,7 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
 }
 
 export async function init(args: string[], selected: boolean) {
+  if (!args.length && process.stdin.isTTY && process.stderr.isTTY) return (await import("./wizard")).wizard();
   if (args.length === 1 && args[0] === "center") return initCenter();
   const usage = "usage: cli-remote init center | cli-remote init worker --host <host> [--lazy]";
   if (args.shift() !== "worker") throw new Error(usage);

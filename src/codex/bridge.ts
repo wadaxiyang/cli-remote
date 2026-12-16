@@ -20,8 +20,13 @@ export class Bridge {
   private pending = new Map<Id, { method: string; threadId?: string }>();
   private active = new Set<string>();
   private turns = new Set<string>();
-  private requests = new Set<Id>();
+  private requests = new Map<Id, string>();
   private completedBeforeReply = new Set<string>();
+
+  get activity() {
+    for (const method of this.requests.values()) if (/approval/i.test(method)) return "approval" as const;
+    return this.idle ? "idle" as const : "running" as const;
+  }
 
   get idle() {
     return this.ready && !this.pending.size && !this.requests.size && !this.turns.size;
@@ -156,7 +161,7 @@ export class Bridge {
       if (id != null) this.remote({ id, error: { code: -32602, message: "unknown workspace thread" } });
       return;
     }
-    if (method && id != null) this.requests.add(id);
+    if (method && id != null) this.requests.set(id, method);
     if (threadId && method === "item/completed" && this.active.has(threadId)) {
       const item = p.item;
       if (item.type === "agentMessage" || item.type === "userMessage") {

@@ -64,7 +64,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
   function stop(error?: Error) {
     if (signal.aborted) return;
     if (error) {
-      if (!doctor) linkState("failed");
+      if (!doctor) linkState("failed", 0, error.message.endsWith("handshake timed out") ? "timeout" : undefined);
       logEvent(backend, "failed", category(error));
       console.error("cli-remote:", error.message);
       process.exitCode = 1;
@@ -79,8 +79,8 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
   const timer = setTimeout(() => stop(new Error(name + " handshake timed out")), 45_000);
   process.once("SIGTERM", () => stop()).once("SIGINT", () => stop());
   try {
-    const launch = (signal: AbortSignal) => connectRelay([...rsh(false), "-o", "BatchMode=yes", "-T", host],
-      { mcp: gateway.port }, signal, stop, { backend, cwd: directory });
+    const launch = (signal: AbortSignal, secondary = false) => connectRelay([...rsh(false), "-o", "BatchMode=yes", "-T", host],
+      { mcp: gateway.port }, signal, stop, { backend, cwd: directory, secondary });
     const relay = await launch(signal);
     const reviewer = !dsh ? "grok" : relay.autoReview ? "dsh" : "worker";
     // A missing/failed official verdict must never fall through to a local rule.
@@ -106,14 +106,17 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
     const center = relay.cwd;
     if (!center?.endsWith("/" + directory)) throw new Error(name + " workspace mismatch");
     const cancelled = { outcome: { outcome: "cancelled" as const } };
+    let pendingApprovals = 0;
     async function permission(p: RequestPermissionRequest) {
       const session = live.get(p.sessionId);
       if (!client || !session?.active) return cancelled;
       const options = p.options.filter(o => o.kind === "allow_once" || o.kind === "reject_once");
       if (!options.some(o => o.kind === "allow_once")) return cancelled;
+      pendingApprovals++;
       const answer = await client.client.request("session/request_permission", {
         sessionId: p.sessionId, toolCall: p.toolCall, options,
-      }, { cancellationSignal: session.turn?.signal, stopWaitingOnCancel: true }).catch(() => cancelled);
+      }, { cancellationSignal: session.turn?.signal, stopWaitingOnCancel: true }).catch(() => cancelled)
+        .finally(() => { pendingApprovals--; });
       const outcome = answer.outcome;
       if (session.active && outcome.outcome === "selected" &&
           options.some(o => o.optionId === outcome.optionId && o.kind === "allow_once")) return answer;
@@ -190,9 +193,10 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
     // extra Grok relays. An aborted turn is busy until its request settles.
     let operations = 0;
     const extraRelays = new Set<() => boolean>();
-    if (!doctor) relay.drainWhenIdle(() => operations === 0 && !hasRunningCommands() &&
+    const idle = () => operations === 0 && !hasRunningCommands() &&
       [...extraRelays].every(canDrain => canDrain()) &&
-      [...live.values()].every(s => s.ready && !s.turn && !s.switching), stop);
+      [...live.values()].every(s => s.ready && !s.turn && !s.switching);
+    if (!doctor) relay.drainWhenIdle(idle, stop, () => pendingApprovals ? "approval" : idle() ? "idle" : "running");
     if (!doctor) { clearTimeout(timer); linkState("connected"); }
 
     function check(p: { cwd?: string | null; additionalDirectories?: string[] }) {
@@ -241,7 +245,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       try {
         let peer = primary;
         if (extra) {
-          const link = await launch(lifetime);
+          const link = await launch(lifetime, true);
           extraRelays.add(link.canDrain);
           lifetime.addEventListener("abort", () => extraRelays.delete(link.canDrain), { once: true });
           peer = await connect(link, lifetime);

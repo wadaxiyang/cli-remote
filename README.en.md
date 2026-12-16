@@ -36,6 +36,8 @@ export PATH="$HOME/.local/bin:$PATH"
 
 > For an offline worker, copy the executable from a trusted machine with the same architecture. You can also [build from source](#build-from-source).
 
+After installation, run `cli-remote init` on each machine for a guided setup (Chinese prompts). The worker previews the SSH target, center ID, daemon and CLI versions before confirmation. The wizard defaults to installing Codex on demand and can print a Zed configuration snippet. For scripts, use the commands below.
+
 ### 2. Sign in and initialize the center
 
 Install only the official CLIs you intend to use. Make sure the user service and non-interactive SSH sessions can find them.
@@ -75,11 +77,11 @@ Run the check for your chosen backend from the project root on the worker.
 
 | Backend | Connection check | ACP launch command |
 | --- | --- | --- |
-| Codex with reconnect | `cli-remote codex --daemon doctor` | `cli-remote codex --daemon` |
+| Codex with reconnect (default) | `cli-remote codex doctor` | `cli-remote codex` |
 | Claude Code with reconnect by default | `cli-remote cc doctor` | `cli-remote cc` |
 | Grok Build with the daemon | `cli-remote grok doctor` | `cli-remote grok` |
 | DeepSeek Harness with account login | `cli-remote dsh doctor` | `cli-remote dsh` |
-| Codex with SSH reverse forwarding | `cli-remote codex doctor` | `cli-remote codex` |
+| Codex with SSH reverse forwarding | `cli-remote codex --direct doctor` | `cli-remote codex --direct` |
 
 If you used `--lazy` and see `worker runtime: missing`, run the check again after starting Codex for the first time.
 
@@ -139,7 +141,7 @@ For [custom agents in Zed](https://zed.dev/docs/ai/external-agents), merge the f
     "Codex (remote)": {
       "type": "custom",
       "command": "cli-remote",
-      "args": ["codex", "--daemon"]
+      "args": ["codex"]
     },
     "Claude Code (remote)": {
       "type": "custom",

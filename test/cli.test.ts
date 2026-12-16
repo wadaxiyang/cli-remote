@@ -15,6 +15,14 @@ function run(args: string[], env: NodeJS.ProcessEnv = {}) {
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
 
+test("interactive setup requires a terminal and transport choices are explicit", () => {
+  expect(run(["init"]).stderr.toString()).toContain("usage: cli-remote init");
+  for (const flags of [["--direct", "--daemon"], ["--daemon", "--direct"]]) {
+    expect(run(["codex", ...flags]).stderr.toString()).toContain("mutually exclusive");
+  }
+  expect(run(["cc", "--direct"]).exitCode).toBe(1);
+});
+
 test("both backends use the same CLI and daemon", () => {
   expect(run(["cc", "--version"]).stdout.toString().trim()).toBe(pkg.version);
   const shared = run(["daemon", "version"]).stdout.toString();

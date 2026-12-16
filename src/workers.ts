@@ -23,8 +23,9 @@ export async function checkCenter(host: string, args: string[] = [], cc = false)
 }
 
 export async function contact(host: string, worker: Worker | undefined = boundWorker(host), bind = false, cc = false) {
-  const previous = bind ? undefined : knownCenter(host);
+  const previous = bind ? process.env.CLI_REMOTE_INIT_CENTER : knownCenter(host);
   const remote = await checkCenter(host, worker ? ["register", encodeWorker(worker), ...(previous ? [previous] : [])] : [], cc);
+  if (bind && previous && previous !== remote.centerId) throw new Error("center identity changed during setup");
   if (!bind && previous) verifyCenter(host, remote.centerId);
   return remote;
 }
@@ -54,7 +55,7 @@ export async function unbind() {
 }
 
 async function inventory() {
-  const status = await ask<{ instances: InstanceInfo[] }>({ status: true }).catch(() => undefined);
+  const status = await ask<{ instances: InstanceInfo[]; reloadPending?: boolean; queries?: number; closing?: number }>({ status: true }).catch(() => undefined);
   const workers = listWorkers().map(row => {
     const instances = status?.instances.filter(i => i.workerId === row.id);
     return {
@@ -63,11 +64,13 @@ async function inventory() {
       detached: instances?.filter(i => i.state === "detached").length ?? null,
     };
   });
-  return { daemon: !!status, workers };
+  return { daemon: !!status, workers, reloadPending: status?.reloadPending,
+    blockers: status?.reloadPending ? { instances: status.instances.length, queries: status.queries, closing: status.closing } : undefined };
 }
 
-function table({ daemon, workers }: Awaited<ReturnType<typeof inventory>>) {
+function table({ daemon, workers, blockers }: Awaited<ReturnType<typeof inventory>>) {
   console.log("daemon:", daemon ? "running" : "unavailable");
+  if (blockers) console.log("reload pending: instances=" + blockers.instances, "queries=" + blockers.queries, "closing=" + blockers.closing);
   console.log("workers:", workers.length, "registered");
   if (!workers.length) return;
   const rows = [
@@ -118,12 +121,15 @@ export async function printStatus(json = false, host?: string, known?: Identity)
   if (m?.role === "worker") {
     console.log("worker ID:", local.workerId);
     console.log("center:", m.host);
+    if (m.centerId) console.log("center ID:", m.centerId);
     console.log("connection:", remote ? "connected" : "unavailable");
     if (remote) {
       if (remote.hostname) console.log("center hostname:", remote.hostname);
       console.log("center version:", remote.version);
       console.log("center daemon:", remote.daemon === undefined ? "unknown" : remote.daemon ? "running" : "unavailable");
     }
+    const links = (await import("./connections")).listConnections(m.host);
+    if (links.length) console.log("project connections:", links.length, "(cli-remote connections)");
     console.log("Codex runtime:", m.lazy ? "on demand" : "sync on update");
   }
 }

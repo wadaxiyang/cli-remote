@@ -17,7 +17,7 @@ ${forwarded ? `read -r request || exit 42
 echo received-initialize >&2` : ""}
 exit 255
 `, { mode: 0o700 });
-    const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../../src/main.ts"), "codex", "doctor"], {
+    const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../../src/main.ts"), "codex", "--direct", "doctor"], {
       cwd: dir, env: {
         PATH: process.env.PATH, HOME: dir, TMPDIR: dir, CODEX_HOME: dir,
         CLI_REMOTE_HOST: "test", CLI_REMOTE_SSH: fake,

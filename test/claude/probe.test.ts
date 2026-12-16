@@ -4,6 +4,7 @@ import { SessionModeManager, startModeUnderPolicy } from "@agentclientprotocol/c
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cli } from "../../src/compatibility";
 import { remote } from "../../src/claude/options";
 import { invalidateProbeCache, probeHost } from "../../src/claude/ssh";
 
@@ -501,21 +502,21 @@ describe("doctor", () => {
   }
 
   test("reports remote root with bypassPermissions disabled, IS_SANDBOX=1, and omits for non-root", async () => {
-    const rootNoSandbox = makeMockSsh("doctor-root", { uid: 0, claudeVersion: "2.1.248 (Claude Code)" });
+    const rootNoSandbox = makeMockSsh("doctor-root", { uid: 0, claudeVersion: cli.cc.tested + " (Claude Code)" });
     const r1 = await runDoctor(rootNoSandbox.sshPath, "off");
     expect(r1.code).toBe(0);
     expect(r1.stdout).toContain("remote user: root (bypassPermissions disabled)");
     expect(r1.stdout).toContain("daemon:");
     expect(r1.stdout).toContain("ok");
 
-    const rootSandbox = makeMockSsh("doctor-root-sandbox", { uid: 0, sandbox: "1", claudeVersion: "2.1.248 (Claude Code)" });
+    const rootSandbox = makeMockSsh("doctor-root-sandbox", { uid: 0, sandbox: "1", claudeVersion: cli.cc.tested + " (Claude Code)" });
     const r2 = await runDoctor(rootSandbox.sshPath, "off");
     expect(r2.code).toBe(0);
     expect(r2.stdout).toContain("remote user: root (IS_SANDBOX=1)");
     expect(r2.stdout).toContain("daemon:");
     expect(r2.stdout).toContain("ok");
 
-    const nonRoot = makeMockSsh("doctor-nonroot", { uid: 1000, claudeVersion: "2.1.248 (Claude Code)" });
+    const nonRoot = makeMockSsh("doctor-nonroot", { uid: 1000, claudeVersion: cli.cc.tested + " (Claude Code)" });
     const r3 = await runDoctor(nonRoot.sshPath, "off");
     expect(r3.code).toBe(0);
     expect(r3.stdout).not.toContain("remote user:");
@@ -526,7 +527,7 @@ describe("doctor", () => {
   });
 
   test("a missing daemon blocks Claude by default and --daemon overrides off", async () => {
-    const missing = makeMockSsh("no-service", { claudeVersion: "2.1.341", logCmds: true });
+    const missing = makeMockSsh("no-service", { claudeVersion: cli.cc.tested, logCmds: true });
     for (const mode of ["default", "force"] as const) {
       const result = await runDoctor(missing.sshPath, mode);
       expect(result.code).toBe(1);
@@ -542,7 +543,7 @@ describe("doctor", () => {
     const broken = makeMockSsh("doctor-attach-error", {
       uid: 1000,
       daemonVersion: "0.1.0 (protocol 2)",
-      claudeVersion: "2.1.248 (Claude Code)",
+      claudeVersion: cli.cc.tested + " (Claude Code)",
       logCmds: true,
     });
     const result = await runDoctor(broken.sshPath);

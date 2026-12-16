@@ -1,5 +1,5 @@
 import pkg from "../package.json";
-import { linkState } from "./connections";
+import { linkMetrics, linkState, type Activity } from "./connections";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -8,7 +8,7 @@ import { boundWorker } from "./registry";
 import { createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, quote, REMOTE_PATH, type ServerMsg, type SpawnSpec } from "./wire";
 
 type Listener = (event: "exit" | "error", listener: (...args: any[]) => void) => unknown;
-export type DrainWhenIdle = (idle: () => boolean, close: () => void) => void;
+export type DrainWhenIdle = (idle: () => boolean, close: () => void, activity?: () => Activity) => void;
 export type SpawnLike = {
   drainWhenIdle?: DrainWhenIdle;
   stdin: Writable | null; stdout: Readable | null;
@@ -16,11 +16,11 @@ export type SpawnLike = {
   kill(signal: NodeJS.Signals): boolean;
   on: Listener; once: Listener; off: Listener;
   sendLine?: (line: string) => void;
-  onLine?: (cb: (line: string) => void, onFlush: () => void, onEnd: () => void) => void;
+  onLine?: (cb: (line: string) => void, onFlush: () => Writable | undefined, onEnd: () => void) => void;
 };
 
 export type ChannelOptions = {
-  ssh: string[]; workerHost?: string; spawn: SpawnSpec; signal?: AbortSignal; steal?: boolean;
+  ssh: string[]; workerHost?: string; secondary?: boolean; spawn: SpawnSpec; signal?: AbortSignal; steal?: boolean;
   remoteCommand?: string; killCommand?: (id: string) => string; onReject?: () => void;
 };
 
@@ -35,7 +35,8 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   const steal = opts.steal ?? (Bun.env.CLI_REMOTE_STEAL === "1" || Bun.env.CLI_REMOTE_STEAL === "true");
   const dataMaxBytes = Math.max(Number(Bun.env.CLI_REMOTE_SPOOL_BYTES) || 0, DEFAULT_SPOOL_BYTES);
   const stdin = new PassThrough(), stdout = new PassThrough(), events = new EventEmitter();
-  const inQueue: { seq: number; line: string }[] = [];
+  const track = opts.workerHost && !opts.secondary;
+  const inQueue = new Map<number, string>();
   let lastOut = 0, nextIn = 0, attempt = 0, connectedOnce = false, attempted = false, ready = false, finished = false, killed = false;
   let exitCode: number | null = null, signalCode: NodeJS.Signals | null = null, chunkOut = "";
   let child: ChildProcess | undefined, reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -58,26 +59,44 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     const output = child?.stdin;
     if (!ready || !output?.writable || output.writableNeedDrain) return;
     while (sent < nextIn) {
-      const entry = inQueue[sent - acknowledged]!;
-      sent = entry.seq;
-      if (!output.write(encodeMsg({ type: "in", seq: sent, line: entry.line }))) {
+      const line = inQueue.get(++sent)!;
+      if (!output.write(encodeMsg({ type: "in", seq: sent, line }))) {
         output.once("drain", () => { if (child?.stdin === output) flushInput(); });
         break;
       }
     }
   };
-  let drain: { idle: () => boolean; close: () => void } | undefined;
+  let drain: { idle: () => boolean; close: () => void; activity?: () => Activity } | undefined;
   let drainTimer: ReturnType<typeof setInterval> | undefined;
+  let lastContact: number | undefined, replayBytes: number | undefined, lingerMs: number | undefined;
+  let lastActivity: Activity | undefined, sample: ReturnType<typeof setTimeout> | undefined;
+  // Coalesce a burst of frames. No heartbeat, file polling or model calls while idle.
+  const report = () => {
+    clearTimeout(sample);
+    sample = undefined;
+    if (!track || finished) return;
+    const activity = drain?.activity?.();
+    if (activity && activity !== lastActivity && ready && child?.stdin?.writable && !child.stdin.writableNeedDrain) {
+      const output = child.stdin;
+      if (!output.write(encodeMsg({ type: "activity", value: activity }))) output.once("drain", flushInput);
+      lastActivity = activity;
+    }
+    linkMetrics({ lastContact, replayBytes, lingerMs, pendingInputs: inQueue.size, activity, reloadPending: !!drainTimer });
+  };
+  const changed = () => {
+    if (track && !sample && !finished) sample = setTimeout(report, 250).unref();
+  };
   const cancelDrain = () => {
     clearInterval(drainTimer);
     drainTimer = undefined;
   };
   const canDrain = () => Boolean(drainTimer && ready && !finished && child?.stdin?.writable &&
-    child.stdout?.readable && !inQueue.length);
+    child.stdout?.readable && !inQueue.size);
   // Only poll local adapter state while an update is pending. Give the
   // adapter time to finish forwarding the final reply and saving history.
   const requestDrain = () => {
     if (drainTimer) return;
+    changed();
     let idle = false;
     drainTimer = setInterval(() => {
       if (!canDrain() || !drain?.idle()) {
@@ -92,15 +111,20 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   };
   const ack = (seq: number) => {
     if (!Number.isSafeInteger(seq) || seq < acknowledged || seq > sent) return false;
-    acknowledged = seq;
-    while (inQueue.length && inQueue[0]!.seq <= seq) queued -= Buffer.byteLength(inQueue.shift()!.line);
+    while (acknowledged < seq) {
+      const key = ++acknowledged;
+      queued -= Buffer.byteLength(inQueue.get(key)!) + 1;
+      inQueue.delete(key);
+    }
+    if (stdin.isPaused() && queued < dataMaxBytes / 4) stdin.resume();
     return true;
   };
   const finish = (code: number | null, signal: NodeJS.Signals | null = null, err?: Error) => {
     if (finished) return;
     finished = true;
+    clearTimeout(sample);
     cancelDrain();
-    if (opts.workerHost) linkState((err && !killed) || code ? "failed" : "closed");
+    if (track) linkState((err && !killed) || code ? "failed" : "closed");
     ready = false;
     clearTimeout(reconnectTimer);
     opts.signal?.removeEventListener("abort", onAbort);
@@ -135,10 +159,11 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   };
   const pushIn = (line: string) => {
     if (finished) return;
-    queued += Buffer.byteLength(line);
+    queued += Buffer.byteLength(line) + 1;
     if (queued > dataMaxBytes) return void stop("SIGTERM", new Error("daemon input queue full"));
-    const entry = { seq: ++nextIn, line };
-    inQueue.push(entry);
+    inQueue.set(++nextIn, line);
+    if (queued >= dataMaxBytes / 2) stdin.pause();
+    changed();
     flushInput();
   };
   const stdinParser = createLineParser(pushIn, undefined, Infinity);
@@ -168,6 +193,9 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     const reject = (msg: string, code: number) => {
       console.error(`cli-remote: ${msg}`);
       if (!connectedOnce) opts.onReject?.();
+      if (track) linkState("failed", 0, /replay|gap|missing final/.test(msg) ? "replay" :
+        msg.includes("identity") ? "identity" : msg.includes("session busy") ? "busy" :
+        msg.includes("session gone") ? "gone" : msg.includes("refused") ? "refused" : "protocol");
       detach();
       killIfAlive(proc);
       finish(code, null);
@@ -196,9 +224,12 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
         if (m.type === "replayed") {
           if (ready || m.out !== lastOut) return reject("incomplete daemon replay", 1);
           ready = true;
+          lingerMs = m.lingerMs;
+          replayBytes = m.bytes;
+          lastActivity = undefined;
           attempt = 0;
           sent = acknowledged;
-          if (opts.workerHost && (resumed || opts.spawn.argv[0] === "claude")) linkState("connected");
+          if (track && (resumed || opts.spawn.argv[0] === "claude")) linkState("connected");
           flushInput();
           return;
         }
@@ -208,6 +239,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
         if (msg.type === "out") {
           if (msg.seq !== lastOut + 1 || typeof msg.line !== "string") return reject("gap in daemon output", 1);
           lastOut = msg.seq;
+          if (msg.bytes != null) replayBytes = msg.bytes;
           sink.line(msg.line);
         } else if (msg.type === "ack_in") {
           if (!ack(msg.seq)) return reject("invalid daemon acknowledgement", 1);
@@ -230,10 +262,13 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
       detach();
       if (err && !connectedOnce && (err as NodeJS.ErrnoException).code === "ENOENT") return finish(null, null, err);
       const delay = Math.min(3000, 500 * 2 ** attempt++) * (0.75 + Math.random() / 2);
-      if (opts.workerHost) linkState(connectedOnce ? "reconnecting" : "connecting", attempt);
+      if (track) {
+        report();
+        linkState(connectedOnce ? "reconnecting" : "connecting", attempt, proc.exitCode === 255 ? "ssh" : "transport");
+      }
       reconnectTimer = setTimeout(connect, delay);
     };
-    proc.stdout!.on("data", (c: Buffer) => { parser.push(c); sink.flush(); });
+    proc.stdout!.on("data", (c: Buffer) => { lastContact = Date.now(); parser.push(c); sink.flush(); changed(); });
     proc.on("error", onEnd).on("close", () => onEnd());
   };
 
@@ -245,9 +280,17 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     get killed() { return killed; }, get exitCode() { return exitCode; }, get signalCode() { return signalCode; },
     kill: (signal) => stop(signal),
     canDrain,
-    drainWhenIdle: (idle, close) => { drain = { idle, close }; },
+    drainWhenIdle: (idle, close, activity) => { drain = { idle, close, activity }; changed(); },
     on: (e, l) => events.on(e, l), once: (e, l) => events.once(e, l), off: (e, l) => events.off(e, l),
     sendLine: pushIn,
-    onLine: (line, flush, end) => { sink = { line, flush, end }; },
+    onLine: (line, flush, end) => {
+      sink = { line, end, flush: () => {
+        const blocked = flush(), source = child?.stdout;
+        if (blocked && source) {
+          source.pause();
+          blocked.once("drain", () => source.resume());
+        }
+      } };
+    },
   };
 }

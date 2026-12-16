@@ -25,7 +25,7 @@
 1. 只维护本项目源码。保留 MIT 版权声明。按 `docs/upstream.md` 比较新旧上游提交，记录采纳的改动和测试。不要将 cc-remote 恢复为依赖、子模块、嵌套检出或外部程序。
 2. 入口在 `src/main.ts`。共享代码在 `src/adapter.ts`、`platform.ts`、`wire.ts`、`ssh.ts`、`mcp/`、`channel.ts`、`daemon*.ts` 和 `spool.ts`。修改重连逻辑时同时验证四个后端。不得在重连时重新创建已确认的实例、跳过消息序号或重发已确认的输入。
 3. Claude 由 `src/claude/server.ts` 通过 `setQueryOptionsTransform` 注册 `options.ts` 的 `remote`。保留文件与 Shell 工具替换、路径映射、权限、MCP 和会话镜像行为。根目录 `patches/` 中对 `claude-agent-acp@0.118.0` 的补丁由 Bun 应用。待上游提供等价的查询转换和权限语义后再移除。升级时核对 `test/claude/probe.test.ts` 和端到端审批。
-4. Codex 通过 `CODEX_PATH` 包装启动，在中心机运行 `codex app-server`，工作机运行 `codex exec-server`。区分客户端 ACP、App Server JSON-RPC 和执行通道。`codex exec` 是非交互任务入口。注册并检查执行环境后再开始任务，恢复后也要验证每一轮的目标环境。MCP 命令、环境变量和原服务凭据留在工作机。守护模式通过 `src/relay.ts` 同时保持 RPC、执行和 MCP 连接。
+4. Codex 通过 `CODEX_PATH` 包装启动，在中心机运行 `codex app-server`，工作机运行 `codex exec-server`。区分客户端 ACP、App Server JSON-RPC 和执行通道。`codex exec` 是非交互任务入口。注册并检查执行环境后再开始任务，恢复后也要验证每一轮的目标环境。MCP 命令、环境变量和原服务凭据留在工作机。Codex 默认使用守护模式。仅显式 `--direct` 或 `CLI_REMOTE_DAEMON=off` 使用 SSH 反向转发。守护模式通过 `src/relay.ts` 同时保持 RPC、执行和 MCP 连接。
 5. Grok 由 `src/worker-acp/server.ts` 使用官方 ACP SDK 和工作机 MCP，`src/grok/policy.ts` 在中心机处理 PreToolUse。先验证新建、审批、取消与恢复，再验证读写、命令和工具的实际执行主机。仅通过 SSH 转发 ACP 标准输入输出不能证明执行已迁至工作机。
 6. DSH 复用 `src/worker-acp/server.ts`。中心机通过 `src/dsh/profile.ts` 检查合并配置，工作机只接受账号通道的模型。不得回退 API Key 或中心机项目工具。恢复使用 `session/resume`，验证方法见 [DSH 接入](docs/dsh.md)。
 

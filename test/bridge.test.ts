@@ -131,13 +131,16 @@ test("Codex drains only after the last turn, RPC and approval are settled", () =
   receive({ id: 2, result: { turn } });
   expect(bridge.idle).toBeFalse();
   receive({ method: "turn/started", params: { threadId, turn } });
+  expect(bridge.activity).toBe("running");
   receive({ id: 3, method: "item/commandExecution/requestApproval", params: { threadId } });
+  expect(bridge.activity).toBe("approval");
   send({ id: 3, method: "turn/interrupt", params: { threadId } });
   receive({ id: 3, result: {} });
   expect(bridge.idle).toBeFalse();
   receive({ method: "turn/completed", params: { threadId, turn } });
   expect(bridge.idle).toBeFalse();
   send({ id: 3, result: { decision: "decline" } });
+  expect(bridge.activity).toBe("idle");
   expect(bridge.idle).toBeTrue();
 
   send({ id: 4, method: "turn/start", params: { threadId } });

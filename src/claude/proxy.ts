@@ -17,6 +17,7 @@ import { PassThrough } from "node:stream";
 import { stableHash } from "stable-hash";
 import { EDITS, LOCAL, PREFIX, READS, strip } from "./names";
 import { SHELL } from "../platform";
+import { directActivity } from "../connections";
 import { projectKey, projectsDir } from "./sessions";
 import { hasRunningCommands, type NotebookCellResult, type StashedResult, type ToolStash } from "./tools";
 import { createLineParser } from "../wire";
@@ -437,26 +438,40 @@ export function rewriter(s: Session, stash?: ToolStash) {
     payload!.updatedPermissions = updates.filter((u) => u.type !== "addDirectories" && (!("rules" in u) || u.rules.length > 0));
     return JSON.stringify(m);
   }
-  return { outbound, inbound, idle };
+  const activity = (): import("../connections").Activity => approvals.size ? "approval" : idle() ? "idle" : "running";
+  return { outbound, inbound, idle, activity };
 }
 
 /** Wraps the ssh process so the SDK reads and writes through the rewriter. */
 export function proxy(child: SpawnLike, s: Session, stash?: ToolStash): SpawnedProcess {
-  const { outbound, inbound, idle } = rewriter(s, stash), stdin = new PassThrough(), stdout = new PassThrough();
-  child.drainWhenIdle?.(idle, () => child.kill("SIGTERM"));
+  const { outbound, inbound, idle, activity } = rewriter(s, stash), stdin = new PassThrough(), stdout = new PassThrough();
+  child.drainWhenIdle?.(idle, () => child.kill("SIGTERM"), activity);
+  const sample = child.drainWhenIdle ? undefined : directActivity(activity);
   const toClaude = child.sendLine ?? ((line: string) => { if (child.stdin!.writable) child.stdin!.write(`${line}\n`); });
   child.stdin!.on("error", () => {});
 
-  const inParser = createLineParser((line) => toClaude(inbound(line)), undefined, Infinity);
+  const inParser = createLineParser((line) => { toClaude(inbound(line)); sample?.(false); }, undefined, Infinity);
   stdin.on("data", inParser.push).on("end", () => { inParser.flush(); if (!child.sendLine) child.stdin!.end(); });
 
   let outBuf = "";
-  const flushOut = () => { if (outBuf) { stdout.write(outBuf); outBuf = ""; } };
+  const flushOut = () => {
+    if (!outBuf) return;
+    const written = stdout.write(outBuf);
+    outBuf = "";
+    if (!written) return stdout;
+  };
   const onOutLine = (line: string) => { const out = outbound(line, toClaude); if (out !== null) outBuf += `${out}\n`; };
   if (child.onLine) child.onLine(onOutLine, flushOut, () => { flushOut(); stdout.end(); });
   else {
     const outParser = createLineParser(onOutLine, undefined, Infinity);
-    child.stdout!.on("data", (c: Buffer) => { outParser.push(c); flushOut(); })
+    child.stdout!.on("data", (c: Buffer) => {
+      outParser.push(c);
+      sample?.(true);
+      if (flushOut()) {
+        child.stdout!.pause();
+        stdout.once("drain", () => child.stdout!.resume());
+      }
+    })
       .on("end", () => { outParser.flush(); flushOut(); stdout.end(); });
   }
   return {

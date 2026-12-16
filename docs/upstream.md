@@ -128,3 +128,9 @@ Claude Code 验证基线从 2.1.347 前移到 [2.1.348](https://github.com/anthr
 ### Paseo v1.1.12
 
 更新到 [Paseo SDK 0.21.5](https://github.com/getpaseo/paseo/releases/tag/v0.21.5)。保留按工作目录启动与配置更新测试。连接诊断字段全部可选，旧工作机仍可展示传输状态。使用 npm ci、类型检查和 48 项插件测试验证。尚未验收真实桌面和移动端 UI。
+
+### CLI v0.2.0
+
+- Codex 改为默认守护模式，显式直连使用 `--direct`。旧启动器会在选择新版前解析参数。核对 [v0.1.12](https://github.com/wadaxiyang/cli-remote/releases/download/v0.1.12/release.json)、[v0.1.13](https://github.com/wadaxiyang/cli-remote/releases/download/v0.1.13/release.json)、[v0.1.14](https://github.com/wadaxiyang/cli-remote/releases/download/v0.1.14/release.json) 的 Ed25519 签名和版本后，将两个架构的未压缩摘要加入旧启动器清单。三个版本都能传递已签名的激活清单。
+- 扫描跳过落后于实测基线的版本。单一来源失败时保留其他结果，所有来源失败时检查返回非零。实跑发现 Claude Agent SDK 0.3.348 与当前适配器的 0.3.347 精确依赖不符，Codex 0.178.0 超出 `^0.177.4`，两者保留原锁定值。
+- 诊断中 Claude Code 的 `tested` 与 `recommended` 分别记录。已签名的推荐不会覆盖 Lite 的 Claude 实测结论。

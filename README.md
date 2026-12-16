@@ -36,6 +36,8 @@ export PATH="$HOME/.local/bin:$PATH"
 
 > 工作机无法访问 GitHub 时，可[离线安装](docs/distribution.md#部署)。开发者也可以[从源码构建](#从源码构建)。
 
+两端安装后，可分别运行 `cli-remote init` 打开交互向导。工作机先检查 SSH、中心机 ID、守护进程和厂商版本，确认后才绑定。默认按需安装 Codex 执行包，可选生成 Zed 配置片段。脚本请用下方显式命令。
+
 ### 2. 在中心机登录并初始化
 
 只需安装和登录要使用的官方 CLI。确保中心机的用户服务和非交互 SSH 都能找到它。
@@ -77,11 +79,11 @@ cli-remote init worker --host devbox
 
 | 后端 | 检查连接 | ACP 客户端启动命令 |
 | --- | --- | --- |
-| Codex，支持断线重连 | `cli-remote codex --daemon doctor` | `cli-remote codex --daemon` |
+| Codex，默认守护模式，支持断线重连 | `cli-remote codex doctor` | `cli-remote codex` |
 | Claude Code，默认支持重连 | `cli-remote cc doctor` | `cli-remote cc` |
 | [Grok Build](docs/grok.md)，使用守护进程 | `cli-remote grok doctor` | `cli-remote grok` |
 | [DeepSeek Harness](docs/dsh.md)，使用账号登录 | `cli-remote dsh doctor` | `cli-remote dsh` |
-| Codex，使用 SSH 反向转发 | `cli-remote codex doctor` | `cli-remote codex` |
+| Codex，使用 SSH 反向转发 | `cli-remote codex --direct doctor` | `cli-remote codex --direct` |
 
 使用 `--lazy` 且尚未安装 Codex 时，检查会提示 `worker runtime: missing`。首次启动 Codex 后请重新检查。
 
@@ -141,7 +143,7 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
     "Codex (remote)": {
       "type": "custom",
       "command": "cli-remote",
-      "args": ["codex", "--daemon"]
+      "args": ["codex"]
     },
     "Claude Code (remote)": {
       "type": "custom",

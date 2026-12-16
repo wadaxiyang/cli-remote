@@ -13,7 +13,9 @@ Codex CLI 实验版已可从源码启动，见 [README](../README.md)。Claude C
 
 从项目根目录运行 `cli-remote codex --host A`。这是 ACP 入口，原生 Codex TUI 的审批和会话行为需要单独验证。B 不需要登录。独立版启动 ACP 前验证本机执行包，缺失或损坏时按 A 选定的版本从 npm 下载，失败后由 A 通过 SSH 提供，源码版直接定位 `node_modules` 中的原生执行器。两种方式都用当前程序启动内置的 `codex-acp`，通过 `CODEX_PATH` 连接本项目包装程序。详见[发行与更新](distribution.md)。
 
-## 默认直连模式
+## 显式直连模式
+
+v0.2.0 默认采用[守护模式](#守护模式)。以下反向转发仅用于 `cli-remote codex --direct` 或 `CLI_REMOTE_DAEMON=off`。
 
 ```text
 工作机 B                                         中心机 A
@@ -50,7 +52,7 @@ B 上的 shell、工作区和工具链
 
 ## 守护模式
 
-`cli-remote init center` 在 A 安装 `cli-remoted` 包装脚本。A 首次收到工作机的 SSH 请求时按需缓存对应架构的执行包，也可[离线预下载](distribution.md#离线预下载)。B 使用 `codex --daemon` 或 `CLI_REMOTE_DAEMON=on`。守护模式无需 `ssh -R`。不能连接到守护进程时会报告失败，不会改在 A 执行项目命令。
+`cli-remote init center` 在 A 安装 `cli-remoted` 包装脚本。A 首次收到工作机的 SSH 请求时按需缓存对应架构的执行包，也可[离线预下载](distribution.md#离线预下载)。B 默认使用 `cli-remote codex`。显式 `--daemon` 优先于环境变量，不能与 `--direct` 同时使用。守护模式无需 `ssh -R`。不能连接到守护进程时会报告失败，不会改在 A 执行项目命令。
 
 1. `src/channel.ts` 经 SSH 连接 `cli-remoted attach`。A 的守护进程通过用户专用 Unix 套接字接入，按实例启动 Codex 中继及其 App Server。B 继续持有执行器和 MCP 网关。
 2. `src/relay.ts` 在 A 维持两个回环监听端口。App Server 的标准输入输出、执行器 WebSocket 和 MCP HTTP 连接分开编号，通过同一条通道发送。B 只允许连接到本实例的两个工作机端口。

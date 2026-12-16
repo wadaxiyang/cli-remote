@@ -96,7 +96,7 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 };
 
 type Instance = {
-  drain?: boolean; replaying?: boolean;
+  drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number;
   state: "running" | "detached" | "exited";
@@ -146,6 +146,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   };
   const detachInst = (inst: Instance) => {
     inst.state = "detached";
+    inst.detachedAt = Date.now();
     logEvent("channel", "detached");
     setLinger(inst, () => stopInstance(inst));
   };
@@ -223,7 +224,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
       }
       const client = inst.client;
       if (client && !inst.replaying) {
-        send(client, batch.map((line, i) => encodeMsg({ type: "out", seq: firstSeq + i, line })).join(""));
+        send(client, batch.map((line, i) => encodeMsg({ type: "out", seq: firstSeq + i, line, bytes: inst.bytes })).join(""));
         if (client.writableNeedDrain && !child.stdout!.isPaused()) {
           child.stdout!.pause();
           client.once("drain", () => { if (inst.client === client) child.stdout!.resume(); });
@@ -274,6 +275,10 @@ export async function serve(dir = daemonDir()): Promise<void> {
       if (attached) {
         const msg = req as ClientMsg;
         if (msg.type === "close") return void stopInstance(attached);
+        if (msg.type === "activity" && ["idle", "running", "approval"].includes(msg.value)) {
+          attached.activity = msg.value;
+          return;
+        }
         if (msg.type !== "in") return;
         if (attached.replaying) return fail("refused", "input before replay completed");
         if (!Number.isInteger(msg.seq) || msg.seq <= 0 || typeof msg.line !== "string") return fail("refused", "invalid in message");
@@ -311,9 +316,9 @@ export async function serve(dir = daemonDir()): Promise<void> {
       }
       if (req.version || req.status) {
         return endJson(req.status ? {
-          ...info, reloadPending,
-          instances: [...instances.values()].map(({ id, workerId, state, child, cwd, started, baseSeq, outSeq, inSeq, bytes }): InstanceInfo =>
-            ({ id, workerId, state, pid: child.pid, cwd, started, baseSeq, outSeq, inSeq, bytes })),
+          ...info, reloadPending, queries, closing, lingerMs,
+          instances: [...instances.values()].map(({ id, workerId, state, child, cwd, started, baseSeq, outSeq, inSeq, bytes, activity, detachedAt }): InstanceInfo =>
+            ({ id, workerId, state, pid: child.pid, cwd, started, baseSeq, outSeq, inSeq, bytes, activity, detachedAt })),
         } : info);
       }
       if (typeof req.kill === "string") {
@@ -364,6 +369,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
       attached = inst;
       if (inst.state !== "exited") inst.state = "running";
       inst.client = socket;
+      inst.detachedAt = undefined;
       // A control message, never part of the vendor stream or replay cursor.
       // Notify reconnecting workers only after replaying their missed output.
       inst.drain = req.drain === true;

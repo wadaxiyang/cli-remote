@@ -61,7 +61,7 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
   });
   worker.stdout.resume();
   const mcp = mcpGateway(signal);
-  if (process.env.CLI_REMOTE_DAEMON === "on") {
+  if (process.env.CLI_REMOTE_DAEMON !== "off") {
     const { connectRelay } = await import("../relay");
     const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port }, signal, fail);
     return {

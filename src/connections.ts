@@ -6,11 +6,20 @@ import pkg from "../package.json";
 import { atomicWrite, mkdir } from "./distribution/files";
 import { home, nodeId } from "./platform";
 import { backends, type Backend } from "./backends";
-import { validHost } from "./machine";
+import { knownCenter, validHost } from "./machine";
 
 // One record per ACP process. Only the local adapter and its transport children
 // share the key. Never store protocol frames, native session IDs or SSH argv.
 const record = z.object({
+  activity: z.enum(["idle", "running", "approval"]).optional(),
+  reason: z.enum(["ssh", "transport", "replay", "busy", "gone", "refused", "protocol", "identity", "timeout"]).optional(),
+  lastContact: z.number().int().nonnegative().optional(),
+  reconnectSince: z.number().int().nonnegative().optional(),
+  pendingInputs: z.number().int().nonnegative().optional(),
+  replayBytes: z.number().int().nonnegative().optional(),
+  lingerMs: z.number().int().nonnegative().optional(),
+  reloadPending: z.boolean().optional(),
+  centerId: z.uuidv4().optional(),
   id: z.uuidv4(), backend: z.enum(backends), host: z.string(),
   workerId: z.uuidv4(), project: z.string(), version: z.string(),
   agentId: z.string().max(160).optional(), workspaceId: z.string().max(256).optional(),
@@ -40,7 +49,7 @@ export function beginConnection(backend: Backend, host: string, daemon: boolean)
     const start = processStart(process.pid);
     if (!start) return;
     const id = randomUUID(), now = Date.now();
-    const row = record.parse({ id, backend, host, workerId: nodeId(), project: project(), version: pkg.version,
+    const row = record.parse({ id, backend, host, centerId: process.env.CLI_REMOTE_CENTER_ID, workerId: nodeId(), project: project(), version: pkg.version,
       agentId: process.env.PASEO_AGENT_ID, workspaceId: process.env.PASEO_WORKSPACE_ID,
       transport: daemon ? "daemon" : "ssh", state: "connecting", started: now, changed: now,
       attempts: 0, pid: process.pid, start });
@@ -58,7 +67,34 @@ export function beginConnection(backend: Backend, host: string, daemon: boolean)
   } catch { /* Diagnostics must not interrupt an ACP session. */ }
 }
 
-export function linkState(state: RecordData["state"], attempts = 0) {
+type Metrics = Pick<RecordData, "activity" | "lastContact" | "pendingInputs" | "replayBytes" | "lingerMs" | "reason" | "reloadPending">;
+export type Activity = NonNullable<RecordData["activity"]>;
+
+export function linkMetrics(metrics: Metrics) {
+  const id = process.env.CLI_REMOTE_LINK_ID;
+  if (!id || !z.uuidv4().safeParse(id).success) return;
+  try {
+    const row = read(id);
+    if (row.state !== "failed" && row.state !== "closed" && processStart(row.pid) === row.start)
+      write(record.parse({ ...row, ...metrics }));
+  } catch { /* Diagnostics never interrupt a session. */ }
+}
+
+// Direct SSH has no replay buffer. Sample traffic without adding any probes.
+export function directActivity(activity: () => Activity) {
+  let sample: ReturnType<typeof setTimeout> | undefined;
+  let lastContact: number | undefined;
+  return (received: boolean) => {
+    if (!process.env.CLI_REMOTE_LINK_ID) return;
+    if (received) lastContact = Date.now();
+    sample ??= setTimeout(() => {
+      sample = undefined;
+      linkMetrics({ activity: activity(), ...(lastContact ? { lastContact } : {}) });
+    }, 250).unref();
+  };
+}
+
+export function linkState(state: RecordData["state"], attempts = 0, reason?: RecordData["reason"]) {
   const id = process.env.CLI_REMOTE_LINK_ID;
   if (!id || !z.uuidv4().safeParse(id).success) return;
   try {
@@ -66,7 +102,12 @@ export function linkState(state: RecordData["state"], attempts = 0) {
     if (row.state === "failed" || processStart(row.pid) !== row.start) return;
     if (state === "closed" && row.state === "reconnecting") state = "failed";
     const reconnects = row.reconnects + Number(state === "connected" && row.state === "reconnecting");
-    write({ ...row, changed: Date.now(), state, reconnects, attempts: state === "failed" ? row.attempts : attempts });
+    const now = Date.now();
+    const reconnectSince = state === "reconnecting" ? row.reconnectSince ?? now : undefined;
+    write({ ...row, changed: now, state, reconnects, reconnectSince,
+      lastContact: state === "connected" ? now : row.lastContact,
+      reason: state === "connected" ? undefined : reason ?? row.reason,
+      attempts: state === "failed" ? row.attempts : attempts });
   } catch { /* Parent exited, or tracking unavailable */ }
 }
 
@@ -78,6 +119,8 @@ export function listConnections(host?: string) {
     try {
       const row = read(name.slice(0, -5));
       if (row.id + ".json" !== name || row.workerId !== worker || row.project !== scope || (host && host !== row.host)) return [];
+      const center = knownCenter(row.host);
+      if (center && row.centerId !== center) return [];
       if (processStart(row.pid) !== row.start) {
         if (row.state !== "failed" || Date.now() - row.changed > 300_000) {
           unlinkSync(file(row.id));
@@ -123,5 +166,17 @@ export function connections(args: string[]) {
   const rows = listConnections(host);
   if (json) console.log(JSON.stringify({ connections: rows }));
   else if (!rows.length) console.log("No connections for this project.");
-  else for (const row of rows) console.log(row.id, row.backend, row.host, row.transport, row.state, row.version);
+  else for (const row of rows) {
+    const detail = [row.activity, row.reason, row.reloadPending && "reload-pending",
+      row.lastContact && "last=" + new Date(row.lastContact).toISOString(),
+      row.pendingInputs != null && "pending=" + row.pendingInputs,
+      row.replayBytes != null && "replay=" + row.replayBytes + "B",
+      "reconnects=" + row.reconnects];
+    if (row.reconnectSince) {
+      const elapsed = Math.max(0, Date.now() - row.reconnectSince);
+      detail.push("retrying=" + Math.floor(elapsed / 1000) + "s");
+      if (row.lingerMs) detail.push("retention~" + Math.max(0, Math.ceil((row.lingerMs - elapsed) / 1000)) + "s");
+    }
+    console.log(row.id, row.backend, row.host, row.transport, row.state, row.version, ...detail.filter(Boolean));
+  }
 }

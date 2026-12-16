@@ -4,6 +4,7 @@
 // Through v0.1.10 the worker parses --mode only for Codex before selecting
 // the active build. v0.1.8 also lacks the DSH command.
 // Through v0.1.11 update and CLI_REMOTE_PIN dispatch predate strict version checks.
+// Through v0.1.14 the launcher handles init and rejects codex --direct before selection.
 // Digests are the uncompressed "files" entries in their signed release.json.
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
@@ -42,6 +43,12 @@ const oldLauncher = new Set([
   "c87b4509625915502321467e1c18f28e099b6d5b9bc528b920901f6729138ddd",
   "4138aa0ee43393da0e0f6cc9fc62ee61b2bd9d7116d9093685681b861fc3b52d",
   "59ab7309db409458d333b53ebc6477b6def85cbb4b66e4d22727277a51fc7ef2",
+  "1cd7eaf8c1955a1a59e8a46e4fac0152bf0f44842db5d8955630818c50b1c210",
+  "de84ff0e939db2c2ef817b32e82b6516a593fc7993d35c2c3ea784dc71174136",
+  "896e1e613e33b8dd5bf4d4d60803b408c8f9b2fb25a18566b9a936892cd7a629",
+  "7522a92576f7b1d636340564ca2121650e8ad1ab0047ee04d3e67554fd148d61",
+  "6faad23aaf507eca98db7c83c1a1be73f0e9ba972ed943b62b9c9749e54a5360",
+  "a0cc695bb5c07d9a871534c05406fef085f2e0a5ebee49ca1a03b15c9586efd3",
 ]);
 const launcher = join(home, ".local/bin/cli-remote");
 

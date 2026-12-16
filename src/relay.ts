@@ -154,10 +154,10 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
   } finally { stop(); }
 }
 
-export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, fail: (e: Error) => void, acp?: { backend: "grok" | "dsh"; cwd: string }) {
+export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, fail: (e: Error) => void, acp?: { backend: "grok" | "dsh"; cwd: string; secondary?: boolean }) {
   const key = randomBytes(32);
   const remote = channel({
-    ssh, workerHost: ssh.at(-1), signal, steal: false,
+    ssh, workerHost: ssh.at(-1), secondary: acp?.secondary, signal, steal: false,
     spawn: { argv: ["cli-remoted", (acp?.backend ?? "codex") + "-relay"], cwd: acp?.cwd ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
   });
   const stdin = new PassThrough(), stdout = new PassThrough();

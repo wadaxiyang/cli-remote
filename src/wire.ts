@@ -23,17 +23,19 @@ export type SpawnSpec = { argv: string[]; cwd: string; env: Record<string, strin
 export type ClientMsg =
   | { type: "hello"; centerId?: string; replay?: boolean; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean; drain?: boolean }
   | { type: "in"; seq: number; line: string }
+  | { type: "activity"; value: "idle" | "running" | "approval" }
   | { type: "close" };
 export type ServerMsg =
   | { type: "drain" }
   | { type: "replayed"; out: number; bytes: number; lingerMs: number }
   | { type: "ok"; protocol: number; in: number }
   | { type: "error"; code: "gone" | "busy" | "refused"; message: string }
-  | { type: "out"; seq: number; line: string }
+  | { type: "out"; seq: number; line: string; bytes?: number }
   | { type: "ack_in"; seq: number }
   | { type: "stderr"; text: string }
   | { type: "exit"; out: number; code: number | null; signal: NodeJS.Signals | null };
 export type InstanceInfo = {
+  activity?: "idle" | "running" | "approval"; detachedAt?: number;
   id: string; workerId?: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
   started: number; baseSeq: number; outSeq: number; inSeq: number; bytes: number;
 };

@@ -116,8 +116,10 @@ test("a failed lookup leaves unrelated candidates and compatible joint upgrades 
     "@agentclientprotocol/claude-agent-acp": "0.119.0", "@agentclientprotocol/codex-acp": "2.17.0", [sdk]: "2.16.0" };
   const result = await scan(async name => {
     if (name === cli.dsh.npm) throw new Error("offline");
+    if (name === "@getpaseo/cli") return "0.1.0";
     return pins[name];
   }, async () => ({ dependencies: { [sdk]: "2.16.0", [agent]: bundled[agent], [cli.codex.npm]: cli.codex.tested }, versions: {} }));
   expect(result.failures).toEqual([cli.dsh.npm]);
+  expect(result.notes.join(" ")).toContain("@getpaseo/cli latest 0.1.0 is behind");
   expect(result.matrix.map(item => item.group)).toEqual(["claude", "joint"]);
 });

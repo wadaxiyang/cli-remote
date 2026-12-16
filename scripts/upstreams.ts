@@ -106,8 +106,14 @@ export async function scan(lookup = latest, read = metadata) {
   const found: Versions = { ...upstreams };
   const failures: string[] = [], notes: string[] = [];
   results.forEach((r, i) => {
-    if (r.status === "fulfilled") found[names[i]] = valid(names[i], r.value);
-    else failures.push(names[i]);
+    const name = names[i];
+    if (r.status === "rejected") return void failures.push(name);
+    const candidate = valid(name, r.value);
+    if (!Object.hasOwn(sources, name) && Bun.semver.order(candidate, found[name]) < 0) {
+      notes.push(name + " latest " + candidate + " is behind the tested version " + found[name]);
+      return;
+    }
+    found[name] = candidate;
   });
   const rows = candidates(found);
   const matrix = rows.filter(row => !["claude-adapter", "codex", "acp"].includes(row.group));
@@ -183,6 +189,7 @@ if (import.meta.main) {
     const { matrix, notes, failures } = await scan();
     const summary = [...matrix.map(row => "- " + row.group + " · " + row.changes),
       ...notes.map(reason => "- " + reason), ...failures.map(name => "- Lookup failed · " + name)].join("\n") || "No upstream changes.";
+    if (failures.length === Object.keys(upstreams).length) process.exitCode = 1;
     if (failures.length) console.warn("::warning::Partial upstream scan: " + failures.join(", "));
     console.log(summary);
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,

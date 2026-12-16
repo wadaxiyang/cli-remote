@@ -4,6 +4,8 @@
 
 ## 连接中心机
 
+安装后在终端运行 `cli-remote init`。先在中心机选 1，登录需要使用的厂商 CLI。再在工作机选 2，输入 SSH 别名，核对中心机 ID 和守护进程状态。向导只检查版本，登录和项目执行位置需另外运行 `cli-remote doctor --backend <后端>` 验证。可以选择打印 Zed 的 `agent_servers` 片段，已有配置不会被覆盖。向导默认延迟安装 Codex，非交互的 `init worker` 默认立即安装。回车跳过最后确认或按 Ctrl+C 可取消绑定。
+
 工作机是启动 `cli-remote` 并持有项目的主机。若通过 [Paseo](https://github.com/getpaseo/paseo) 使用 ACP，工作机就是运行 Paseo Daemon 的主机。手机或桌面端可以只负责交互。
 
 建议在工作机的 `~/.ssh/config` 设置主机名、端口、用户、密钥与跳板机。下例将中心机命名为 `devbox`。
@@ -20,7 +22,7 @@ ssh -o BatchMode=yes devbox true
 cli-remote init worker --host devbox
 ```
 
-两条命令均应成功退出。只想临时连接另一台中心机时，使用 `cli-remote cc --host otherbox doctor`。要更换默认绑定，重新运行 `init worker`。同一中心机换别名后，重新绑定即可找回按中心机 ID 隔离的历史。原别名指向其他机器时会停止连接，请先核对 SSH 目标再显式绑定。
+两条命令均应成功退出。只想临时连接另一台中心机时，使用 `cli-remote cc --host otherbox doctor`。要更换默认绑定，重新运行 `init worker`。同一中心机换别名后，重新绑定即可找回按中心机 ID 隔离的历史。原别名指向其他机器时会停止连接，请先核对 SSH 目标再显式绑定。旧版只按主机名保存、无法核实中心机 ID 的历史保留在原目录，不会自动并入新会话列表。
 
 主机按以下顺序选取，前面的设置优先。
 
@@ -144,6 +146,8 @@ paseo provider models cli-remote-dsh --thinking
 
 选中 Agent 后，从 **Command Center** 打开 **cli-remote · 会话连接**。控制面板汇总本工作区内连接同一中心机的 Paseo 会话。这里显示的是工作机到中心机的实际传输状态。已连接的会话也可能正在等待用户输入。守护模式下，重连时显示尝试次数，恢复后保留成功重连次数。直接 SSH 会话断开后不会自动重连。
 
+守护连接会显示最近通信时间、空闲、执行中或等待审批，未确认输入数，以及中心机最近报告的回放缓存大小。缓存包含已收到的记录。断线期间的剩余保留时间从本地检测到断线时估算，实际时间以中心机为准。没有流量时不额外发送心跳。`reload-pending` 表示中心机在等待空闲重载，可在中心机运行 `cli-remote daemon status` 查看阻塞的实例、查询数和正在退出的进程数。
+
 也可在工作机项目目录查询，包括在其他 ACP 客户端中启动的连接。
 
 ```sh
@@ -152,7 +156,7 @@ cli-remote connections --host devbox --json
 cli-remote connections --json --watch
 ```
 
-`--watch` 先输出当前快照，再在变化时每行输出一个完整 JSON 对象。工作机按机器 ID、项目真实路径的摘要和可选的主机过滤记录。Paseo 额外核对工作区和 Agent ID。状态记录保存在 `~/.local/state/cli-remote/connections/`，不保存对话、凭据和厂商会话 ID。正常退出时移除记录。失败记录可见约 5 分钟，过期后在下次检查时清除。
+`--watch` 先输出当前快照，再在变化时每行输出一个完整 JSON 对象。工作机按中心机 ID、工作机 ID、项目真实路径的摘要和可选的主机过滤记录。Paseo 额外核对工作区和 Agent ID。状态记录保存在 `~/.local/state/cli-remote/connections/`，不保存对话、凭据和厂商会话 ID。正常退出时移除记录。失败记录可见约 5 分钟，过期后在下次检查时清除。
 
 v0.1.3 及更早的工作机没有连接状态接口。升级工作机 CLI 后重新打开会话，正在运行的旧进程不会补报状态。旧版诊断按可用能力显示汇总检查或基本结果。
 
@@ -285,13 +289,13 @@ cli-remote usage --refresh
 
 ```sh
 cli-remote cc doctor
-cli-remote codex --daemon doctor
+cli-remote codex doctor
 ```
 
 - **Claude Code** 默认由守护进程启动 ACP 会话、辅助命令和版本检查。服务不可用时会报错，`auto` 也不会回退到直连。
 - **DeepSeek Harness** 使用中心机 `dsh web` 登录的账号和官方 ACP，工作机工具遵循[会话权限](#会话权限)。详见[账号通道和恢复行为](dsh.md)。
 - **Grok Build** 始终通过守护模式运行，模型和历史由官方 CLI 管理，文件与命令通过 MCP 在工作机执行。详见 [Grok Build](grok.md)。
-- **Codex** 默认使用 SSH 反向转发，SSH 需要允许 `-R` 并保留端口分配提示。加 `--daemon` 或设置 `CLI_REMOTE_DAEMON=on` 即可启用守护模式，仅需 SSH 标准输入输出。
+- **Codex** 默认使用守护模式，断线时保持 RPC、执行和 MCP 通道。显式 `cli-remote codex --direct doctor` 或 `CLI_REMOTE_DAEMON=off` 使用 SSH 反向转发，需要允许 `-R` 并保留端口分配提示。`--daemon` 可覆盖环境变量，两个显式参数不能并用。
 
 重连要求两端进程仍在运行。中心机默认保留断开的实例 30 分钟，每个实例最多缓存 64 MiB 输出。超过期限、缺失回放数据、进程重启或直连模式中断时，请先检查工作区的实际更改，再加载历史会话。程序不会自动重发整轮提示词。
 
@@ -331,7 +335,7 @@ cli-remote cleanup --apply
 - **中心机**的 `doctor` 检查守护进程、官方 CLI 的版本、可用的账号订阅接口和已有的 Codex 包缓存。未缓存属于正常状态，校验失败时会提示使用 `prefetch` 修复。中心机不代替工作机测试沙箱。
 - **工作机**的 `doctor` 检查 SSH、中心机身份与守护进程，随后分别运行各后端的守护模式诊断。可以用 `--host` 临时指定中心机。请在项目目录运行。诊断使用本机已激活的程序，版本不一致时提示运行 `cli-remote update`。检查期间不下载或修复程序。Codex 执行包尚未安装时显示警告，执行环境、沙箱和完全访问均未测试。首次启动 Codex 后请重新检查。执行包损坏会报错，可启动 Codex 修复。已安装时实际测试工作机沙箱，Grok 和 DSH 会创建不发送提示词的诊断会话。账号检查会刷新额度，不会请求模型生成回答。
 - 工作机使用 `--backend cc|codex|grok|dsh` 可将版本、账号和执行检查限定到一个后端。`--codex-direct` 用于诊断 Codex SSH 反向转发，账号查询仍依赖中心机守护进程。
-- 有失败项时退出码为非零，其他可执行的检查仍会继续。订阅接口没有提供额度时显示警告。只安装了部分后端时，使用 `cli-remote cc doctor`、`cli-remote codex --daemon doctor`、`cli-remote grok doctor` 或 `cli-remote dsh doctor` 单独排查。
+- 有失败项时退出码为非零，其他可执行的检查仍会继续。订阅接口没有提供额度时显示警告。只安装了部分后端时，使用 `cli-remote cc doctor`、`cli-remote codex doctor`、`cli-remote grok doctor` 或 `cli-remote dsh doctor` 单独排查。
 - **日志**只读取当前用户在本机的 `~/.local/state/cli-remote/logs/`。默认显示最近 50 条，`--lines` 可选 1 到 1000。每条记录仅含 UTC 时间、版本、事件、结果和可选的错误类别。约 1 MiB 时轮换，保留上一份。不导入系统日志或厂商原始输出。
 - **清理**默认只预览。加 `--apply` 会删除不再使用的托管版本、未预留的 Codex 安装包，以及超过 7 天的废弃下载目录、断点文件、轮换日志和旧版程序。预览和执行均显示估算大小，JSON 字段为 `reclaimableBytes`。详见[磁盘清理](distribution.md#磁盘清理)。保留当前版、上一版、运行中程序、会话、机器配置和凭据。旧清单未声明 Codex 版本时保留相关缓存。中心机有活动实例、等待重连的实例或守护进程状态不明时跳过版本缓存清理。
 - 在 Linux 上还会检查本用户创建超过 60 秒的 Codex 执行端点。只有记录、启动时间、程序和端点路径匹配且原父进程已经离开时，才会向残留的 `exec-server` 发送终止信号。进程退出后可再次清理端点目录。不会按进程名批量结束程序。
@@ -342,9 +346,9 @@ cli-remote cleanup --apply
 
 | 状态 | 含义 |
 | --- | --- |
-| `verified` | 版本与本次发布的测试基线或中心机已验证的推荐一致。 |
+| `verified` | Claude Code 与本次发布的测试版本一致。其他后端也接受中心机已验证的推荐。 |
 | `compatible` | 版本不同，当前工作机的必要探测通过。尚未覆盖完整会话流程。 |
-| `untested` | 版本未知，或版本不同且尚未完成探测。只警告。 |
+| `untested` | 版本未知、Claude Code 偏离实测版本，或其他后端版本不同且尚未完成探测。只警告。 |
 | `incompatible` | 缺少 CLI、版本不满足要求，或必要协议能力未通过检查。 |
 
 - 本版仅以 Claude Code `2.1.348` 为验证基线。其他版本标记为未测试，不承诺向下兼容。工作机检查中心机守护进程能否启动 CLI，并通过 SDK 读取订阅。工具替换、审批和恢复由模拟模型回归测试覆盖。

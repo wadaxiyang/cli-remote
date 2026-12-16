@@ -26,12 +26,13 @@ for (const reconnect of [false, true]) test(reconnect
     PATH: binary ? "/usr/bin:/bin" : join(root, "node_modules/.bin") + ":" + process.env.PATH,
     CLI_REMOTE_HOST: process.env.CLI_REMOTE_TEST_SSH === "1" ? "127.0.0.1" : "fakehost",
     CLI_REMOTE_SSH: `"${import.meta.dir}/fakessh"`,
-    FAKE_HOST_HOME: host, CLI_REMOTE_DAEMON: reconnect ? "on" : "off",
+    FAKE_HOST_HOME: host, ...(reconnect ? {} : { CLI_REMOTE_DAEMON: "off" }),
   };
   const pidFile = join(dir, "ssh.pid");
   let interrupted: string | undefined;
   let reloaded: (() => Promise<void>) | undefined;
   let dropped: number | undefined;
+  let duringTurn: { workers: unknown[]; links: unknown[] } | undefined;
   const inputs: any[] = [];
   let onPrompt: (() => void) | undefined;
   const server = Bun.serve({
@@ -56,6 +57,13 @@ for (const reconnect of [false, true]) test(reconnect
         interrupted = connections(work, env)[0]?.state;
         reloaded = await requestReload(host);
         await Bun.sleep(3000); // worker reconnects during the silent turn
+      }
+      // Take the live snapshot while the model is still holding the turn.
+      // After the final reply the daemon can legitimately drain and exec
+      // before several signed CLI invocations have finished verifying Lite.
+      if (reconnect && (id === 1 || id === 4)) {
+        const status = Bun.spawnSync([...entry, "workers", "--json"], { cwd: host, env: { HOME: host, PATH: env.PATH } });
+        duringTurn = { workers: JSON.parse(status.stdout.toString()).workers, links: connections(work, env) };
       }
       const item = id === 6
         ? { type: "function_call", name: "exec_command", id: "fc_6", call_id: "c6",
@@ -122,7 +130,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       writeFileSync(wrapper, `#!/bin/sh\necho $$ > ${quote(pidFile)}\nexec ${env.CLI_REMOTE_SSH} "$@"\n`, { mode: 0o700 });
       env.CLI_REMOTE_SSH = wrapper;
     }
-    const args = ["codex", "doctor", ...(reconnect ? ["--daemon"] : [])];
+    const args = ["codex", "doctor", reconnect ? "--daemon" : "--direct"];
     if (binary) {
       mkdirSync(join(host, ".config/cli-remote"), { recursive: true });
       writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
@@ -189,6 +197,8 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       try {
         const init = await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
         expect(init.agentCapabilities.sessionCapabilities.fork).toBeUndefined();
+        expect(init.agentCapabilities.sessionCapabilities.rewind).toBeUndefined();
+        await expect(acp.call("_session/rewind")).rejects.toThrow("Unsupported session operation");
         expect(init.authMethods).toEqual([]);
         const params = { cwd: work, mcpServers: [{name: "fixture", command: process.execPath,
           args: ["--no-env-file", join(import.meta.dir, "worker-mcp.ts")], env: [{name:"FIXTURE_ID", value:"worker-only"}]}] };
@@ -202,16 +212,17 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
         }
         await acp.call("session/set_mode", { sessionId, modeId: "workspace-write" });
         const r = await acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "make a patch" }] });
-        expect(connections(work, env)).toMatchObject([{
+        expect(reconnect ? duringTurn?.links : connections(work, env)).toMatchObject([{
           agentId: "codex-agent", workspaceId: "test-workspace", backend: "codex",
           transport: reconnect ? "daemon" : "ssh", state: "connected", reconnects: approve && reconnect ? 1 : 0,
         }]);
         expect(connections(home, env)).toEqual([]);
         expect(connections(work, env, "wrong-host")).toEqual([]);
         if (reconnect) {
-          const status = Bun.spawnSync([...entry, "workers", "--json"], { cwd: host, env: { HOME: host, PATH: env.PATH } });
           const id = readFileSync(join(home, ".config/cli-remote/node-id"), "utf8").trim();
-          expect(JSON.parse(status.stdout.toString()).workers).toMatchObject([{ id, active: 1, detached: 0 }]);
+          expect(duringTurn?.workers).toMatchObject([{ id, active: 1, detached: 0 }]);
+          if (approve) expect(duringTurn?.links).toMatchObject([{ activity: "running", reloadPending: true }]);
+          duringTurn = undefined;
         }
         expect(acp.events).toContain("session/request_permission");
         expect(r.stopReason).toBe(approve ? "end_turn" : "cancelled");

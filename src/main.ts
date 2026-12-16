@@ -6,7 +6,8 @@ import pkg from "../package.json";
 import { home, standalone } from "./platform";
 import { machine, validHost } from "./machine";
 
-const usage = `Usage: cli-remote init center
+const usage = `Usage: cli-remote init  (interactive terminal)
+       cli-remote init center
        cli-remote init worker --host <host> [--lazy]
        cli-remote status [--json [--host <host>]]
        cli-remote doctor [--host <host>] [--backend cc|codex|grok|dsh] [--codex-direct] [--codex-mode <mode> | --full-access] [--json]
@@ -26,7 +27,7 @@ const usage = `Usage: cli-remote init center
        cli-remote usage [cc|codex|grok|dsh] [--host <host>] [--json] [--refresh]
        cli-remote dsh [--host <host>] [--daemon] [--mode <mode>] [doctor]
        cli-remote grok [--host <host>] [--daemon] [--mode <mode>] [doctor]
-       cli-remote codex [--host <host>] [--daemon] [--mode <mode> | --full-access] [doctor]
+       cli-remote codex [--host <host>] [--daemon | --direct] [--mode <mode> | --full-access] [doctor]
        cli-remote cc [--host <host>] [--daemon] [--mode <mode>] [doctor]
        cli-remote cc [--host <host>] --cli <claude arguments...>
        cli-remote update [--from <directory|https-url> | --rollback]
@@ -37,7 +38,7 @@ const usage = `Usage: cli-remote init center
 Run from the project directory. Default transport: ACP over stdio.
 "claude" is an alias for "cc". Claude ACP and doctor require cli-remoted by default.
 Set CLI_REMOTE_DAEMON=off for direct SSH diagnostics. cc --cli uses direct SSH.
-Grok requires cli-remoted. Codex defaults to SSH forwarding. Use --daemon or CLI_REMOTE_DAEMON=on to require cli-remoted.
+Grok and DSH require cli-remoted. Codex defaults to cli-remoted. Use codex --direct for SSH diagnostics.
 Grok and DSH modes: auto (default), manual, accept-edits, full-access. Restored sessions use their saved mode or auto.
 Claude modes: default, acceptEdits, plan, auto, bypassPermissions.
 Codex modes: read-only, workspace-write, agent (auto review), full-access.
@@ -145,13 +146,17 @@ async function main(args: string[]) {
   if (!cc && backend !== "codex" && backend !== "grok" && backend !== "dsh") fail(usage);
 
   let flag: string | undefined, permission: CodexMode | undefined;
-  let initial: string | undefined;
+  let initial: string | undefined, transport: "on" | "off" | undefined;
   let mode: "acp" | "doctor" | "shim" | "serve" = "acp";
   while (args.length) {
     const arg = args.shift()!;
     if (arg === "--host") flag = args.shift() || fail("--host requires a value");
     else if (arg.startsWith("--host=")) flag = arg.slice(7);
-    else if (arg === "--daemon") process.env.CLI_REMOTE_DAEMON = "on";
+    else if (arg === "--daemon" || (backend === "codex" && arg === "--direct")) {
+      const value = arg === "--daemon" ? "on" : "off";
+      if (transport && transport !== value) fail("--direct and --daemon are mutually exclusive");
+      process.env.CLI_REMOTE_DAEMON = transport = value;
+    }
     else if (backend === "codex" && (arg === "--mode" || arg === "--full-access")) {
       permission = parseMode(arg === "--full-access" ? "full-access" : args.shift(), permission);
     }
@@ -187,7 +192,7 @@ async function main(args: string[]) {
   }
   // Pin identity before selecting a history directory or starting an adapter.
   const direct = cc ? !(await import("./claude/ssh")).daemonEnabled()
-    : backend === "codex" && process.env.CLI_REMOTE_DAEMON !== "on";
+    : backend === "codex" && process.env.CLI_REMOTE_DAEMON === "off";
   if (mode === "acp") process.env.CLI_REMOTE_CENTER_ID = await (await import("./workers")).sessionCenter(target, cc);
   if (mode === "acp") (await import("./connections")).beginConnection(cc ? "cc" : backend, target, !direct);
   if (standalone && mode === "doctor" && backend === "codex") {

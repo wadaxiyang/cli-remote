@@ -13,6 +13,7 @@ const hostnameSchema = z.string().regex(/^[a-zA-Z0-9_.-]{1,255}$/);
 const version = z.string().max(64).regex(/^\d+\.\d+\.\d+([+-][\w.-]+)?$/);
 export const centerIdentity = z.object({
   role: z.literal("center"), protocol: z.number(), version,
+  versions: z.record(z.string(), z.object({ version: version.optional(), missing: z.boolean().optional() })).optional(),
   hostname: hostnameSchema.optional(), centerId: id.optional(), daemon: z.boolean().optional(),
 });
 const metadata = z.object({

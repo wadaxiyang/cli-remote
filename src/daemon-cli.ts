@@ -44,7 +44,8 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
     const role = machine()?.role ?? "unconfigured";
     const { localName, nodeId, decodeWorker, registerWorker, forgetWorker } = await import("./registry");
     const centerId = role === "center" ? nodeId() : undefined;
-    if (role === "center" && arg) {
+    const inspect = arg === "inspect" && argv.length === 2;
+    if (role === "center" && arg && !inspect) {
       if (arg === "register" && (argv.length === 3 || argv.length === 4)) {
         if (argv[3] && argv[3] !== centerId) throw new Error("center identity changed. Verify SSH and rebind explicitly");
         registerWorker(decodeWorker(argv[2]));
@@ -57,7 +58,8 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
     const { ask } = await import("./daemon");
     const daemon = role === "center" && await ask<{ protocol: number }>({ version: true })
       .then(info => info.protocol === PROTOCOL, () => false);
-    console.log(JSON.stringify({ role, protocol: PROTOCOL, version: pkg.version, hostname: localName(), centerId, daemon }));
+    const versions = daemon && inspect ? await ask({ versions: "all" }, undefined, 10000).catch(() => undefined) : undefined;
+    console.log(JSON.stringify({ role, versions, protocol: PROTOCOL, version: pkg.version, hostname: localName(), centerId, daemon }));
     return 0;
   }
   if (sub === "cc-catalog" || sub === "grok-catalog") {
@@ -137,11 +139,14 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
     return 0;
   }
   if (sub === "status") {
-    const s = await tryAsk<{ version: string; protocol: number; pid: number; instances: InstanceInfo[]; reloadPending?: boolean }>({ status: true }, console.log);
+    const s = await tryAsk<{ version: string; protocol: number; pid: number; instances: InstanceInfo[]; reloadPending?: boolean; queries?: number; closing?: number; lingerMs?: number }>({ status: true }, console.log);
     if (!s) return 1;
     console.log(`daemon: v${s.version} (protocol ${s.protocol}, pid ${s.pid}), ${s.instances.length} instance(s)`);
-    if (s.reloadPending) console.log("reload pending: waiting for tasks, queries or reconnecting clients");
-    for (const i of s.instances) console.log(`  ${i.id}  ${i.state}  pid=${i.pid ?? "-"}  lines=${i.baseSeq}..${i.outSeq}  bytes=${i.bytes}  ${i.cwd}`);
+    if (s.reloadPending) console.log("reload pending: instances=" + s.instances.length, "queries=" + (s.queries ?? 0), "closing=" + (s.closing ?? 0));
+    for (const i of s.instances) {
+      const ttl = i.detachedAt && s.lingerMs ? " retention=" + Math.max(0, Math.ceil((i.detachedAt + s.lingerMs - Date.now()) / 1000)) + "s" : "";
+      console.log(`  ${i.id}  ${i.state}  ${i.activity ?? "unknown"}${ttl}  pid=${i.pid ?? "-"}  lines=${i.baseSeq}..${i.outSeq}  bytes=${i.bytes}  ${i.cwd}`);
+    }
     return 0;
   }
   if (sub === "kill") {

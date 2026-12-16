@@ -1,6 +1,6 @@
 import { printInstructionCheck } from "../instructions";
 import type { CodexMode } from "./permissions";
-import { linkState } from "../connections";
+import { directActivity, linkState } from "../connections";
 import { category, logEvent } from "../logs";
 import pkg from "../../package.json";
 import { frames, type Frame } from "../wire";
@@ -16,7 +16,7 @@ export async function serve(host: string, doctor: boolean, permission?: CodexMod
   const stop = (error?: Error) => {
     if (controller.signal.aborted) return;
     if (error) {
-      if (!doctor) linkState("failed");
+      if (!doctor) linkState("failed", 0, error.message.endsWith("handshake timed out") ? "timeout" : undefined);
       logEvent("codex", "failed", category(error));
       console.error("cli-remote:", error.message);
     }
@@ -35,13 +35,13 @@ export async function serve(host: string, doctor: boolean, permission?: CodexMod
       frame => channel.ssh.stdin.write(JSON.stringify(frame) + "\n"),
       doctor ? report : frame => process.stdout.write(JSON.stringify(frame) + "\n"),
       stop, () => { if (!doctor) { clearTimeout(timer); linkState("connected"); } });
-    if (!doctor) channel.ssh.drainWhenIdle?.(() => bridge.idle, stop);
+    if (!doctor) channel.ssh.drainWhenIdle?.(() => bridge.idle, stop, () => bridge.activity);
     function report(frame: Frame) {
       if (frame.method) return;
       if (frame.error && frame.id !== 3) return stop(new Error("remote account check failed"));
       if (frame.id === 1) {
         console.log(`remote: ${frame.result.userAgent?.split(" ")[0] ?? "unknown"} via ${host}`);
-        console.log("transport:", process.env.CLI_REMOTE_DAEMON === "on" ? "cli-remoted" : "SSH forwarding");
+        console.log("transport:", process.env.CLI_REMOTE_DAEMON !== "off" ? "cli-remoted" : "SSH forwarding");
         console.log(`exec-server: authenticated, ${sessions.cwd}`);
         printInstructionCheck(sessions.cwd, "codex");
         bridge.fromClient({ id: 2, method: "account/read", params: { refreshToken: false } });
@@ -53,11 +53,12 @@ export async function serve(host: string, doctor: boolean, permission?: CodexMod
         try { checkPermissions(frame.error ? undefined : frame.result?.requirements, permission); stop(); } catch (e) { stop(e as Error); }
       }
     }
-    frames(channel.ssh.stdout, bridge.fromServer, stop);
+    const sample = !doctor && !channel.ssh.drainWhenIdle ? directActivity(() => bridge.activity) : undefined;
+    frames(channel.ssh.stdout, frame => { bridge.fromServer(frame); sample?.(true); }, stop);
     if (doctor) {
       bridge.fromClient({ id: 1, method: "initialize", params: { clientInfo: { name: "cli-remote", version: pkg.version } } });
     } else {
-      frames(process.stdin, bridge.fromClient, stop);
+      frames(process.stdin, frame => { bridge.fromClient(frame); sample?.(false); }, stop);
     }
   } catch (error) {
     stop(error as Error);

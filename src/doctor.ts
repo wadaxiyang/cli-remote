@@ -73,7 +73,7 @@ async function probe(backend: Backend, host: string, info: Version, direct: bool
   } catch (error) {
     const err = (error as { stderr?: string }).stderr ?? "";
     info.version = reportedVersion(backend, (error as { stdout?: string }).stdout ?? "") ??
-      parseVersion(err.match(/(?:codex|cc) (\d+\.\d+\.\d+(?:-[\w.-]+)?): (?:worker exec-server requires|requires Claude Code)/)?.[1]);
+      parseVersion(err.match(/codex (\d+\.\d+\.\d+(?:-[\w.-]+)?): worker exec-server requires/)?.[1]);
     if (/(?:Grok|DSH) requires compatible ACP|exec-server registration failed|work environment verification failed/.test(err)) {
       return ["fail", "required remote execution capabilities not confirmed", false];
     }
@@ -85,8 +85,8 @@ async function probe(backend: Backend, host: string, info: Version, direct: bool
     if (/bubblewrap missing/.test(err)) return ["fail", "bubblewrap missing. Reinstall the Codex runtime"];
     if (/loopback: Failed RTM_NEWADDR/i.test(err)) return ["fail", "worker sandbox blocked at loopback network setup (RTM_NEWADDR). Check AppArmor or container policy"];
     if (/AppArmor|user namespaces/i.test(err)) return ["fail", "worker sandbox blocked. Check AppArmor, user namespaces or container policy"];
-    if (/worker sandbox/.test(err)) return ["fail", "worker sandbox failed. Run cli-remote codex " + (direct ? "" : "--daemon ") + "doctor"];
-    return ["fail", "run cli-remote " + backend + (direct ? "" : " --daemon") + " doctor for details"];
+    if (/worker sandbox/.test(err)) return ["fail", "worker sandbox failed. Run cli-remote codex " + (direct ? "--direct " : "--daemon ") + "doctor"];
+    return ["fail", "run cli-remote " + backend + (direct ? " --direct" : " --daemon") + " doctor for details"];
   }
 }
 
@@ -184,7 +184,7 @@ export async function doctor(args: string[]) {
         const op = row.updateAvailable ? "update" : "install";
         add(b + " recommendation", "warn", row.recommended + " (" + source + "). Run cli-remote cli " + op + " " + b);
       }
-      if (row.action === "current" && result.status !== "incompatible") {
+      if (b !== "cc" && row.action === "current" && result.status !== "incompatible") {
         result.status = "verified";
         result.reason = "matches recommended version (" + source + ")";
       }

@@ -122,12 +122,13 @@ test("connection stream follows the exact worker, center and project, and forget
     await wait(() => rows.length === 1);
     expect(rows[0]).toEqual([]);
     owner = Bun.spawn([...base, "-e", `
-      import { beginConnection, linkState } from "./src/connections";
+      import { beginConnection, linkState, linkMetrics } from "./src/connections";
       beginConnection("cc", "box", true);
       linkState("connected");
       for await (const input of console) {
         if (input === "done") break;
-        linkState(input, input === "reconnecting" ? 2 : 0);
+        linkMetrics({ activity: "approval", pendingInputs: 1, replayBytes: 234, lingerMs: 1800000, reloadPending: true });
+        linkState(input, input === "reconnecting" ? 2 : 0, "ssh");
       }
     `], { cwd: root, env, stdin: "pipe", stdout: "ignore", stderr: "inherit" });
     await wait(() => rows.at(-1)?.[0]?.state === "connected");
@@ -140,8 +141,12 @@ test("connection stream follows the exact worker, center and project, and forget
     writeFileSync(machine, old);
     owner.stdin.write("reconnecting\n");
     await wait(() => rows.at(-1)?.[0]?.attempts === 2);
+    expect(rows.at(-1)?.[0]).toMatchObject({ reason: "ssh", reconnectSince: expect.any(Number),
+      activity: "approval", pendingInputs: 1, replayBytes: 234, lingerMs: 1800000, reloadPending: true });
     owner.stdin.write("connected\n");
     await wait(() => rows.at(-1)?.[0]?.reconnects === 1);
+    expect(rows.at(-1)?.[0]?.reason).toBeUndefined();
+    expect(rows.at(-1)?.[0]?.reconnectSince).toBeUndefined();
     owner.stdin.write("done\n");
     owner.stdin.end();
     await owner.exited;

@@ -1,10 +1,9 @@
 import { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
 import { workspaceId } from "../src/platform";
 import { expect, test } from "bun:test";
 import { connect } from "node:net";
 import { createInterface } from "node:readline";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeWorker, encodeWorker, type Worker } from "../src/registry";

@@ -116,6 +116,9 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     await expect(next.call("session/set_mode", { sessionId, modeId: "full-access" })).rejects.toThrow("between turns");
     const reloaded = await requestReload(center);
     await Bun.sleep(2400); // long enough to drain if cancellation or silence were treated as idle
+    expect(connections(work, env)).toContainEqual(expect.objectContaining({
+      backend, activity: "running", reloadPending: true, lastContact: expect.any(Number), replayBytes: expect.any(Number),
+    }));
     next.send({ method: "session/cancel", params: { sessionId } });
     expect((await pending).stopReason).toBe("cancelled");
     await reloaded();

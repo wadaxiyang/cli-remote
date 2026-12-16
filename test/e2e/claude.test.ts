@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseVersion } from "../../src/compatibility";
 import { quote } from "../../src/wire";
 import { loopback } from "./loopback";
 import { daemonControl, requestReload } from "./daemon";
@@ -101,13 +102,19 @@ exec ${quote(cli)} "$@"
     expect(doctor.stdout.toString()).toContain("AGENTS.md");
     expect(doctor.stdout.toString()).not.toContain("COMMON_WORKER_RULE");
     expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
-    const expected = process.env.CLI_REMOTE_TEST_CLAUDE_VERSION ?? "2.1.347";
+    // CI supplies the release pin. A local SDK smoke test uses its bundled
+    // executable, whose version may differ from the supported center CLI.
+    const expected = process.env.CLI_REMOTE_TEST_CLAUDE_VERSION ?? parseVersion(
+      Bun.spawnSync([cli, "--version"], { cwd: host, env: { HOME: host, PATH: env.PATH } }).stdout.toString());
+    expect(expected).toBeTruthy();
     expect(doctor.stdout.toString()).toContain("remote claude: " + expected);
     expect(doctor.stdout.toString()).toContain(shared ? "transport: cli-remoted" : "transport: direct SSH");
     let sessionId: string;
     const acp = client("cc", work, env, true, shared ? ["--mode", "acceptEdits"] : []);
     try {
-      await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      const init = await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      expect(init.agentCapabilities?.sessionCapabilities?.rewind).toBeUndefined();
+      await expect(acp.call("session/rewind")).rejects.toThrow("Unsupported session operation");
       const opened = await acp.call("session/new", { cwd: work, mcpServers: [] });
       sessionId = opened.sessionId;
       if (shared) {
