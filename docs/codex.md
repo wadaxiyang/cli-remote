@@ -6,7 +6,7 @@ Codex CLI 实验版已可从源码启动，见 [README](../README.md)。Claude C
 
 | 组件 | 当前测试版本 | 负责的行为 |
 | --- | --- | --- |
-| [@agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp) | 2.15.0 | ACP 会话、模型选择、事件、流式输出、权限交互、取消与回放 |
+| [@agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp) | 2.16.0 | ACP 会话、模型选择、事件、流式输出、权限交互、取消与回放 |
 | [Codex CLI](https://github.com/openai/codex/tree/rust-v0.177.4) 的 [app-server](https://learn.chatgpt.com/docs/app-server) | 0.177.4 | 在中心机 A 使用现有账号，处理推理、线程存储、工具调度和权限决策 |
 | 同版 Codex CLI 的 exec-server | 0.177.4 | 在工作机 B 的项目目录执行命令和文件操作，使用 B 的执行环境 |
 | cli-remote | 本仓库 | 启动进程、管理隧道、绑定执行环境、隔离本机会话、保存本地副本 |
@@ -38,7 +38,7 @@ B 上的 shell、工作区和工具链
 
 ## 权限与诊断
 
-复用 [codex-acp 的初始模式](https://github.com/agentclientprotocol/codex-acp/blob/v2.15.0/README.md)。工作机清除外部传入的 `INITIAL_AGENT_MODE`，只从显式参数设置它。完全访问映射到 `agent-full-access`。新建和恢复时验证返回的模式。上游负责随后的模式切换和每轮的审批、沙箱参数。升级时核对 `AgentMode.isAllowedBy`、`configRequirements/read` 和会话的 `configOptions`。
+复用 [codex-acp 的初始模式](https://github.com/agentclientprotocol/codex-acp/blob/v2.16.0/README.md)。工作机清除外部传入的 `INITIAL_AGENT_MODE`，只从显式参数设置它。完全访问映射到 `agent-full-access`。新建和恢复时验证返回的模式。上游负责随后的模式切换和每轮的审批、沙箱参数。升级时核对 `AgentMode.isAllowedBy`、`configRequirements/read` 和会话的 `configOptions`。
 
 `doctor` 不调用中心机的 `command/exec`，该接口没有工作机环境参数。完整执行另以模拟模型和真实 Codex 验证，覆盖 SSH 直连与守护模式下的 Shell 写入、只读恢复及切换权限不重放输入。回环测试共享文件系统，仍需独立双机验证完全访问模式。
 

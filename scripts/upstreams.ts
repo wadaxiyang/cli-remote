@@ -56,6 +56,92 @@ async function latest(name: string) {
   }
 }
 
+const claudeAcp = "@agentclientprotocol/claude-agent-acp";
+const codexAcp = "@agentclientprotocol/codex-acp";
+const sdk = "@agentclientprotocol/sdk";
+const agent = "@anthropic-ai/claude-agent-sdk";
+const codex = cli.codex.npm;
+const joint = [claudeAcp, codexAcp, sdk, agent, codex];
+type Ranges = Record<string, Versions>;
+
+export function compatible(available: string[], ranges: string[], floor: string) {
+  if (!ranges.every(range => typeof range === "string" && range.length)) return;
+  return available.filter(v => semver.test(v) && Bun.semver.order(v, floor) >= 0 &&
+    ranges.every(range => Bun.semver.satisfies(v, range))).sort((a, b) => Bun.semver.order(b, a))[0];
+}
+
+async function metadata(name: string, version?: string) {
+  const res = await fetch("https://registry.npmjs.org/" + name + (version ? "/" + valid(name, version) : ""), {
+    signal: AbortSignal.timeout(20000), headers: { accept: version ? "application/json" : "application/vnd.npm.install-v1+json" },
+  });
+  if (!res.ok) throw new Error("registry HTTP " + res.status);
+  return await res.json() as { dependencies: Versions; versions: Record<string, unknown> };
+}
+
+// Start from the release baseline, never lower a pin to satisfy a candidate.
+// Independent probes still run when the adapters have no common SDK.
+export async function jointCandidates(found: Versions, adapters: Ranges,
+  releases = async (name: string) => Object.keys((await metadata(name)).versions)) {
+  const selected: Versions = { [claudeAcp]: found[claudeAcp], [codexAcp]: found[codexAcp], [cli.cc.npm]: cli.cc.tested };
+  const notes: string[] = [];
+  for (const dep of [sdk, agent, codex]) {
+    const required = dep === agent ? [claudeAcp] : dep === codex ? [codexAcp] : [claudeAcp, codexAcp];
+    const ranges = required.map(name => adapters[name][dep]);
+    const floor = (upstreams as Versions)[dep];
+    let version = compatible([found[dep]], ranges, floor);
+    if (!version) {
+      const exact = ranges.find(range => semver.test(range));
+      version = compatible(exact ? [exact] : await releases(dep), ranges, floor);
+      if (!version) return { notes: [...notes, dep + " has no common version at or above " + floor], selected: undefined };
+      notes.push(dep + " latest " + found[dep] + " blocked by " + required.join(", ") + ", using " + version);
+    }
+    selected[dep] = valid(dep, version);
+  }
+  return { selected, notes };
+}
+
+export async function scan(lookup = latest, read = metadata) {
+  const names = Object.keys(upstreams);
+  const results = await Promise.allSettled(names.map(name => lookup(name)));
+  const found: Versions = { ...upstreams };
+  const failures: string[] = [], notes: string[] = [];
+  results.forEach((r, i) => {
+    if (r.status === "fulfilled") found[names[i]] = valid(names[i], r.value);
+    else failures.push(names[i]);
+  });
+  const rows = candidates(found);
+  const matrix = rows.filter(row => !["claude-adapter", "codex", "acp"].includes(row.group));
+  if (rows.length !== matrix.length) {
+    try {
+      const ranges: Ranges = {};
+      for (const name of [claudeAcp, codexAcp]) ranges[name] = (await read(name, found[name])).dependencies;
+      const { selected, notes: reasons } = await jointCandidates(found, ranges);
+      notes.push(...reasons);
+      for (const row of rows) {
+        if (!["claude-adapter", "codex", "acp"].includes(row.group)) continue;
+        const pins = { ...upstreams, ...row.versions } as Versions;
+        const accepts = (name: string, dep: string) => Bun.semver.satisfies(pins[dep], ranges[name][dep]);
+        const supported = (row.group === "claude-adapter" && accepts(claudeAcp, agent) && accepts(claudeAcp, sdk)) ||
+          (row.group === "codex" && accepts(codexAcp, codex) && accepts(codexAcp, sdk)) ||
+          (row.group === "acp" && found[claudeAcp] === bundled[claudeAcp] && found[codexAcp] === bundled[codexAcp] &&
+            accepts(claudeAcp, sdk) && accepts(codexAcp, sdk));
+        if (supported) matrix.push(row);
+        else notes.push("Standalone candidate held · " + row.changes);
+      }
+      if (selected) {
+        const updates = joint.filter(name => selected[name] !== (upstreams as Versions)[name]);
+        if (updates.length && !matrix.some(row => updates.every(name => row.versions[name] === selected[name]))) {
+          matrix.push({ group: "joint", changes: joint.map(name => name + " " + selected[name]).join(", "), versions: selected });
+        }
+      }
+    } catch {
+      failures.push("adapter metadata");
+      matrix.push(...rows.filter(row => !matrix.includes(row)));
+    }
+  }
+  return { matrix, notes, failures };
+}
+
 export function candidates(versions: Versions) {
   return Object.entries(groups).flatMap(([group, names]) => {
     const updates = names.filter(name => valid(name, versions[name]) !== (upstreams as Versions)[name]);
@@ -70,8 +156,8 @@ export function candidates(versions: Versions) {
 // Only called in the disposable Actions checkout. The release job always uses
 // the frozen lockfile. Retarget the existing ACP patch to catch patch drift.
 export function stage(group: string, versions: Versions) {
-  if (!Object.hasOwn(groups, group)) throw new Error("unknown candidate group");
-  const names = groups[group as keyof typeof groups];
+  if (group !== "joint" && !Object.hasOwn(groups, group)) throw new Error("unknown candidate group");
+  const names = group === "joint" ? joint : groups[group as keyof typeof groups];
   for (const name of names) valid(name, versions[name]);
   if (group === "paseo") {
     const file = "paseo-plugin/package.json";
@@ -94,9 +180,10 @@ if (import.meta.main) {
   if (process.argv[2] === "stage") {
     stage(process.argv[3], JSON.parse(process.env.CANDIDATE_VERSIONS!));
   } else {
-    const found = await Promise.all(Object.keys(upstreams).map(async name => [name, await latest(name)]));
-    const matrix = candidates(Object.fromEntries(found));
-    const summary = matrix.map(row => "- " + row.group + " · " + row.changes).join("\n") || "No upstream changes.";
+    const { matrix, notes, failures } = await scan();
+    const summary = [...matrix.map(row => "- " + row.group + " · " + row.changes),
+      ...notes.map(reason => "- " + reason), ...failures.map(name => "- Lookup failed · " + name)].join("\n") || "No upstream changes.";
+    if (failures.length) console.warn("::warning::Partial upstream scan: " + failures.join(", "));
     console.log(summary);
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,
       "matrix=" + JSON.stringify({ include: matrix }) + "\nchanged=" + (matrix.length > 0) + "\n");

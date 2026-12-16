@@ -35,10 +35,14 @@ export function remote(host: string) {
   return async (options: Options): Promise<Options> => {
     const cwd = options.cwd ?? process.cwd();
     const needProbe = daemonEnabled() || options.allowDangerouslySkipPermissions !== false;
+    // Discovery queries intentionally leave hooks and MCP disabled upstream.
+    // Keep the remote launcher but do not instantiate project integrations.
+    const discovery = options.persistSession === false && options.strictMcpConfig === true &&
+      typeof options.settings === "object" && options.settings?.disableAllHooks === true;
     const resume = options.resume, transcript = resume ? localTranscript(resume, cwd) : undefined;
     const [env, local, probe, preferences] = await Promise.all([
       environment(cwd, options.additionalDirectories ?? []),
-      localMcpServers(cwd),
+      discovery ? {} : localMcpServers(cwd),
       needProbe ? probeHost(host) : undefined,
       resume || options.continue || typeof options.settings === "string" ? undefined : modelSettings(cwd),
     ]);
@@ -64,7 +68,7 @@ export function remote(host: string) {
       spawnClaudeCodeProcess: spawner(host, cwd, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }, viaDaemon, transcript ? resume : undefined, stash),
       additionalDirectories: [],
       systemPrompt: withEnvironment(options.systemPrompt, env, !!(resume || options.continue)),
-      mcpServers: { ...bridgeAll({ ...local, ...options.mcpServers }, cwd, options.abortController?.signal), cc: localTools(cwd, stash) },
+      mcpServers: discovery ? {} : { ...bridgeAll({ ...local, ...options.mcpServers }, cwd, options.abortController?.signal), cc: localTools(cwd, stash) },
       toolAliases: { ...options.toolAliases, ...Object.fromEntries(LOCAL.map((t) => [t, PREFIX + t])) },
       disallowedTools: [...(options.disallowedTools ?? []), ...REMOVED],
       allowedTools: [...(options.allowedTools ?? []), ...READS.map((t) => PREFIX + t)],

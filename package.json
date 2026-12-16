@@ -1,6 +1,6 @@
 {
   "name": "cli-remote",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -18,10 +18,10 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.117.1",
-    "@agentclientprotocol/codex-acp": "2.15.0",
-    "@agentclientprotocol/sdk": "2.14.0",
-    "@anthropic-ai/claude-agent-sdk": "0.3.341",
+    "@agentclientprotocol/claude-agent-acp": "0.118.0",
+    "@agentclientprotocol/codex-acp": "2.16.0",
+    "@agentclientprotocol/sdk": "2.15.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.347",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@openai/codex": "0.177.4",
     "big.js": "7.0.1",
@@ -38,6 +38,6 @@
     "typescript": "7.0.2"
   },
   "patchedDependencies": {
-    "@agentclientprotocol/claude-agent-acp@0.117.1": "patches/@agentclientprotocol%2Fclaude-agent-acp@0.117.1.patch"
+    "@agentclientprotocol/claude-agent-acp@0.118.0": "patches/@agentclientprotocol%2Fclaude-agent-acp@0.118.0.patch"
   }
 }

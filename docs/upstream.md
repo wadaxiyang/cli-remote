@@ -35,7 +35,7 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 ## 订阅额度
 
-`src/usage/` 和 `paseo-plugin/server/usage.ts` 由本仓库维护。Claude Agent SDK 0.3.341 的用量方法仍为实验接口。升级时核对 `get_usage` 的 `skip_behaviors`、`rate_limits` 与模型周额度。Codex CLI 0.177.4 使用 App Server 的 `account/rateLimits/read`，按 `windowDurationMins` 识别周期。Paseo SDK 0.21.3 的 `registerUsageSource` 支持按后端注册，`fetch` 没有显式刷新参数。插件在成功读取后的缓存期内再次收到获取请求时，会要求中心机刷新。
+`src/usage/` 和 `paseo-plugin/server/usage.ts` 由本仓库维护。Claude Agent SDK 0.3.347 的用量方法仍为实验接口。升级时核对 `get_usage` 的 `skip_behaviors`、`rate_limits` 与模型周额度。Codex CLI 0.177.4 使用 App Server 的 `account/rateLimits/read`，按 `windowDurationMins` 识别周期。Paseo SDK 0.21.3 的 `registerUsageSource` 支持按后端注册，`fetch` 没有显式刷新参数。插件在成功读取后的缓存期内再次收到获取请求时，会要求中心机刷新。
 
 `test/e2e/usage.test.ts` 使用模拟厂商 CLI，验证守护进程、缓存、失败隔离、只返回周额度和同时返回两个周期。另以隔离的未登录环境检查 Claude Code 2.1.340 和 Codex CLI 0.177.4 的返回，以真实 Paseo Daemon 和模拟额度验证 `paseo usage` 和刷新。另以真实 Claude 和 Codex 订阅验证双周期及单周额度，并使用 Paseo Daemon 验证三家用量展示。
 
@@ -49,7 +49,7 @@ DSH 0.3.0-rc.2 通过 Cordis 插件挂载官方实验性审查。升级时核对
 
 ## Grok Build
 
-`src/worker-acp/server.ts` 使用 `@agentclientprotocol/sdk@2.14.0` 的 AgentApp 和 ClientApp 对接官方 ACP。复用 `src/relay.ts`、`src/mcp/gateway.ts`、`src/sessions.ts` 和 `src/claude/tools.ts`。Paseo 复用命令式 Provider 和用量接口，Grok 额度来自 `grok usage --json`。支持范围及测试见 [Grok Build](grok.md#会话与升级)。
+`src/worker-acp/server.ts` 使用 `@agentclientprotocol/sdk@2.15.0` 的 AgentApp 和 ClientApp 对接官方 ACP。复用 `src/relay.ts`、`src/mcp/gateway.ts`、`src/sessions.ts` 和 `src/claude/tools.ts`。Paseo 复用命令式 Provider 和用量接口，Grok 额度来自 `grok usage --json`。支持范围及测试见 [Grok Build](grok.md#会话与升级)。
 
 官方 Auto 通过 [Grok ACP](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) 的 `_meta.autoMode` 启用，始终显式关闭 `yoloMode`。Grok 2.0.21 实测 `_x.ai/yolo_mode_changed` 通知无法可靠按客户端标识限定范围，因此一个 ACP 客户端同时打开多个 Grok 会话时，每个会话独立启动上游进程和中继。升级时核对 `permissionMode`、`toolUseId`、`toolInputTruncated` 和 `use_tool` 参数封装。ACP 没有单独返回分类器判定，工作机以实际 Auto 回调和后续匹配的 MCP 调用共同确认。用 `test/e2e/worker-acp.test.ts` 核对权限切换、人工审批和跨会话隔离。
 
@@ -118,3 +118,9 @@ git diff "$base" "$tip" -- src patches test paseo-plugin package.json bun.lock
 Claude Code 验证基线从 2.1.347 前移到 [2.1.348](https://github.com/anthropics/claude-code/releases/tag/v2.1.348)，包括 HTTP MCP 短时断网修复。后续以当前实测版本为升级起点，不维护最低版本矩阵。版本不一致时报告未测试，Codex 两端继续精确匹配。Claude 工具回归按 tool_result 查找随机工作机标记。
 
 重连新增回放完成确认和最终游标校验。通过删除隔离 SQLite 中最后一条输出，验证退出码为零也不能掩盖缺失。中心机 UUID 从绑定、连接检查到恢复始终参与校验，旧路径历史仅保留在原地。
+
+### CLI v0.1.16 · ACP 联合升级
+
+- [Claude ACP 0.118.0](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.118.0) 与 [Codex ACP 2.16.0](https://github.com/agentclientprotocol/codex-acp/releases/tag/v2.16.0) 共用 [SDK 2.15.0](https://github.com/agentclientprotocol/typescript-sdk/releases/tag/v2.15.0)。Claude Agent SDK 精确使用 0.3.347，Codex 保持 0.177.4。传输源码基线未变。
+- 重做 v1、v2 和模型发现补丁，保留上游探测时关闭 hooks 和 MCP 的选项。阻止两家上游新增的会话回退接口，保留会话加载与恢复。
+- 扫描按适配器的实际依赖声明求交集，候选版本不得低于当前实测组合。能独立验证的变更继续单测，需要同时更新的放进 joint 组。无法满足的范围在摘要中说明，单个来源失败时继续检查其他来源。CI 使用隔离目录安装实测 Claude CLI，发布签名前用临时密钥运行独立版测试。

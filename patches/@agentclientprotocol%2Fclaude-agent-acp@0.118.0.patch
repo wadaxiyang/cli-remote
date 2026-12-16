@@ -1,8 +1,8 @@
 diff --git a/dist/claude-cli.d.ts b/dist/claude-cli.d.ts
-index 79db270074c2b1e4eecd26ba8c81c471069ab2de..bac551ff1bbb052ccaf2ea25ff33fcfd4f8cb2cb 100644
+index a05e6ffbc3e852358ba50cedae0dfa5bdae712bd..d4e1ce18e97fcf284992a1ea2996c408233c2c83 100644
 --- a/dist/claude-cli.d.ts
 +++ b/dist/claude-cli.d.ts
-@@ -8,6 +8,9 @@ import type { Options } from "@anthropic-ai/claude-agent-sdk";
+@@ -8,6 +8,9 @@ import type { Options, Settings } from "@anthropic-ai/claude-agent-sdk";
   * Bun's `$bunfs`, so an embedded copy would have to be extracted to disk first.
   */
  export declare function useBundledClaudeCli(directory: string): void;
@@ -13,10 +13,10 @@ index 79db270074c2b1e4eecd26ba8c81c471069ab2de..bac551ff1bbb052ccaf2ea25ff33fcfd
   * The Claude CLI binary to spawn: `CLAUDE_CODE_EXECUTABLE` if set, then the CLI
   * shipped next to the executable, then the SDK's platform-specific package.
 diff --git a/dist/claude-cli.js b/dist/claude-cli.js
-index fede8742e1c8d1b21e331d44206d1406a55416ad..b952ba7d7e2f00f9f0b9b0a37d3be25a8e4f2060 100644
+index 37b6a30ead352cf665b6d23af9c608e7bd16b0e6..29958fc430f73bf8300d54f00c6b9d0b79248c92 100644
 --- a/dist/claude-cli.js
 +++ b/dist/claude-cli.js
-@@ -3,6 +3,14 @@ import { join } from "node:path";
+@@ -4,6 +4,14 @@ import { basename, dirname, join } from "node:path";
  import { RequestError } from "@agentclientprotocol/sdk/unstable";
  const CLI_FILE_NAME = process.platform === "win32" ? "claude.exe" : "claude";
  let bundledCliDirectory;
@@ -32,19 +32,19 @@ index fede8742e1c8d1b21e331d44206d1406a55416ad..b952ba7d7e2f00f9f0b9b0a37d3be25a
   * Called by the executable's entry (`src/binary-entry.ts`) before the agent
   * starts. A `bun build --compile` executable has no `node_modules` to resolve
 diff --git a/dist/known-models.js b/dist/known-models.js
-index eece71ba3ac13789c54dbb8d33f4a7b2b0b93950..52254de4c8dda90e44c09e798a1a1aaa828a43b1 100644
+index 58ac2435901a6f3f7a710ab5e65f5bd235928a38..9702ca7b8b4f39d00753a925dc0723f0f453f918 100644
 --- a/dist/known-models.js
 +++ b/dist/known-models.js
 @@ -18,7 +18,7 @@
   */
  import { RequestError } from "@agentclientprotocol/sdk/unstable";
  import { query as sdkQuery, } from "@anthropic-ai/claude-agent-sdk";
--import { claudeCliPath, cliDelivery } from "./claude-cli.js";
-+import { claudeCliPath, cliDelivery, transformQueryOptions } from "./claude-cli.js";
+-import { claudeCliPath, cliDelivery, cliProbeOptions } from "./claude-cli.js";
++import { claudeCliPath, cliDelivery, cliProbeOptions, transformQueryOptions } from "./claude-cli.js";
  import { versionedModelDisplayName } from "./session-model.js";
  import { STARTUP_FAILURE_RESULTS_ENV, startupFailureError } from "./startup-failure.js";
  /**
-@@ -217,7 +217,7 @@ async function probeRows(query, ids) {
+@@ -217,14 +217,14 @@ async function probeRows(query, ids) {
      const timeout = setTimeout(() => abortController.abort(), PROBE_TIMEOUT_MS);
      let q;
      try {
@@ -52,11 +52,10 @@ index eece71ba3ac13789c54dbb8d33f4a7b2b0b93950..52254de4c8dda90e44c09e798a1a1aaa
 +        const probeOptions = await transformQueryOptions({
              ...cliDelivery(undefined),
              settingSources: [],
-             persistSession: false,
-@@ -225,7 +225,7 @@ async function probeRows(query, ids) {
              env: { ...process.env, ...STARTUP_FAILURE_RESULTS_ENV },
              pathToClaudeCodeExecutable: await claudeCliPath(),
              abortController,
+             ...cliProbeOptions(ids !== undefined ? pickerSettings(ids) : undefined),
 -        };
 +        });
          q = query({ prompt: prompt(), options: probeOptions });
@@ -130,19 +129,19 @@ index ea32f9f0fcdda3028072a6727a056a17c05a03f3..0653c633c8711f7856591e2d745e7873
              };
          }
 diff --git a/dist/v1/acp-agent.js b/dist/v1/acp-agent.js
-index db054b90c329748b1cdaee9efc7c9e8b4091d8f2..801cc8a51ee8ea343264c0a1159d9fd1f6532db3 100644
+index ebd75ab71a65a75c94e63c1b4bddc951fcd0eecb..7c88e4120fcdbcc622b5a3337afd813f1afd8f53 100644
 --- a/dist/v1/acp-agent.js
 +++ b/dist/v1/acp-agent.js
 @@ -20,7 +20,7 @@ import { AUTH_STATUS_UPDATE_METHOD, authStatusCapability, fromAccountInfo, gatew
  import { AuthStatusReporter, cliLogout } from "../auth-status-reporter.js";
  import { terminalAuthMethods as authMethodsForTerminal } from "../auth-methods.js";
  import { McpOverAcp, mcpServerNames, refusedMcpServers, sdkMcpServers, startAroundRefusedMcpServers, } from "../mcp-servers.js";
--import { claudeCliPath, cliDelivery } from "../claude-cli.js";
-+import { claudeCliPath, cliDelivery, transformQueryOptions } from "../claude-cli.js";
+-import { claudeCliPath, cliDelivery, cliProbeOptions } from "../claude-cli.js";
++import { claudeCliPath, cliDelivery, cliProbeOptions, transformQueryOptions } from "../claude-cli.js";
  import { randomUUID } from "node:crypto";
  import { steeringPriority } from "../steering-priority.js";
  import * as fs from "node:fs/promises";
-@@ -7880,6 +7880,8 @@ export class ClaudeAcpAgent {
+@@ -7992,6 +7992,8 @@ export class ClaudeAcpAgent {
              // value ahead of the SDK flag layer.
              await session.query.applyFlagSettings(effortFlagSettings(value, session.ultracodeEnabled));
              session.configOptions = session.configOptions.map((o) => o.id === configId && typeof o.currentValue === "string" ? { ...o, currentValue: value } : o);
@@ -151,7 +150,7 @@ index db054b90c329748b1cdaee9efc7c9e8b4091d8f2..801cc8a51ee8ea343264c0a1159d9fd1
              session.appliedEffortLevel = value !== "default" ? value : undefined;
              // "Default" clears the flag layer (toSdkEffortLevel → null), handing
              // effort back to the CLI's persisted per-model resolution — so it
-@@ -8539,7 +8541,8 @@ export class ClaudeAcpAgent {
+@@ -8644,7 +8646,8 @@ export class ClaudeAcpAgent {
          }
          // Each Claude Code process of this agent, a `session/options` probe too,
          // is never another writer of its session.
@@ -161,7 +160,7 @@ index db054b90c329748b1cdaee9efc7c9e8b4091d8f2..801cc8a51ee8ea343264c0a1159d9fd1
          // Handle abort controller from meta options
          if (abortController?.signal.aborted) {
              throw new Error("Cancelled");
-@@ -8548,7 +8551,7 @@ export class ClaudeAcpAgent {
+@@ -8653,7 +8656,7 @@ export class ClaudeAcpAgent {
          try {
              q = query({
                  prompt: input,
@@ -170,7 +169,7 @@ index db054b90c329748b1cdaee9efc7c9e8b4091d8f2..801cc8a51ee8ea343264c0a1159d9fd1
              });
          }
          catch (error) {
-@@ -8589,10 +8592,12 @@ export class ClaudeAcpAgent {
+@@ -8694,10 +8697,12 @@ export class ClaudeAcpAgent {
              // flag stays as it was decided before the CLI started. The mode is
              // decided again: `sessionModes.initialize` sets it on the query below.
              const cliSettings = await followQueryPolicy(q, settingsManager, this.logger);
@@ -185,7 +184,7 @@ index db054b90c329748b1cdaee9efc7c9e8b4091d8f2..801cc8a51ee8ea343264c0a1159d9fd1
                  builtInDefault: builtInPermissionMode,
              }, { explicit: creationOpts.permissionMode, resumed: resumedPermissionMode }, { atStart: spawnSettings, withPolicy: settingsManager.getSettings() }, this.logger);
              timing.phase("cli-settings");
-@@ -8647,7 +8652,7 @@ export class ClaudeAcpAgent {
+@@ -8752,7 +8757,7 @@ export class ClaudeAcpAgent {
                  query: q,
                  requestedMode: startMode.mode,
                  builtInDefault: startMode.builtInDefault,
@@ -195,22 +194,22 @@ index db054b90c329748b1cdaee9efc7c9e8b4091d8f2..801cc8a51ee8ea343264c0a1159d9fd1
                  currentModelId: models.currentModelId,
                  allowBypass: startMode.allowBypass,
 diff --git a/dist/v2/agent.js b/dist/v2/agent.js
-index 389c61efdb678842eff5ec59ecc7f71d7da38553..078ad3ca59607883cfae12bb00f90abaec30a272 100644
+index 3a5cb3e20643f61ee706d4aef678736cc04690bc..c61c2feb45c5e434a23b733c217ec94ed8ebe719 100644
 --- a/dist/v2/agent.js
 +++ b/dist/v2/agent.js
 @@ -21,7 +21,7 @@ import { messageIdForGrouping } from "../sdk-to-acp.js";
  import { customAgents } from "../session-config-options.js";
  import { startsWithRemoteControl } from "../remote-control.js";
  import { AnnouncedChildren, restrictedChild } from "../acp-subagents.js";
--import { claudeCliPath, cliDelivery } from "../claude-cli.js";
-+import { claudeCliPath, cliDelivery, transformQueryOptions } from "../claude-cli.js";
+-import { claudeCliPath, cliDelivery, cliProbeOptions } from "../claude-cli.js";
++import { claudeCliPath, cliDelivery, cliProbeOptions, transformQueryOptions } from "../claude-cli.js";
  import { clientSystemPrompt, sessionSystemPrompt } from "../client-system-prompt.js";
  import { forkSession } from "../fork-session.js";
  import { parseProviderModelsRequest, PROVIDER_MODELS_METHOD, providerModels, } from "../known-models.js";
-@@ -1205,9 +1205,10 @@ class V2Agent {
-             ...(resumeSessionAt !== undefined ? { resumeSessionAt } : {}),
-             ...(persist ? {} : { persistSession: false }),
-         };
+@@ -1263,9 +1263,10 @@ class V2Agent {
+                 clientHook?.(code);
+             };
+         });
 +        const effectiveOptions = await transformQueryOptions(options);
          let q;
          try {
@@ -219,7 +218,7 @@ index 389c61efdb678842eff5ec59ecc7f71d7da38553..078ad3ca59607883cfae12bb00f90aba
          }
          catch (error) {
              // The SDK refuses options that it cannot send to Claude Code, e.g. a
-@@ -1246,7 +1247,9 @@ class V2Agent {
+@@ -1304,7 +1305,9 @@ class V2Agent {
          // as it was decided before the query started. The mode is decided again:
          // `SessionConfig.start` sets it on the query below.
          const cliSettings = await followQueryPolicy(q, settings, this.logger);
@@ -230,7 +229,7 @@ index 389c61efdb678842eff5ec59ecc7f71d7da38553..078ad3ca59607883cfae12bb00f90aba
          authStarted(sessionId, initialization.account);
          try {
              this.guard.sessionStarted(sessionId, initialization.account, settings.getApiKeyHelper());
-@@ -1277,7 +1280,7 @@ class V2Agent {
+@@ -1335,7 +1338,7 @@ class V2Agent {
          // Code skipped, can fail the start.
          let config;
          try {
@@ -239,7 +238,7 @@ index 389c61efdb678842eff5ec59ecc7f71d7da38553..078ad3ca59607883cfae12bb00f90aba
                  fastMode: {
                      state: initialization.fast_mode_state,
                      disabledReason: initialization.fast_mode_disabled_reason,
-@@ -1307,7 +1310,7 @@ class V2Agent {
+@@ -1365,7 +1368,7 @@ class V2Agent {
              models,
              settings,
              configured,

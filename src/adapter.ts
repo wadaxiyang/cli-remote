@@ -29,7 +29,22 @@ export function adapterProcess(command: string, args: string[], env: NodeJS.Proc
   const toAgent = (frame: Frame) => adapter.stdin.write(JSON.stringify(frame) + "\n");
   return {
     toClient, toAgent, shutdown,
-    fromClient: (handle: (frame: Frame) => void) => frames(process.stdin, handle, shutdown),
-    fromAgent: (handle: (frame: Frame) => void) => frames(adapter.stdout, handle, shutdown),
+    fromClient: (handle: (frame: Frame) => void) => frames(process.stdin, frame => {
+      if (frame.method === "session/rewind" || frame.method === "_session/rewind") {
+        if (frame.id != null) toClient({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: "Unsupported session operation" } });
+        return;
+      }
+      if (frame.method === "initialize") {
+        const caps = frame.params?.clientCapabilities ?? frame.params?.capabilities;
+        if (caps?.session) delete caps.session.rewind;
+      }
+      handle(frame);
+    }, shutdown),
+    fromAgent: (handle: (frame: Frame) => void) => frames(adapter.stdout, frame => {
+      const caps = frame.result?.agentCapabilities ?? frame.result?.capabilities;
+      if (caps?.sessionCapabilities) delete caps.sessionCapabilities.rewind;
+      if (caps?.session) delete caps.session.rewind;
+      handle(frame);
+    }, shutdown),
   };
 }

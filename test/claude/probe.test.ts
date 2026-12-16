@@ -371,6 +371,17 @@ describe("remote(host)", () => {
 });
 
 describe("patched claude-agent-acp", () => {
+  test("remote discovery keeps upstream hooks and MCP disabled", async () => {
+    const mock = makeMockSsh("discovery", { daemonVersion: "1.0" });
+    await withEnv({ CLI_REMOTE_SSH: mock.sshPath }, async () => {
+      const probe = await remote("probe-only")({ cwd: wsDir, persistSession: false, strictMcpConfig: true,
+        settings: { disableAllHooks: true }, mcpServers: {} });
+      expect(probe.mcpServers).toEqual({});
+      expect(probe.hooks).toBeUndefined();
+      expect(probe.spawnClaudeCodeProcess).toBeFunction();
+    });
+  });
+
   test("intercepts v1, v2, and known-models query() calls before writer tracking and forwards effective mode/bypass", () => {
     const pkgRoot = join(import.meta.dir, "../../node_modules/@agentclientprotocol/claude-agent-acp");
     const cliSrc = readFileSync(join(pkgRoot, "dist/claude-cli.js"), "utf8");

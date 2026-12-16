@@ -17,6 +17,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
+      - run: bash scripts/test-claude-baseline.sh
       - name: Check tag and test
         run: |
           test "$GITHUB_REF_NAME" = "v$(bun -p 'require("./package.json").version')"
@@ -25,6 +26,12 @@ jobs:
           bun run typecheck
           bun scripts/check-protocols.ts
           bun test
+      - name: Test standalone with ephemeral keys before release signing
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-server
+          sudo mkdir -p /run/sshd
+          bun run test:standalone
       - name: Build signed Linux launchers
         env:
           RELEASE_PEM: ${{ secrets.CLI_REMOTE_SIGNING_KEY }}

@@ -66,21 +66,14 @@ jobs:
             echo "[$repo diff](https://github.com/$repo/compare/$base...$head)" >> "$GITHUB_STEP_SUMMARY"
             curl --retry 3 -fsSL "https://api.github.com/repos/$repo/compare/$base...$head" | jq -r '.files[].filename'
           fi
-      - name: Install candidates and apply Claude ACP patch
-        run: |
-          bun scripts/upstreams.ts stage "$GROUP"
-          bun install --ignore-scripts
+      - name: Stage exact candidate versions
+        run: bun scripts/upstreams.ts stage "$GROUP"
+      - name: Resolve dependencies and verify Claude ACP patch
+        run: bun install --ignore-scripts
       - name: Check installed adapter dependencies and duplicates
         run: bun run check:deps
-      - name: Prepare candidate Claude Code binary for mock conversations
-        if: matrix.group == 'claude' || matrix.group == 'claude-adapter'
-        run: |
-          version=$(jq -r '.["@anthropic-ai/claude-code"]' <<<"$CANDIDATE_VERSIONS")
-          npm install --prefix "$RUNNER_TEMP/native" --ignore-scripts --no-audit --no-fund --no-save "@anthropic-ai/claude-code-linux-x64@$version"
-          binary="$RUNNER_TEMP/native/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
-          chmod u+x "$binary"
-          echo "CLI_REMOTE_TEST_CLAUDE_BIN=$binary" >> "$GITHUB_ENV"
-          echo "CLI_REMOTE_TEST_CLAUDE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Prepare tested or candidate Claude Code
+        run: bash scripts/test-claude-baseline.sh
       - name: Probe Grok ACP capabilities without login
         if: matrix.group == 'grok'
         run: |

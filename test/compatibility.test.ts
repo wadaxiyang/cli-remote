@@ -8,7 +8,7 @@ import pkg from "../package.json";
 import plugin from "../paseo-plugin/paseo-plugin.json";
 import pluginPackage from "../paseo-plugin/package.json";
 import pluginLock from "../paseo-plugin/package-lock.json";
-import { candidates } from "../scripts/upstreams";
+import { candidates, compatible, jointCandidates, scan } from "../scripts/upstreams";
 import { assess, parseVersion, versionService, workerCodex } from "../src/compatibility";
 import { requireGrok } from "../src/grok/capabilities";
 
@@ -94,4 +94,30 @@ test("monitor only stages changed groups and rejects unexpected upstream metadat
   expect(updates[1].versions).toMatchObject({ [cli.cc.npm]: cli.cc.tested, [sdk]: "9.1.2" });
   expect(() => candidates({ ...versions, grok: "1.2.3\nfoo" })).toThrow();
   expect(() => candidates({ ...versions, "AkaraChen/cc-remote": "main" })).toThrow();
+});
+
+test("joint candidates respect both SDK ranges, exact pins and the tested floor", async () => {
+  const claude = "@agentclientprotocol/claude-agent-acp", codex = "@agentclientprotocol/codex-acp";
+  const sdk = "@agentclientprotocol/sdk", agent = "@anthropic-ai/claude-agent-sdk";
+  const found = { ...bundled, [claude]: "0.119.0", [codex]: "2.17.0", [sdk]: "2.17.0", [agent]: "0.3.352", [cli.codex.npm]: "0.179.0" };
+  const ranges = { [claude]: { [sdk]: "2.16.0", [agent]: "0.3.350" },
+    [codex]: { [sdk]: "~2.16.0", [cli.codex.npm]: "^0.178.0" } };
+  const result = await jointCandidates(found, ranges, async () => ["0.178.0", "0.178.1", "0.178.2-beta.1"]);
+  expect(result.selected).toMatchObject({ [sdk]: "2.16.0", [agent]: "0.3.350", [cli.codex.npm]: "0.178.1" });
+  expect(compatible(["2.14.0"], ["^2.0.0"], "2.15.0")).toBeUndefined();
+  ranges[codex][sdk] = "~2.17.0";
+  expect((await jointCandidates(found, ranges)).selected).toBeUndefined();
+});
+
+test("a failed lookup leaves unrelated candidates and compatible joint upgrades available", async () => {
+  const sdk = "@agentclientprotocol/sdk", agent = "@anthropic-ai/claude-agent-sdk";
+  const pins: Record<string, string> = { ...bundled, ...sources, grok: cli.grok.public,
+    [cli.cc.npm]: "2.1.399", [cli.codex.npm]: cli.codex.tested, "@getpaseo/plugin": paseo.tested, "@getpaseo/cli": paseo.tested,
+    "@agentclientprotocol/claude-agent-acp": "0.119.0", "@agentclientprotocol/codex-acp": "2.17.0", [sdk]: "2.16.0" };
+  const result = await scan(async name => {
+    if (name === cli.dsh.npm) throw new Error("offline");
+    return pins[name];
+  }, async () => ({ dependencies: { [sdk]: "2.16.0", [agent]: bundled[agent], [cli.codex.npm]: cli.codex.tested }, versions: {} }));
+  expect(result.failures).toEqual([cli.dsh.npm]);
+  expect(result.matrix.map(item => item.group)).toEqual(["claude", "joint"]);
 });

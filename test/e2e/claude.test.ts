@@ -101,7 +101,7 @@ exec ${quote(cli)} "$@"
     expect(doctor.stdout.toString()).toContain("AGENTS.md");
     expect(doctor.stdout.toString()).not.toContain("COMMON_WORKER_RULE");
     expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
-    const expected = process.env.CLI_REMOTE_TEST_CLAUDE_VERSION ?? "2.1.341";
+    const expected = process.env.CLI_REMOTE_TEST_CLAUDE_VERSION ?? "2.1.347";
     expect(doctor.stdout.toString()).toContain("remote claude: " + expected);
     expect(doctor.stdout.toString()).toContain(shared ? "transport: cli-remoted" : "transport: direct SSH");
     let sessionId: string;
