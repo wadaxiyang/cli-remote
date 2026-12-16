@@ -18,16 +18,16 @@ function preview(answers: string[], daemon = true) {
 }
 
 test("setup previews versions and pins the confirmed identity across release selection", async () => {
-  const { choice, output } = preview(["2", host, "2", "", "y"]);
-  expect(await choice).toEqual({ args: ["worker", "--host", host, "--lazy"], id: center.centerId, backend: "codex" });
+  const { choice, output } = preview(["2", host, "", "y"]);
+  expect(await choice).toEqual({ args: ["worker", "--host", host, "--lazy"], id: center.centerId });
   expect(output.join(" ")).toContain("2.1.348");
   expect(output.join(" ")).toContain(center.centerId);
-  expect(await preview(["2", host, "", "yes", "y"]).choice).toMatchObject({ args: ["worker", "--host", host] });
+  expect(await preview(["2", host, "yes", "y"]).choice).toMatchObject({ args: ["worker", "--host", host] });
   expect(await preview(["1", "y"]).choice).toEqual({ args: ["center"] });
 });
 
 test("setup requires an explicit confirmation and a working daemon", async () => {
-  for (const answers of [[], ["1"], ["2"], ["2", host, "1", "y", "n"]]) {
+  for (const answers of [[], ["1"], ["2"], ["2", host, "y", "n"]]) {
     expect(await preview(answers).choice).toBeUndefined();
   }
   await expect(preview(["2", "-bad"]).choice).rejects.toThrow("invalid SSH host");

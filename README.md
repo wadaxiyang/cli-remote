@@ -36,7 +36,9 @@ export PATH="$HOME/.local/bin:$PATH"
 
 > 工作机无法访问 GitHub 时，可[离线安装](docs/distribution.md#部署)。开发者也可以[从源码构建](#从源码构建)。
 
-两端安装后，可分别运行 `cli-remote init` 打开交互向导。工作机先检查 SSH、中心机 ID、守护进程和厂商版本，确认后才绑定。默认按需安装 Codex 执行包，可选生成 Zed 配置片段。脚本请用下方显式命令。
+安装后在终端运行 `cli-remote` 打开[管理首页](docs/usage.md#管理首页)。按 ↑ ↓ 选择，回车打开，Esc 返回，q 退出。首页只读本地配置，不自动连接 SSH。
+
+首次使用可选择 **初始化与绑定**，或直接运行 `cli-remote init`。工作机先检查 SSH、中心机 ID、守护进程和厂商版本，确认后才绑定。向导默认按需安装 Codex 执行包。脚本请用下方显式命令。
 
 ### 2. 在中心机登录并初始化
 
@@ -107,7 +109,7 @@ cli-remote init worker --host devbox
 
 ## Paseo 插件
 
-使用 [Paseo](https://github.com/getpaseo/paseo) 0.21.5 或更高版本时，在**工作机**运行 Paseo Daemon，完成上面的绑定后安装插件。插件以当前用户权限运行，请只启用可信来源。
+使用 [Paseo](https://github.com/getpaseo/paseo) 0.21.5 或更高版本时，在**工作机**运行 Paseo Daemon，完成上面的绑定后安装插件。插件以当前用户权限运行，请只启用可信来源。可以从工作机管理首页进入 **Paseo 插件**，分别检查插件、启用第三方插件、安装或更新。也可直接运行以下命令。
 
 ```sh
 paseo daemon config set pluginsEnabled true

@@ -36,7 +36,9 @@ export PATH="$HOME/.local/bin:$PATH"
 
 > For an offline worker, copy the executable from a trusted machine with the same architecture. You can also [build from source](#build-from-source).
 
-After installation, run `cli-remote init` on each machine for a guided setup (Chinese prompts). The worker previews the SSH target, center ID, daemon and CLI versions before confirmation. The wizard defaults to installing Codex on demand and can print a Zed configuration snippet. For scripts, use the commands below.
+Run `cli-remote` in a terminal to open the management menu (Chinese). Use ↑ ↓ and Enter to select an action, Esc to go back and q to quit. Opening the menu reads local settings without connecting over SSH.
+
+Choose the first item on an unconfigured machine or run `cli-remote init` for guided setup. The worker previews the SSH target, center ID, daemon and CLI versions before confirmation. The wizard installs Codex on demand. Use the explicit commands below for scripts.
 
 ### 2. Sign in and initialize the center
 
@@ -105,7 +107,7 @@ Workers do not run a background service. A worker can stay registered after it d
 
 ## Paseo plugin
 
-Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions.
+Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions. Choose **Paseo 插件** on the worker menu to check, enable, install or update the plugin, or run the following commands.
 
 ```sh
 paseo daemon config set pluginsEnabled true

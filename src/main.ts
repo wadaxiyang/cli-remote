@@ -6,7 +6,8 @@ import pkg from "../package.json";
 import { home, standalone } from "./platform";
 import { machine, validHost } from "./machine";
 
-const usage = `Usage: cli-remote init  (interactive terminal)
+const usage = `Usage: cli-remote  (interactive home)
+       cli-remote init  (interactive terminal)
        cli-remote init center
        cli-remote init worker --host <host> [--lazy]
        cli-remote status [--json [--host <host>]]
@@ -85,6 +86,10 @@ async function main(args: string[]) {
         await release.upgradeCenterLauncher().catch(() => logEvent("update", "failed"));
       }
     } else await release.dispatchLocal(process.argv.slice(2));
+  }
+  if (backend === undefined && process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY) {
+    if (process.env.TERM === "dumb") return console.log(usage);
+    return (await import("./tui")).homeScreen();
   }
   if (backend === "prepare-center" && selected && machine()?.role !== "worker") {
     // Pre-0.1.8 launchers invoke this hook before activation. Worker packages are lazy.

@@ -1,11 +1,10 @@
 import { createInterface } from "node:readline";
-import { backends, type Backend } from "../backends";
+import { backends, backendNames } from "../backends";
 import { knownCenter, machine, validHost } from "../machine";
 import { selfCmd } from "../platform";
 import { checkCenter } from "../workers";
 
-const names = { cc: "Claude Code", codex: "Codex", grok: "Grok Build", dsh: "DeepSeek Harness" };
-type Choice = { args: string[]; id?: string; backend?: Backend };
+type Choice = { args: string[]; id?: string };
 
 export async function chooseSetup(
   ask: (question: string) => Promise<string>, show: (message: string) => void,
@@ -29,17 +28,14 @@ export async function chooseSetup(
   show([remote.hostname ?? host, "v" + remote.version, remote.centerId, "cli-remoted ✓"].join("   "));
   const old = knownCenter(host);
   if (old && old !== remote.centerId) show("警告：该 SSH 地址的中心机身份已变化。重新绑定将隔离旧会话。");
-  show("选择要生成配置的 Agent（版本检测不验证登录）");
-  backends.forEach((b, i) => {
+  show("中心机上的 Agent（版本检测不验证登录）");
+  for (const b of backends) {
     const info = remote.versions?.[b];
-    show("  " + (i + 1) + "  " + names[b] + "   " + (info?.missing ? "未安装" : info?.version ?? "版本未知"));
-  });
-  const selected = await ask("Agent [1–4，回车跳过配置] ");
-  if (selected && !/^[1-4]$/.test(selected)) throw new Error("请选择 1 至 4");
-  const backend = selected ? backends[Number(selected) - 1] : undefined;
+    show("  " + backendNames[b] + "   " + (info?.missing ? "未安装" : info?.version ?? "版本未知"));
+  }
   const lazy = !/^y(es)?$/i.test(await ask("立即同步 Codex 执行包？[y/N，默认首次使用时安装] "));
   if (!/^y(es)?$/i.test(await ask("确认绑定 " + host + " 并同步工作机？[y/N] "))) return;
-  return { args: ["worker", "--host", host, ...(lazy ? ["--lazy"] : [])], backend, id: remote.centerId };
+  return { args: ["worker", "--host", host, ...(lazy ? ["--lazy"] : [])], id: remote.centerId };
 }
 
 const print = (message: string) => { process.stderr.write(message + "\n"); };
@@ -69,12 +65,5 @@ export async function wizard() {
   });
   if (await child.exited !== 0) throw new Error("初始化失败，请检查上方提示");
   if (!choice.id) return print("运行 cli-remote cli list 检查版本，完成厂商登录后在工作机运行 cli-remote init。");
-  const b = choice.backend;
-  print("在工作机项目目录验证：cli-remote doctor" + (b ? " --backend " + b : ""));
-  if (b) {
-    print("可合并到 Zed settings.json 的 ACP 配置（未写入文件）");
-    console.log(JSON.stringify({ agent_servers: {
-      [names[b] + " (remote)"]: { type: "custom", command: "cli-remote", args: [b] },
-    } }, null, 2));
-  }
+  print("在项目目录运行 cli-remote 打开管理首页，选择「后端诊断」或「Paseo 插件」。");
 }
