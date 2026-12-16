@@ -878,7 +878,7 @@ test("Grok and DSH default to Auto unless a worker saved a different preference"
 });
 
 test("permission preferences are validated independently", () => {
-  const c = connectionSchema.parse({ ccMode: "acceptEdits", grokMode: "auto", dshMode: "full-access" });
+  const c = connectionSchema.parse({ command: process.execPath, ccMode: "acceptEdits", grokMode: "auto", dshMode: "full-access" });
   assert.equal(launch(c, "codex").args.includes("--mode"), false);
   for (const name of ["cc", "grok", "dsh"] as const)
     assert.deepEqual(launch(c, name).args, [name, "--daemon"]);
