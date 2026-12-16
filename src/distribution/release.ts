@@ -7,6 +7,7 @@ import { createGunzip } from "node:zlib";
 import { logEvent } from "../logs";
 import { legacyDigest, legacyLauncher, originalLauncher, promoteLauncher } from "./legacy";
 import { machine } from "../machine";
+import { updateStages } from "./progress";
 import pkg from "../../package.json";
 import { atomicWrite, centerRoot, dataRoot, digest, download, fromCenter, mkdir, sendFile, target, type Target } from "./files";
 
@@ -169,10 +170,12 @@ async function pruneReleases() {
 
 export async function update(args: string[]) {
   if (!key) throw new Error("updates require a signed standalone build (bun run release)");
+  const progress = updateStages();
   const old = history();
   let next: string | null, source: string | undefined;
   if (args.length === 1 && args[0] === "--rollback") {
     if (old.previous === undefined) throw new Error("no previous release");
+    progress("release", "Checking the previous release");
     next = old.previous;
     source = old.previousSource;
   } else {
@@ -180,6 +183,7 @@ export async function update(args: string[]) {
       throw new Error("usage: cli-remote update [--from <directory|https-url> | --rollback]");
     }
     const location = args[1] || process.env.CLI_REMOTE_RELEASE_SOURCE || defaultSource;
+    progress("release", "Checking the signed release manifest");
     mkdir(root);
     const temp = mkdtempSync(join(root, ".manifest-")), file = join(temp, "release.json");
     try {
@@ -198,6 +202,7 @@ export async function update(args: string[]) {
     }
   }
 
+  progress("verify", "Checking the center executable");
   if (next) {
     const m = checkSignature(next, key);
     const binary = await centerAsset(m, target(), source);
@@ -205,18 +210,28 @@ export async function update(args: string[]) {
     if (!check.success || check.stdout.toString().trim() !== m.id) throw new Error("new binary failed startup check");
   }
   const same = old.active === next;
-  if (same && old.source === source) { console.log("already up to date"); return; }
+  if (same && old.source === source) {
+    progress("done", "No update needed");
+    console.log("already up to date");
+    return;
+  }
+  progress("activate", "Activating the center release");
   const latest = history();
   if (latest.active !== old.active || latest.source !== old.source) throw new Error("another update completed, retry");
   atomicWrite(state, JSON.stringify(same ? { ...old, source } :
     { active: next, source, previous: old.active, previousSource: old.source }));
-  if (same) { console.log("release source updated"); return; }
+  if (same) {
+    progress("done", "Update complete");
+    console.log("release source updated");
+    return;
+  }
   const required = next ? checkSignature(next, key).codex : pkg.dependencies["@openai/codex"];
   const prior = old.active ? checkSignature(old.active, key).codex : pkg.dependencies["@openai/codex"];
   if (required && prior !== required) {
     console.error("cli-remote: Codex needs " + required + " on the center. Run cli-remote cli check codex and cli-remote cli install codex separately");
   }
   await pruneReleases();
+  progress("done", "Release activated");
   console.log("active release:", next ? checkSignature(next, key).version : "original binary");
   const { ask } = await import("../daemon");
   try {

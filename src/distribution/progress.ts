@@ -2,6 +2,29 @@
 // when a caller explicitly requests progress through a pipe.
 const mib = (n: number) => (n / 1048576).toFixed(1) + " MiB";
 
+// A CLI process runs one command. Only explicit updates opt into human-readable
+// pipe output. Background ACP launches and daemon transfers stay quiet.
+let updateOutput = false;
+
+export function updateStages(includeRuntime = false) {
+  updateOutput = true;
+  const steps = includeRuntime ? ["release", "runtime", "verify", "activate"] : ["release", "verify", "activate"];
+  return (step: "release" | "runtime" | "verify" | "activate" | "done", label: string) => {
+    const mode = process.env.CLI_REMOTE_PROGRESS;
+    if (mode === "0") return;
+    if (mode === "1" && !process.stderr.isTTY) {
+      if (step !== "done") process.stderr.write("cli-remote: stage " + step + "\n");
+      return;
+    }
+    const index = steps.indexOf(step);
+    if (index < 0 && step !== "done") return;
+    const width = steps.length * 3;
+    const bar = step === "done" ? "=".repeat(width) : ("=".repeat(index * 3) + ">").padEnd(width);
+    const position = step === "done" ? "" : `${index + 1}/${steps.length} `;
+    process.stderr.write(`cli-remote: [${bar}] ${position}${label}\n`);
+  };
+}
+
 export function transferLine(size: number, total: number, rate: number, idle: number, elapsed: number,
   done: boolean, columns: number) {
   const percent = total ? (done && size === total ? 100 : Math.min(99, Math.floor(size * 100 / total))) : undefined;
@@ -31,6 +54,7 @@ export class TransferProgress {
   private last = this.begin;
   private timer: ReturnType<typeof setInterval>;
   private tty = process.stderr.isTTY;
+  private showBar = this.tty || (updateOutput && process.env.CLI_REMOTE_PROGRESS !== "1");
 
   constructor() {
     this.timer = setInterval(() => this.draw(false), this.tty ? 150 : 1000);
@@ -53,9 +77,9 @@ export class TransferProgress {
     const idle = now - this.last;
     const rate = !done && idle >= 2000 ? 0 : (this.size - this.start) * 1000 / Math.max(1, elapsed);
     const text = transferLine(this.size, this.total, rate, idle, elapsed, done,
-      this.tty ? process.stderr.columns || 80 : 0);
+      this.showBar ? process.stderr.columns || 80 : 0);
     if (this.tty) process.stderr.write("\r\x1b[2K" + text + (done ? "\n" : ""));
-    else console.error(text);
+    else process.stderr.write(text + "\n");
   }
 
   message(text: string) {
@@ -72,7 +96,7 @@ export class TransferProgress {
 
 export async function withProgress<T>(enabled: boolean, run: (meter?: TransferProgress) => Promise<T>) {
   const mode = process.env.CLI_REMOTE_PROGRESS;
-  if (!enabled || mode === "0" || (!process.stderr.isTTY && mode !== "1")) return run();
+  if (!enabled || mode === "0" || (!process.stderr.isTTY && !updateOutput && mode !== "1")) return run();
   const meter = new TransferProgress();
   let success = false;
   try {

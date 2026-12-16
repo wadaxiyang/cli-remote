@@ -7,6 +7,22 @@ import { randomUUID } from "node:crypto";
 import { selfCmd } from "../platform";
 import { quote, type Frame } from "../wire";
 
+// The adapter stores bridge errors in data.details, while Paseo displays
+// only message. Translate known scope failures without exposing raw RPC data.
+const recoveryErrors = new Map([
+  ["unknown workspace thread", "Codex session is not registered for this worker and project. Open the original project on the original worker and check the center binding with cli-remote status."],
+  ["invalid legacy workspace thread", "Cannot verify the previous Codex session index. Check the original worker and project path. The old history is unchanged."],
+  ["unverified legacy workspace thread", "The center could not confirm this Codex session in the current project. Check the center binding and whether the session was archived."],
+  ["cannot copy legacy workspace thread", "Could not restore the Codex session index. Check worker storage and file permissions, then reopen the session."],
+]);
+
+export function recoveryError(error: unknown) {
+  const e = error as { code?: number; message?: string; data?: { details?: string } };
+  if (e?.code !== -32603 || e.message !== "Internal error") return error;
+  const message = recoveryErrors.get(e.data?.details ?? "");
+  return message ? { code: e.code, message } : error;
+}
+
 export function start(target: string, permission?: CodexMode) {
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-acp-"));
   const shim = join(dir, "codex");
@@ -44,6 +60,7 @@ export function start(target: string, permission?: CodexMode) {
   fromAgent(frame => {
     const { id, result } = frame;
     if (id != null && !frame.method) {
+      if (frame.error) frame.error = recoveryError(frame.error);
       // Advertise only supported ACP operations, keeping upstream extensions.
       if (result?.protocolVersion) {
         const caps = result.agentCapabilities ?? result.capabilities;

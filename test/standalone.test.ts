@@ -35,6 +35,7 @@ if (bin && release) test("signed update drains the daemon, rejects corrupt asset
     const bad = run("update", "--from", broken);
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toContain("SHA-256 mismatch");
+    expect(bad.stderr.toString()).not.toContain("Release activated");
     expect(run("daemon", "release").stdout.toString().trim()).toBe("null");
     expect(run("daemon", "install").success).toBeTrue();
     const before = await info();
@@ -47,6 +48,13 @@ if (bin && release) test("signed update drains the daemon, rejects corrupt asset
 
     const result = run("update", "--from", release);
     expect(result.stdout.toString()).toContain("when idle");
+    expect(result.stderr.toString()).toContain("[=========] Release activated");
+    expect(result.stderr.toString()).not.toContain("\x1b");
+    const cached = run("update", "--from", release);
+    expect(cached.stdout.toString().trim()).toBe("already up to date");
+    expect(cached.stderr.toString()).toContain("1/3 Checking the signed release manifest");
+    expect(cached.stderr.toString()).toContain("No update needed");
+    expect(cached.stderr.toString()).not.toContain("MiB/s");
     const next = JSON.parse(JSON.parse(run("daemon", "release").stdout.toString()).payload);
     expect(next.id).not.toBe(before.buildId);
     expect(JSON.parse(run("status", "--json").stdout.toString()).buildId).toBe(next.id);
@@ -194,6 +202,9 @@ if (bin && packages && release) test("Linux Lite marks both roles, keeps SSH bin
     expect(sync.stderr.toString()).toContain("github.com download or verification failed, falling back to SSH");
     expect(sync.stderr.toString()).toMatch(/cli-remote: 100% [\d.]+ MiB\/[\d.]+ MiB/);
     expect(sync.stderr.toString()).not.toContain("transfer-size");
+    expect(sync.stderr.toString().match(/cli-remote: stage \w+/g)).toEqual([
+      "cli-remote: stage release", "cli-remote: stage runtime", "cli-remote: stage verify", "cli-remote: stage activate",
+    ]);
     const selected = JSON.parse(JSON.parse(readFileSync(join(release, "release.json"), "utf8")).payload);
     const build = () => JSON.parse(run(worker, "status", "--json").stdout.toString()).buildId;
     expect(build()).toBe(selected.id);

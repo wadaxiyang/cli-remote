@@ -1,4 +1,4 @@
-import { appendFileSync, createReadStream, existsSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, createReadStream, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import type { WorkerMode } from "./worker-acp/permissions";
@@ -10,7 +10,7 @@ import { workspaceState } from "./platform";
 // thread is authoritative; never import arbitrary IDs from the server list.
 export class Sessions {
   readonly dir: string;
-  constructor(backend: "codex" | "grok" | "dsh", host: string, readonly cwd: string, machine?: string, state?: string) {
+  constructor(backend: "codex" | "grok" | "dsh", readonly host: string, readonly cwd: string, machine?: string, state?: string) {
     this.dir = workspaceState(backend, host, cwd, machine, state);
   }
 
@@ -19,7 +19,7 @@ export class Sessions {
   }
 
   owns(id: string) {
-    return typeof id === "string" && /^[\w-]+$/.test(id) && existsSync(join(this.dir, id + ".jsonl"));
+    return typeof id === "string" && /^[\w-]+$/.test(id) && lstatSync(join(this.dir, id + ".jsonl"), { throwIfNoEntry: false })?.isFile() === true;
   }
 
   metadata(id: string): { title?: string; instructionHash?: string; mode?: WorkerMode } {

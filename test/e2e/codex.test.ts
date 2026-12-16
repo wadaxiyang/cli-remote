@@ -7,6 +7,7 @@ import { symlinkSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
+import { workspaceId } from "../../src/platform";
 import { loopback } from "./loopback";
 
 const root = join(import.meta.dir, "../..");
@@ -280,10 +281,33 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       expect(readFileSync(join(work, "full-access-worker.txt"), "utf8").trim()).toBe(work);
       expect(existsSync(join(host, "full-access-worker.txt"))).toBeFalse();
     } finally { await full.close(); }
+    // Simulate an upgrade with only the UUID + SSH name index left on the worker.
+    const state = join(home, ".local/state/cli-remote/codex");
+    const worker = readFileSync(join(home, ".config/cli-remote/node-id"), "utf8").trim();
+    const center = readFileSync(join(host, ".config/cli-remote/node-id"), "utf8").trim();
+    const original = join(state, workspaceId(env.CLI_REMOTE_HOST, worker, work, center), sessionId + ".jsonl");
+    const legacyDir = join(state, workspaceId(env.CLI_REMOTE_HOST, worker, work, ""));
+    const legacy = join(legacyDir, sessionId + ".jsonl");
+    const history = readFileSync(original, "utf8");
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(legacy, history, { mode: 0o600 });
+    const missing = crypto.randomUUID();
+    writeFileSync(join(legacyDir, missing + ".jsonl"), JSON.stringify({ type: "thread", id: missing, cwd: work }) + "\n");
+    rmSync(original);
     const limited = client("codex", work, { ...env, INITIAL_AGENT_MODE: "agent-full-access" }, false, ["--mode", "read-only"]);
     try {
       await limited.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      const unknown = crypto.randomUUID();
+      await expect(limited.call("session/load", { sessionId: unknown, cwd: work, mcpServers: [] }))
+        .rejects.toThrow("Codex session is not registered");
+      await expect(limited.call("session/load", { sessionId: missing, cwd: work, mcpServers: [] }))
+        .rejects.toThrow("center could not confirm");
+      expect(existsSync(join(state, workspaceId(env.CLI_REMOTE_HOST, worker, work, center), missing + ".jsonl"))).toBeFalse();
+      expect(existsSync(original)).toBeFalse();
       const loaded = await limited.call("session/load", { sessionId, cwd: work, mcpServers: [] });
+      expect(readFileSync(original, "utf8")).toBe(history);
+      expect(readFileSync(legacy, "utf8")).toBe(history);
+      expect(inputs).toHaveLength(7);
       expect(loaded.modes.currentModeId).toBe("read-only");
       const before = inputs.length;
       await limited.call("session/set_mode", { sessionId, modeId: "agent-full-access" });

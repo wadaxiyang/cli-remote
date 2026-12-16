@@ -69,7 +69,7 @@ cli-remote init worker --host devbox
 
 The worker binds to the center over SSH and installs the Codex package for its architecture. The center selects the version. On a cache miss the worker tries GitHub Releases for Lite and npm for Codex, then falls back to the center over SSH.
 
-Terminal downloads show a progress bar, bytes transferred and speed. When the file size is known, the bar includes a percentage and ETA. After two seconds without data, it shows the wait time. Set `CLI_REMOTE_PROGRESS=0` to hide the bar.
+Terminal downloads show a progress bar, bytes transferred and speed. When the file size is known, the bar includes a percentage and ETA. After two seconds without data, it shows the wait time. The `cli-remote update` command also shows update stages when files are already cached. Set `CLI_REMOTE_PROGRESS=0` to hide progress.
 
 Append `--lazy` to the second command to defer installation until the first Codex session. Set `CLI_REMOTE_DOWNLOAD=ssh` on workers that must skip public downloads.
 

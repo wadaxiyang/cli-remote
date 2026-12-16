@@ -8,6 +8,7 @@ import { standalone } from "../platform";
 import { PROTOCOL } from "../wire";
 import { commitWorker, selectWorker } from "./release";
 import { installRuntime } from "./runtime";
+import { updateStages } from "./progress";
 
 async function initCenter() {
   // Repeating init must not restart a running service or interrupt a session.
@@ -30,17 +31,15 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
   if (previous?.role === "center") {
     throw new Error("this user serves as a center. Run cli-remote daemon uninstall when idle before switching to worker");
   }
-  const progress = (step: string) => {
-    if (!bind && process.env.CLI_REMOTE_PROGRESS === "1") console.error("cli-remote: stage " + step);
-  };
-  if (!selected) progress("release");
+  const progress = bind ? undefined : updateStages(!m.lazy);
+  if (!selected) progress?.("release", "Checking the center release");
   if (!selected && standalone) await selectWorker(m.host, false);
   const requireMatch = (version: string) => {
     if (version !== pkg.version) throw new Error("center release changed or worker version differs. Run cli-remote update again");
   };
   let expected = bind ? process.env.CLI_REMOTE_INIT_CENTER : undefined;
   if (!m.lazy) {
-    progress("runtime");
+    progress?.("runtime", "Checking the Codex runtime");
     const remote = await checkCenter(m.host);
     requireMatch(remote.version);
     if (expected && remote.centerId !== expected)
@@ -48,7 +47,7 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
     expected = bind ? remote.centerId : verifyCenter(m.host, remote.centerId);
     await installRuntime(m.host);
   }
-  progress("verify");
+  progress?.("verify", "Verifying the center and worker versions");
   const center = await contact(m.host, bind ? localWorker() : undefined, { bind, expected });
   requireMatch(center.version);
   if (!center.centerId) throw new Error("update the center to enable identity verification");
@@ -60,7 +59,7 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
     }
     await printStatus(false, undefined, center);
   }
-  progress("activate");
+  progress?.("activate", "Activating the worker release");
   await commitWorker(m.host);
   if (!bind) {
     // A pre-0.2 worker only stored its SSH alias. Pin the first verified
@@ -70,6 +69,7 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
       saveMachine({ ...previous, centerId });
       rememberCenter(m.host, centerId);
     }
+    progress?.("done", "Sync complete");
     console.log("synced", pkg.version, "from", m.host);
   }
 }

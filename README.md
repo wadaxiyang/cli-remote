@@ -71,7 +71,7 @@ cli-remote init worker --host devbox
 
 工作机通过 SSH 绑定中心机，按中心机指定的版本安装本机架构的 Codex 执行包。缺少文件时优先从官方源下载（Lite 走 GitHub Releases，Codex 走 npm），失败后通过 SSH 从中心机获取。已校验的缓存可直接复用。
 
-终端会显示下载进度条、速度和已传输大小。已知文件大小时还会显示百分比和预计剩余时间。连续两秒没有收到数据时，进度条会显示等待时长。设置 `CLI_REMOTE_PROGRESS=0` 可关闭进度条。
+终端会显示下载进度条、速度和已传输大小。已知文件大小时还会显示百分比和预计剩余时间。连续两秒没有收到数据时，进度条会显示等待时长。运行 `cli-remote update` 时，即使命中缓存也会显示更新步骤。设置 `CLI_REMOTE_PROGRESS=0` 可关闭进度条。
 
 只用 Claude Code、Grok Build 或 DSH 时，在第二条命令末尾加 `--lazy`，首次启动 Codex 时再安装。工作机禁止访问公网时，设置 `CLI_REMOTE_DOWNLOAD=ssh`。
 

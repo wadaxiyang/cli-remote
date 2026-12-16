@@ -5,6 +5,7 @@
 // the active build. v0.1.8 also lacks the DSH command.
 // Through v0.1.11 update and CLI_REMOTE_PIN dispatch predate strict version checks.
 // Through v0.1.14 the launcher handles init and rejects codex --direct before selection.
+// Through v0.2.1 the launcher runs update without stage bars or default pipe progress.
 // Digests are the uncompressed "files" entries in their signed release.json.
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
@@ -49,6 +50,10 @@ const oldLauncher = new Set([
   "7522a92576f7b1d636340564ca2121650e8ad1ab0047ee04d3e67554fd148d61",
   "6faad23aaf507eca98db7c83c1a1be73f0e9ba972ed943b62b9c9749e54a5360",
   "a0cc695bb5c07d9a871534c05406fef085f2e0a5ebee49ca1a03b15c9586efd3",
+  "c95a58d55be90c91d303780767677a08155d62dffdcfd9d8212909ab860ee44f",
+  "9f00420f3189f1a89728950587a18dd6de4d5461a04b3af39a6947d46dc8e559",
+  "e41ced95db69f9b5aa9f5a497bc057f5892eda2cced3b161900494505c694cea",
+  "8f8f4847bde702864f64ad755ecfabfad45f8a3b8360d303245ccd20d6c897fe",
 ]);
 const launcher = join(home, ".local/bin/cli-remote");
 

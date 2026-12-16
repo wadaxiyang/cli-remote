@@ -134,3 +134,7 @@ Claude Code 验证基线从 2.1.347 前移到 [2.1.348](https://github.com/anthr
 - Codex 改为默认守护模式，显式直连使用 `--direct`。旧启动器会在选择新版前解析参数。核对 [v0.1.12](https://github.com/wadaxiyang/cli-remote/releases/download/v0.1.12/release.json)、[v0.1.13](https://github.com/wadaxiyang/cli-remote/releases/download/v0.1.13/release.json)、[v0.1.14](https://github.com/wadaxiyang/cli-remote/releases/download/v0.1.14/release.json) 的 Ed25519 签名和版本后，将两个架构的未压缩摘要加入旧启动器清单。三个版本都能传递已签名的激活清单。
 - 扫描跳过落后于实测基线的版本。单一来源失败时保留其他结果，所有来源失败时检查返回非零。实跑发现 Claude Agent SDK 0.3.348 与当前适配器的 0.3.347 精确依赖不符，Codex 0.178.0 超出 `^0.177.4`，两者保留原锁定值。
 - 诊断中 Claude Code 的 `tested` 与 `recommended` 分别记录。已签名的推荐不会覆盖 Lite 的 Claude 实测结论。
+
+### CLI 更新进度
+
+`update` 由启动器执行。核对 [v0.2.0](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.0/release.json) 和 [v0.2.1](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.1/release.json) 清单的 Ed25519 签名和版本后，将 Linux x64、ARM64 的未压缩摘要加入旧启动器清单。这两个版本均可传递签名清单。Linux x64 使用临时签名构建验证直接命令、管理首页、管道和缓存命中，另以 OpenSSH 回环验证同步和 Paseo 逐行输出。ARM64 仅交叉编译。

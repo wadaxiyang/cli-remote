@@ -190,3 +190,11 @@ test("failed transports stay visible briefly, with no record for catalog lookups
     expect(existsSync(path)).toBeFalse();
   } finally { close(); }
 });
+
+test("legacy Codex indexes require both identities, exact paths and stable local evidence", () => {
+  const { home, exec, close } = setup();
+  try {
+    const check = exec(["test/e2e/codex-legacy.ts", home]);
+    expect(check.exitCode, check.stderr.toString().slice(0, 900)).toBe(0);
+  } finally { close(); }
+});

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Frame } from "../wire";
 import { checkVersion, parseVersion } from "../compatibility";
 import { Sessions } from "../sessions";
+import { legacyThread } from "./legacy";
 
 type Send = (message: Frame) => void;
 type Id = NonNullable<Frame["id"]>;
@@ -19,6 +20,7 @@ export class Bridge {
   private reply?: Frame;
   private ready = false;
   private pending = new Map<Id, { method: string; threadId?: string }>();
+  private verifying = new Map<Id, { frame: Frame; commit: () => boolean }>();
   private active = new Set<string>();
   private turns = new Set<string>();
   private requests = new Map<Id, string>();
@@ -30,7 +32,7 @@ export class Bridge {
   }
 
   get idle() {
-    return this.ready && !this.pending.size && !this.requests.size && !this.turns.size;
+    return this.ready && !this.verifying.size && !this.pending.size && !this.requests.size && !this.turns.size;
   }
 
   constructor(
@@ -61,7 +63,23 @@ export class Bridge {
     if (/^(environment\/|command\/|fs\/|account\/(login|logout)|config\/(value|batchWrite)|thread\/(fork|environment\/|delete|archive|unarchive))/.test(method)) {
       return reject("operation not supported on remote host");
     }
+    if (["thread/start", "thread/resume", "turn/start"].includes(method) && p.cwd && p.cwd !== this.sessions.cwd)
+      return reject("wrong workspace");
+    if ((method === "thread/start" || method === "thread/resume") && (p.path || p.history || p.ephemeral))
+      return reject("unsupported thread source");
     if (p.threadId && !this.active.has(p.threadId) && !this.sessions.owns(p.threadId)) {
+      if (method === "thread/resume" && id != null && typeof p.threadId === "string") {
+        let commit;
+        try { commit = legacyThread(this.sessions, p.threadId); }
+        catch { return reject("invalid legacy workspace thread"); }
+        if (commit) {
+          const check = randomUUID();
+          this.verifying.set(check, { frame, commit });
+          return this.remote({ id: check, method: "thread/list", params: {
+            includedThreadIds: [p.threadId], cwd: this.sessions.cwd, archived: false, modelProviders: [],
+          } });
+        }
+      }
       return reject("unknown workspace thread");
     }
     if (method === "thread/list") {
@@ -69,11 +87,7 @@ export class Bridge {
       if (!ids.length) return this.client({ id, result: { data: [], nextCursor: null } });
       p.includedThreadIds = ids;
     }
-    if (["thread/start", "thread/resume", "turn/start"].includes(method) && p.cwd && p.cwd !== this.sessions.cwd) {
-      return reject("wrong workspace");
-    }
     if (method === "thread/start" || method === "thread/resume") {
-      if (p.path || p.history || p.ephemeral) return reject("unsupported thread source");
       if (method === "thread/resume" && !this.sessions.owns(p.threadId)) return reject("unknown workspace thread");
       if (policy) {
         p.developerInstructions = [p.developerInstructions, policy.instructions].filter(Boolean).join("\n\n");
@@ -103,6 +117,21 @@ export class Bridge {
   fromServer = (frame: Frame) => {
     const { id, method, params: p = {}, result } = frame;
     if (!method && id != null) {
+      const check = this.verifying.get(id);
+      if (check) {
+        this.verifying.delete(id);
+        const thread = result?.data?.[0];
+        const reject = (message: string) => this.client({ id: check.frame.id, error: { code: -32602, message } });
+        if (frame.error || !Array.isArray(result?.data) || result.data.length !== 1 ||
+            thread?.id !== check.frame.params?.threadId || thread.cwd !== this.sessions.cwd)
+          return reject("unverified legacy workspace thread");
+        try {
+          if (!check.commit()) return reject("invalid legacy workspace thread");
+        } catch { return reject("cannot copy legacy workspace thread"); }
+        // The original request has never been sent. Apply the normal checks,
+        // MCP mapping and team policy exactly once after publication.
+        return this.fromClient(check.frame);
+      }
       if (!this.ready && id === this.init) {
         if (frame.error) return this.fail(new Error("remote initialization failed"));
         // The official app-server identifies itself as <client>/<version>.
