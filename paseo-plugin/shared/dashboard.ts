@@ -5,6 +5,14 @@ import { backends, codexMode } from "./settings";
 const backend = z.enum(backends);
 const workspace = z.string().min(1).max(256);
 export const linkSchema = z.object({
+  activity: z.enum(["idle", "running", "approval"]).optional(),
+  reason: z.enum(["ssh", "transport", "replay", "busy", "gone", "refused", "protocol", "identity", "timeout"]).optional(),
+  lastContact: z.number().int().nonnegative().optional(),
+  reconnectSince: z.number().int().nonnegative().optional(),
+  pendingInputs: z.number().int().nonnegative().optional(),
+  replayBytes: z.number().int().nonnegative().optional(),
+  lingerMs: z.number().int().nonnegative().optional(),
+  reloadPending: z.boolean().optional(),
   id: z.string(), backend, host: z.string(), version: z.string(), workerId: z.string(),
   model: z.string().optional(), effort: z.string().optional(),
   workspaceId: z.string().optional(), agentId: z.string().optional(),

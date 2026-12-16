@@ -946,3 +946,13 @@ for (const backend of ["cc", "grok", "dsh"] as const)
     assert.equal(current(), "auto");
     assert.ok(!readFileSync(launch.env.LAUNCHES, "utf8").includes("--mode"));
   });
+
+test("link diagnostics preserve old rows, expose only typed metadata and reject negative counters", () => {
+  const legacy = { id: "a", backend: "cc", host: "box", version: "0.1.14", workerId: "id", transport: "daemon",
+    state: "reconnecting", started: 10, changed: 11, attempts: 2 };
+  assert.equal(linkSchema.parse(legacy).activity, undefined);
+  const metrics = { ...legacy, reason: "ssh", lastContact: 11, reconnectSince: 12, pendingInputs: 3,
+    replayBytes: 1024, lingerMs: 120000, reloadPending: true, activity: "approval" };
+  assert.deepEqual(linkSchema.parse({ ...metrics, prompt: "private" }), { ...metrics, reconnects: 0 });
+  assert.equal(linkSchema.safeParse({ ...metrics, pendingInputs: -1 }).success, false);
+});

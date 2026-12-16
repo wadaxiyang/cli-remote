@@ -103,7 +103,7 @@ Workers do not run a background service. A worker can stay registered after it d
 
 ## Paseo plugin
 
-Run [Paseo](https://github.com/getpaseo/paseo) 0.21.3 or later on the **worker**. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions.
+Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions.
 
 ```sh
 paseo daemon config set pluginsEnabled true

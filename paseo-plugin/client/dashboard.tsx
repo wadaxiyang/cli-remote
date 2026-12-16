@@ -13,7 +13,7 @@ import {
 } from "../shared/dashboard";
 import { ConnectionSettings } from "./connection-settings";
 import { useWords } from "./locale";
-import { Card, Button, Detail, line, name, time, stateText, type Colors, type Texts } from "./widgets";
+import { LinkDetails, Card, Button, Detail, line, name, time, stateText, type Colors, type Texts } from "./widgets";
 import { WorkerConnections } from "./overview";
 import { useHealth } from "./health";
 
@@ -107,6 +107,7 @@ function Connections({ c, workspaceId, agentId, report }: { c: Colors; workspace
         <Text selectable style={{ color: c.foreground }}>{row.host} · {row.transport === "daemon" ? t("Daemon", "守护模式") : t("Direct SSH", "SSH 直连")} · v{row.version}</Text>
         {row.model && <Detail c={c} label={t("Model", "模型")} value={row.model} />}
         {row.effort && <Detail c={c} label={t("Thinking effort", "思考强度")} value={row.effort} />}
+        <LinkDetails row={row} c={c} t={t} />
         {row.reconnects > 0 && <Text style={{ color: c.foregroundMuted }}>{t("Recovered connections", "成功重连")} · {row.reconnects}</Text>}
         <Text selectable style={{ color: c.foregroundMuted }}>{t("Worker", "工作机")} {row.workerId.slice(0, 8)} · {time(row.changed)}</Text>
         {row.backend === "codex" && row.state === "connected" && row.agentId && (agentId

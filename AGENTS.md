@@ -18,7 +18,7 @@
 | Codex CLI | [agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp) · [openai/codex](https://github.com/openai/codex) | 当前组合为 `@agentclientprotocol/codex-acp@2.16.0` 与两端 `codex-cli 0.177.4`。复用 [App Server](https://learn.chatgpt.com/docs/app-server) 和实验性的 [Exec Server](https://github.com/openai/codex/tree/rust-v0.177.4/codex-rs/exec-server)。 |
 | Grok Build | [xai-org/grok-build](https://github.com/xai-org/grok-build) · [ACP 源码文档快照](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) | 官方 `grok agent --no-leader stdio`，Linux x64 双机验证版本为 2.0.21。以实际 ACP 能力协商为准。 |
 | DeepSeek Harness | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | 官方 `dsh --profile acp`，基线 `0.3.0-rc.2`。使用中心机账号，复用 Grok 的工作机 MCP 和会话隔离。 |
-| 客户端集成 | [getpaseo/paseo](https://github.com/getpaseo/paseo) · [cc-remote/paseo-plugin](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2/paseo-plugin) | 保持标准 ACP 客户端可用。`paseo-plugin/` 独立维护，基于 `@getpaseo/plugin@0.21.3` 使用命令式 ACP Provider，保留项目目录隔离，不把 Paseo 设为核心运行依赖。 |
+| 客户端集成 | [getpaseo/paseo](https://github.com/getpaseo/paseo) · [cc-remote/paseo-plugin](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2/paseo-plugin) | 保持标准 ACP 客户端可用。`paseo-plugin/` 独立维护，基于 `@getpaseo/plugin@0.21.5` 使用命令式 ACP Provider，保留项目目录隔离，不把 Paseo 设为核心运行依赖。 |
 
 ## 修改路径
 

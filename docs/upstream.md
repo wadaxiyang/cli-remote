@@ -124,3 +124,7 @@ Claude Code 验证基线从 2.1.347 前移到 [2.1.348](https://github.com/anthr
 - [Claude ACP 0.118.0](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.118.0) 与 [Codex ACP 2.16.0](https://github.com/agentclientprotocol/codex-acp/releases/tag/v2.16.0) 共用 [SDK 2.15.0](https://github.com/agentclientprotocol/typescript-sdk/releases/tag/v2.15.0)。Claude Agent SDK 精确使用 0.3.347，Codex 保持 0.177.4。传输源码基线未变。
 - 重做 v1、v2 和模型发现补丁，保留上游探测时关闭 hooks 和 MCP 的选项。阻止两家上游新增的会话回退接口，保留会话加载与恢复。
 - 扫描按适配器的实际依赖声明求交集，候选版本不得低于当前实测组合。能独立验证的变更继续单测，需要同时更新的放进 joint 组。无法满足的范围在摘要中说明，单个来源失败时继续检查其他来源。CI 使用隔离目录安装实测 Claude CLI，发布签名前用临时密钥运行独立版测试。
+
+### Paseo v1.1.12
+
+更新到 [Paseo SDK 0.21.5](https://github.com/getpaseo/paseo/releases/tag/v0.21.5)。保留按工作目录启动与配置更新测试。连接诊断字段全部可选，旧工作机仍可展示传输状态。使用 npm ci、类型检查和 48 项插件测试验证。尚未验收真实桌面和移动端 UI。

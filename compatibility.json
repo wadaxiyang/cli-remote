@@ -11,7 +11,7 @@
     "@agentclientprotocol/codex-acp": "2.16.0",
     "@agentclientprotocol/sdk": "2.15.0"
   },
-  "paseo": { "minimum": "0.21.3", "tested": "0.21.3" },
+  "paseo": { "minimum": "0.21.5", "tested": "0.21.5" },
   "sources": {
     "AkaraChen/cc-remote": "95f5d792534bdbe20a57794645a95394b81adff2",
     "xai-org/grok-build": "2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8"

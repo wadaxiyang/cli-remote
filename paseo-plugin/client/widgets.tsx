@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -40,4 +41,36 @@ export function stateText(t: Texts, { state, attempts }: Link) {
   return { connecting: t("Connecting", "连接中"), connected: t("Connected", "已连接"),
     reconnecting: t("Reconnecting", "重连中"), failed: t("Connection failed", "连接失败"),
     closed: t("Closed", "已关闭") }[state];
+}
+
+export function LinkDetails({ row, c, t, compact }: { row: Link; c: Colors; t: Texts; compact?: boolean }) {
+  const [now, setNow] = useState(Date.now);
+  const since = row.state === "reconnecting" ? row.reconnectSince : undefined;
+  useEffect(() => {
+    if (!since) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [since]);
+  const elapsed = since ? Math.max(0, now - since) : 0;
+  const reason = row.reason && {
+    ssh: t("SSH disconnected", "SSH 已断开"), transport: t("Transport closed", "传输已关闭"),
+    replay: t("Incomplete replay", "回放不完整"), busy: t("Already attached", "实例已连接"),
+    gone: t("Instance unavailable", "实例不可用"), refused: t("Connection refused", "连接被拒绝"),
+    protocol: t("Protocol error", "协议错误"), identity: t("Center changed", "中心机身份已变化"),
+    timeout: t("Timeout", "连接超时"),
+  }[row.reason];
+  return <>
+    {row.activity && row.state === "connected" && <Detail c={c} label={t("Task", "任务")}
+      value={{ idle: t("Idle", "空闲"), running: t("Running", "执行中"), approval: t("Awaiting approval", "等待审批") }[row.activity]} />}
+    {reason && <Detail c={c} label={t("Reason", "原因")} value={reason} />}
+    {!!since && <Detail c={c} label={t("Reconnecting for", "重连耗时")} value={Math.floor(elapsed / 1000) + " s"} />}
+    {!!since && row.lingerMs != null && <Detail c={c} label={t("Estimated retention left", "预计保留剩余")}
+      value={Math.max(0, Math.ceil((row.lingerMs - elapsed) / 1000)) + " s"} />}
+    {row.reloadPending && <Text style={{ color: c.statusWarning }}>{t("Center update waiting for idle", "中心机正在等待空闲重载")}</Text>}
+    {!compact && <>
+      {!!row.lastContact && <Detail c={c} label={t("Last contact", "最后通信")} value={time(row.lastContact)} />}
+      {row.pendingInputs != null && <Detail c={c} label={t("Unacknowledged inputs", "待确认输入")} value={String(row.pendingInputs)} />}
+      {row.replayBytes != null && <Detail c={c} label={t("Last known replay buffer", "最近回放缓存")} value={Math.ceil(row.replayBytes / 1024) + " KiB"} />}
+    </>}
+  </>;
 }

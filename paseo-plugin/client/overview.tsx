@@ -8,7 +8,7 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { connectionSettings, type Backend } from "../shared/settings";
 import { workerLinks, type Link } from "../shared/dashboard";
 import { health, remoteDraft } from "../shared/overview";
-import { Button, Card, Detail, line, name, stateText, time, type Colors, type Texts } from "./widgets";
+import { LinkDetails, Button, Card, Detail, line, name, stateText, time, type Colors, type Texts } from "./widgets";
 import { useWords } from "./locale";
 import { useForeground, useHealth } from "./health";
 
@@ -123,6 +123,7 @@ function ConnectionRow({ panel, row }: { panel: PluginSurfaceProps; row: Link })
     <Detail c={c} label={name(row.backend) + " · " + row.agentId?.slice(0, 8)}
       value={stateText(t, row) + (row.attempts ? " × " + row.attempts : "")}
       color={row.state === "connected" ? c.statusSuccess : row.state === "failed" ? c.statusDanger : c.statusWarning} />
+    <LinkDetails row={row} c={c} t={t} compact />
     <Text numberOfLines={1} style={{ color: c.foregroundMuted }}>{workspace?.directory ?? row.workspaceId}</Text>
   </Pressable>;
 }

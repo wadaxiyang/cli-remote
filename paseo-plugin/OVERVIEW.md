@@ -4,7 +4,7 @@ Run Codex, Claude Code, Grok Build or DeepSeek Harness with the login on your ce
 
 ## Install on the worker
 
-Use Paseo 0.21.3 or later. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
+Use Paseo 0.21.5 or later. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
 
 On the machine running the Paseo daemon, bind the worker to your center. Skip this step if it is already bound.
 
@@ -79,7 +79,7 @@ To change just one connected Codex agent, open **Session connection**. If the sa
 
 ## Usage and balances
 
-Open **Usage → DeepSeek Harness (Remote)** to view the center account’s recharge and bonus balances. You can also run `cli-remote usage dsh --refresh`. Balance support requires CLI 0.1.10 and plugin 1.1.5 or later. Select the pin beside **Total (CNY)** or **Total (USD)** once on each device. Totals combine recharge and bonus amounts within each currency. Paseo 0.21.3 has no native yuan unit, so each credit represents one yuan. The sidebar displays just the number for CNY and may abbreviate large amounts. Balances do not trigger percentage alerts.
+Open **Usage → DeepSeek Harness (Remote)** to view the center account’s recharge and bonus balances. You can also run `cli-remote usage dsh --refresh`. Balance support requires CLI 0.1.10 and plugin 1.1.5 or later. Select the pin beside **Total (CNY)** or **Total (USD)** once on each device. Totals combine recharge and bonus amounts within each currency. Paseo 0.21.5 has no native yuan unit, so each credit represents one yuan. The sidebar displays just the number for CNY and may abbreviate large amounts. Balances do not trigger percentage alerts.
 
 Open Paseo’s **Usage** or run `paseo usage` to check limits for Claude, Codex and Grok. Paseo controls how percentages appear. The plugin’s sidebar panel and dashboard do not poll for usage. The center may report a weekly limit alone, both a five-hour and a weekly limit, or additional model limits. Workers sharing the same center login see the same quota.
 
