@@ -29,15 +29,13 @@ export function assess(backend: Backend, info: Version, capabilities?: boolean):
   const tested = cli[backend].tested;
   const result = (status: Status, reason: string) => ({ backend, installed, tested, status, reason });
   if (info.missing) return result("incompatible", "CLI not found");
-  if (installed && backend === "cc" && Bun.semver.order(installed, cli.cc.minimum) < 0) {
-    return result("incompatible", "requires Claude Code >= " + cli.cc.minimum);
-  }
   if (installed && backend === "codex" && installed !== workerCodex) {
     return result("incompatible", "worker exec-server requires " + workerCodex);
   }
   if (capabilities === false) return result("incompatible", "required protocol capability missing");
   if (!installed) return result("untested", "version unavailable");
   if (installed === tested) return result("verified", "matches tested baseline");
+  if (backend === "cc") return result("untested", "outside this release’s tested Claude Code version");
   return capabilities ? result("compatible", "required probes passed") : result("untested", "run worker doctor to check capabilities");
 }
 

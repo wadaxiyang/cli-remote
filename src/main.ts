@@ -68,6 +68,7 @@ async function host(flag: string | undefined, cc: boolean) {
 }
 
 async function main(args: string[]) {
+  if (!args.includes("--codex-acp") && !args.includes("--serve") && !args.includes("--app-server") && !args.includes("--helper")) delete process.env.CLI_REMOTE_CENTER_ID;
   const selected = args[0] === "--selected";
   if (selected) args.shift();
   const backend = args.shift();
@@ -175,6 +176,7 @@ async function main(args: string[]) {
   }
 
   const target = await host(flag, cc);
+  if (mode === "shim" && !process.env.CLI_REMOTE_CENTER_ID) throw new Error("missing verified center identity");
   if (standalone && !selected && mode === "doctor" && machine()?.role === "worker") {
     // Probe the locally active build. Only explicit sync or an ACP launch
     // should fetch or activate new software.
@@ -183,10 +185,10 @@ async function main(args: string[]) {
   if (standalone && !selected && mode === "acp") {
     await (await import("./distribution/release")).selectWorker(target, cc);
   }
-  // Daemon channels carry metadata in hello. Direct sessions and probes
-  // have no persistent channel, so record a single contact at startup.
+  // Pin identity before selecting a history directory or starting an adapter.
   const direct = cc ? !(await import("./claude/ssh")).daemonEnabled()
     : backend === "codex" && process.env.CLI_REMOTE_DAEMON !== "on";
+  if (mode === "acp") process.env.CLI_REMOTE_CENTER_ID = await (await import("./workers")).sessionCenter(target, cc);
   if (mode === "acp") (await import("./connections")).beginConnection(cc ? "cc" : backend, target, !direct);
   if (standalone && mode === "doctor" && backend === "codex") {
     const state = await (await import("./distribution/runtime")).runtimeState();
@@ -200,7 +202,7 @@ async function main(args: string[]) {
       return;
     }
   }
-  if (mode === "doctor" || (mode === "acp" && direct)) {
+  if (mode === "doctor") {
     const m = machine();
     if (m?.role === "worker" && m.host === target) {
       const center = await (await import("./workers")).contact(target);

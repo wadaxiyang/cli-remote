@@ -9,13 +9,13 @@ import { home, nodeId } from "../platform";
 import { proxy } from "./proxy";
 import { localTranscript } from "./sessions";
 import type { ToolStash } from "./tools";
-import { agentPath, quote, REMOTE_PATH } from "../wire";
+import { agentPath, centerGuard, quote, REMOTE_PATH } from "../wire";
 import { rsh } from "../ssh";
 
 export { quote, REMOTE_PATH, rsh };
 
 export const hostDir = (cwd: string) => `.cli-remote/ws/${nodeId()}${cwd.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1")}`;
-const enter = (cwd: string) => `mkdir -p "$HOME"/${quote(hostDir(cwd))} && cd "$HOME"/${quote(hostDir(cwd))}`;
+const enter = (cwd: string) => centerGuard() + `mkdir -p "$HOME"/${quote(hostDir(cwd))} && cd "$HOME"/${quote(hostDir(cwd))}`;
 
 /** The shell command the host runs: enter the folder, then exec claude. */
 export const remoteCommand = (args: string[], env: Record<string, string>, cwd: string) =>
@@ -31,17 +31,15 @@ export function uploadCommand(sessionId: string, cwd: string, localBytes: number
 export async function uploadTranscript(
   sshBase: string[], sessionId: string, cwd: string, file: string, signal?: AbortSignal,
 ): Promise<void> {
-  if (signal?.aborted) return;
+  signal?.throwIfAborted();
+  const proc = Bun.spawn([...sshBase, uploadCommand(sessionId, cwd, statSync(file).size)], {
+    stdin: Bun.file(file), stdout: "ignore", stderr: "inherit", windowsHide: true,
+  });
+  const abort = () => { try { proc.kill(); } catch {} };
+  signal?.addEventListener("abort", abort, { once: true });
   try {
-    const size = statSync(file).size;
-    const proc = Bun.spawn([...sshBase, uploadCommand(sessionId, cwd, size)], {
-      stdin: Bun.file(file), stdout: "ignore", stderr: "inherit", windowsHide: true,
-    });
-    const abort = () => { try { proc.kill(); } catch {} };
-    signal?.addEventListener("abort", abort, { once: true });
-    await proc.exited.catch(() => {});
-    signal?.removeEventListener("abort", abort);
-  } catch {}
+    if (await proc.exited !== 0) throw new Error("Claude transcript upload failed. Check center identity and SSH");
+  } finally { signal?.removeEventListener("abort", abort); }
 }
 
 /** Runs claude on the host with these arguments, for `cli-remote cc --cli`. */
@@ -166,7 +164,9 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
     const resume = argument(options.args, "--resume");
     const transcript = resume && resume !== uploadedResume && !options.signal?.aborted ? localTranscript(resume, cwd) : undefined;
     if (transcript && resume) {
-      try { Bun.spawnSync([...base, uploadCommand(resume, cwd, statSync(transcript).size)], { stdin: Bun.file(transcript), stdout: "ignore", stderr: "inherit" }); } catch {}
+      const upload = Bun.spawnSync([...base, uploadCommand(resume, cwd, statSync(transcript).size)],
+        { stdin: Bun.file(transcript), stdout: "ignore", stderr: "inherit" });
+      if (!upload.success) throw new Error("Claude transcript upload failed. Check center identity and SSH");
     }
     const mergedEnv = { ...added, ...env }, session = { cwd, hostDir: hostDir(cwd), mode: argument(options.args, "--permission-mode") ?? "default" };
     if (useDaemon) {

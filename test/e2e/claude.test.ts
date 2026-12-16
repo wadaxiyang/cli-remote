@@ -51,7 +51,8 @@ for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted
       if (++calls === 2) return stream(body.model, {
         name: "mcp__cc__Bash", input: { command: 'printf "%s" "$WORKER_TEST_MARKER"' },
       });
-      if (calls === 3) workerShell = JSON.stringify(body.messages.at(-1)).includes(marker);
+      if (calls === 3) workerShell = body.messages.some((m: any) => Array.isArray(m.content) &&
+        m.content.some((b: any) => b.type === "tool_result" && JSON.stringify(b.content).includes(marker)));
       if (calls === 1 || calls === 4) return stream(body.model, {
         name: "mcp__cc__Write", input: { file_path: calls === 1 ? "worker.txt" : "denied.txt", content: "local write" },
       });
@@ -84,11 +85,11 @@ exec ${quote(cli)} "$@"
       daemon = await loopback(dir, host, process.env.PATH!);
       env.CLI_REMOTE_SSH = daemon.ssh + " -S none -o HostName=127.0.0.1";
     }
-    if (binary && !shared) {
+    if (!shared) {
       // Direct SSH bypasses the daemon, but still negotiates the center Lite release.
       mkdirSync(join(host, ".config/cli-remote"), { recursive: true });
       writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
-      writeFileSync(join(host, ".local/bin/cli-remoted"), `#!/bin/sh\nexec ${quote(binary)} daemon "$@"\n`, { mode: 0o700 });
+      writeFileSync(join(host, ".local/bin/cli-remoted"), `#!/bin/sh\nexec ${entry.map(quote).join(" ")} daemon "$@"\n`, { mode: 0o700 });
     }
     if (shared) {
       const install = daemonControl(host, env.PATH!, "install");

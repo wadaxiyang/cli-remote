@@ -1,3 +1,6 @@
+import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import { workspaceId } from "../src/platform";
 import { expect, test } from "bun:test";
 import { connect } from "node:net";
 import { createInterface } from "node:readline";
@@ -128,3 +131,57 @@ test("daemon counts live and detached worker channels without changing reconnect
     expect(rows()[0]).toMatchObject({ id, active: 0, detached: 0 });
   } finally { close(); }
 }, 20000);
+
+test("aliases share a verified center and replacing it requires an explicit rebind", () => {
+  const { center, a, ok, run, bind, close } = fixture();
+  try {
+    bind(a);
+    const identity = () => JSON.parse(ok(a, "status", "--json"));
+    const { centerId, workerId } = identity();
+    const history = join(a, ".local/state/cli-remote/dsh", workspaceId("box", workerId, a, centerId));
+    mkdirSync(history, { recursive: true });
+    writeFileSync(join(history, "local.jsonl"), "{}\n");
+    bind(a, "alias");
+    expect(identity().centerId).toBe(centerId);
+    expect(ok(a, "sessions", "--json")).toContain("local");
+    writeFileSync(join(center, ".config/cli-remote/node-id"), crypto.randomUUID());
+    expect(run(a, "cc").success).toBeFalse();
+    expect(run(a, "update").success).toBeFalse();
+    expect(identity().centerId).toBe(centerId);
+    bind(a, "alias");
+    expect(identity().centerId).not.toBe(centerId);
+    expect(JSON.parse(ok(a, "sessions", "--json")).sessions).toEqual([]);
+    expect(readFileSync(join(history, "local.jsonl"), "utf8")).toBe("{}\n");
+  } finally { close(); }
+}, 15000);
+
+test("missing final SQLite row cannot turn into a successful exit on reattach", async () => {
+  const { center, ok, close } = fixture();
+  const root = join(center, ".cli-remote");
+  const attach = (out: number) => {
+    const socket = connect(join(root, "daemon.sock"));
+    const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+    socket.write(encodeMsg({ type: "hello", replay: true, protocol: PROTOCOL, id: "lost", out,
+      spawn: out ? undefined : { cwd: ".", argv: ["sh", "-c", "echo one; sleep .4; echo two"], env: {} } }));
+    return { socket, next: async () => JSON.parse((await lines.next()).value!) };
+  };
+  try {
+    ok(center, "daemon", "install");
+    const first = attach(0);
+    expect((await first.next()).type).toBe("ok");
+    expect((await first.next()).type).toBe("replayed");
+    expect((await first.next()).seq).toBe(1);
+    first.socket.destroy();
+    const db = new Database(join(root, "daemon.db"));
+    try {
+      const rows = db.query("SELECT seq FROM lines WHERE id = 'lost'");
+      for (let n = 0; n < 100 && rows.all().length < 2; n++) await Bun.sleep(20);
+      expect(rows.all().length).toBe(2);
+      db.run("DELETE FROM lines WHERE id = 'lost' AND seq = 2");
+    } finally { db.close(); }
+    const second = attach(1);
+    expect((await second.next()).type).toBe("ok");
+    expect(await second.next()).toMatchObject({ type: "error", code: "gone" });
+    second.socket.destroy();
+  } finally { close(); }
+}, 10000);

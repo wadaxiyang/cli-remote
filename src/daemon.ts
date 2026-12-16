@@ -8,7 +8,7 @@ import { versionService } from "./compatibility";
 import { backends } from "./backends";
 import { logEvent } from "./logs";
 import { registerWorker } from "./registry";
-import { home, selfCmd } from "./platform";
+import { home, nodeId, selfCmd } from "./platform";
 import {
   CATALOG_MAX_BYTES, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, readLine,
   type ClientMsg, type Control, type InstanceInfo, type ServerMsg, type SpawnSpec,
@@ -96,7 +96,7 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 };
 
 type Instance = {
-  drain?: boolean;
+  drain?: boolean; replaying?: boolean;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number;
   state: "running" | "detached" | "exited";
@@ -160,13 +160,14 @@ export async function serve(dir = daemonDir()): Promise<void> {
   };
   const deliverExit = (inst: Instance, socket = inst.client) => {
     flushStderr(inst, socket);
-    if (send(socket, { type: "exit", code: inst.exitCode, signal: inst.signalCode })) inst.exitDelivered = true;
+    if (send(socket, { type: "exit", out: inst.outSeq, code: inst.exitCode, signal: inst.signalCode })) inst.exitDelivered = true;
   };
   const exited = (inst: Instance, code: number | null, signal: NodeJS.Signals | null) => {
     if (inst.state === "exited") return;
     inst.state = "exited";
     inst.exitCode = code;
     inst.signalCode = signal;
+    if (inst.replaying) return;
     deliverExit(inst);
     inst.drop?.();
     inst.exitDelivered ? forget(inst) : setLinger(inst, () => forget(inst));
@@ -220,7 +221,14 @@ export async function serve(dir = daemonDir()): Promise<void> {
         inst.baseSeq = inst.outSeq;
         inst.bytes = 0;
       }
-      send(inst.client, batch.map((line, i) => encodeMsg({ type: "out", seq: firstSeq + i, line })).join(""));
+      const client = inst.client;
+      if (client && !inst.replaying) {
+        send(client, batch.map((line, i) => encodeMsg({ type: "out", seq: firstSeq + i, line })).join(""));
+        if (client.writableNeedDrain && !child.stdout!.isPaused()) {
+          child.stdout!.pause();
+          client.once("drain", () => { if (inst.client === client) child.stdout!.resume(); });
+        }
+      }
     };
     const stdoutParser = createLineParser((line) => pending.push(line), undefined, Infinity);
     const pushStderr = (text: string) => {
@@ -267,11 +275,15 @@ export async function serve(dir = daemonDir()): Promise<void> {
         const msg = req as ClientMsg;
         if (msg.type === "close") return void stopInstance(attached);
         if (msg.type !== "in") return;
+        if (attached.replaying) return fail("refused", "input before replay completed");
         if (!Number.isInteger(msg.seq) || msg.seq <= 0 || typeof msg.line !== "string") return fail("refused", "invalid in message");
         if (msg.seq <= attached.inSeq) return;
         if (msg.seq !== attached.inSeq + 1) return fail("refused", "gap in daemon input");
         if (!attached.child.stdin?.writable) return fail("gone", "child input closed");
-        attached.child.stdin.write(`${msg.line}\n`);
+        if (!attached.child.stdin.write(msg.line + "\n") && !socket.isPaused()) {
+          socket.pause();
+          attached.child.stdin.once("drain", () => socket.resume());
+        }
         attached.inSeq = msg.seq;
         return void send(socket, { type: "ack_in", seq: msg.seq });
       }
@@ -311,7 +323,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
       }
       if (req.reload) {
         reloadPending = true;
-        for (const inst of instances.values()) if (inst.drain) send(inst.client, { type: "drain" });
+        for (const inst of instances.values()) if (inst.drain && !inst.replaying) send(inst.client, { type: "drain" });
         return endJson({ ok: true, pending: Boolean(instances.size || queries || closing) }, () => setImmediate(reloadWhenIdle));
       }
       if (req.stop) { socket.once("close", shutdown); return endJson({ ok: true, pid: process.pid }, shutdown); }
@@ -323,9 +335,10 @@ export async function serve(dir = daemonDir()): Promise<void> {
       }
       if (typeof req.id !== "string" || !req.id || !Number.isInteger(req.out) || req.out < 0) return fail("refused", "invalid hello");
 
+      if (req.centerId !== undefined && req.centerId !== nodeId()) return fail("refused", "center identity changed");
       let inst = instances.get(req.id);
       if (!inst) {
-        if (!req.spawn) return fail("gone", "session not found");
+        if (req.out !== 0 || !req.spawn) return fail("gone", "session not found");
         const peer = req.clientVersion ?? req.worker?.version;
         if (peer && peer !== pkg.version) return fail("refused", "cli-remote version mismatch. Sync the worker and reload the center daemon");
         const created = start(req.id, req.spawn);
@@ -341,25 +354,6 @@ export async function serve(dir = daemonDir()): Promise<void> {
       }
 
       clearTimeout(inst.linger);
-      send(socket, { type: "ok", protocol: PROTOCOL, in: inst.inSeq });
-      try {
-        let buf = "";
-        spool.replay(inst.id, req.out, (seq, line) => {
-          buf += encodeMsg({ type: "out", seq, line });
-          if (buf.length >= 65536) { send(socket, buf); buf = ""; }
-        });
-        send(socket, buf);
-      } catch (err) { console.error(`cli-remoted: replay failed for ${inst.id}:`, err); }
-
-      if (inst.state === "exited") {
-        deliverExit(inst, socket);
-        parser.stop();
-        socket.end();
-        return inst.exitDelivered ? forget(inst) : setLinger(inst, () => forget(inst));
-      }
-      flushStderr(inst, socket);
-      if (socket.destroyed) { parser.stop(); return detachInst(inst); }
-
       // Attribution is informational only. Never change ownership or replay
       // semantics based on worker-supplied metadata.
       if (req.worker && (!inst.workerId || inst.workerId === req.worker.id)) {
@@ -368,12 +362,14 @@ export async function serve(dir = daemonDir()): Promise<void> {
       }
       logEvent("channel", "attached");
       attached = inst;
-      inst.state = "running";
+      if (inst.state !== "exited") inst.state = "running";
       inst.client = socket;
       // A control message, never part of the vendor stream or replay cursor.
       // Notify reconnecting workers only after replaying their missed output.
       inst.drain = req.drain === true;
-      if (reloadPending && inst.drain) send(socket, { type: "drain" });
+      inst.replaying = true;
+      inst.child.stdout?.pause();
+      socket.pause();
       parser.setMaxBytes(Math.max(cap, DEFAULT_SPOOL_BYTES));
       const onClose = () => inst!.drop?.(false);
       inst.drop = (end = true) => {
@@ -381,11 +377,47 @@ export async function serve(dir = daemonDir()): Promise<void> {
         parser.stop();
         socket.off("close", onClose).off("error", onClose);
         inst!.client = inst!.drop = undefined;
+        socket.off("drain", pump);
+        inst!.replaying = false;
+        inst!.child.stdout?.resume();
         if (end) socket.end();
         else if (inst!.state === "running") detachInst(inst!);
+        else setLinger(inst!, () => forget(inst!));
       };
       socket.on("close", onClose).on("error", onClose);
-      if (socket.readableEnded && inst.client === socket) socket.end();
+      // The client holds unacknowledged inputs until the entire replay is verified.
+      // A detached child may have already exited, including with status zero.
+      let cursor: number = req.out;
+      const pump = () => {
+        if (inst.client !== socket || socket.destroyed) return;
+        try {
+          if (cursor < inst.outSeq) {
+            cursor = spool.replay(inst.id, cursor, (seq, line) =>
+              socket.write(encodeMsg({ type: "out", seq, line })), inst.outSeq);
+            if (socket.writableNeedDrain) { socket.once("drain", pump); return; }
+            if (cursor !== inst.outSeq) throw new Error("incomplete replay");
+          }
+        } catch {
+          logEvent("channel", "failed");
+          fail("gone", "daemon replay failed or incomplete");
+          inst.drop?.(false);
+          return;
+        }
+        inst.replaying = false;
+        if (req.replay) send(socket, { type: "replayed", out: cursor, bytes: inst.bytes, lingerMs });
+        if (inst.state === "exited") {
+          deliverExit(inst, socket);
+          inst.drop?.();
+          return inst.exitDelivered ? forget(inst) : setLinger(inst, () => forget(inst));
+        }
+        flushStderr(inst);
+        if (reloadPending && inst.drain) send(socket, { type: "drain" });
+        inst.child.stdout?.resume();
+        socket.resume();
+        if (socket.readableEnded) socket.end();
+      };
+      send(socket, { type: "ok", protocol: PROTOCOL, in: inst.inSeq });
+      pump();
     };
 
     const parser = createLineParser(

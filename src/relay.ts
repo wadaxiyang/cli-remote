@@ -23,23 +23,27 @@ function sendPacket(output: Writable, key: Buffer, role: "center" | "worker", pa
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(Buffer.from(role));
   const data = cipher.update(JSON.stringify(packet));
-  output.write(Buffer.concat([iv, data, cipher.final(), cipher.getAuthTag()]).toString("base64") + "\n");
+  return output.write(Buffer.concat([iv, data, cipher.final(), cipher.getAuthTag()]).toString("base64") + "\n");
 }
 
 function link(input: Readable, output: Writable, key: Buffer, role: "center" | "worker",
   rpc: Writable, signal: AbortSignal, control: (packet: Extract<Packet, { type: "ready" | "open" | "unavailable" }>) => void,
   fail: (error: Error) => void) {
   const sockets = new Map<number, Socket>();
+  const blocked = new Set<Writable>();
   const incoming = Buffer.from(role === "center" ? "worker" : "center");
 
   function send(packet: Packet) {
     if (signal.aborted) return;
-    sendPacket(output, key, role, packet);
+    return sendPacket(output, key, role, packet);
   }
   function forward(id: number, stream: Readable) {
     stream.on("data", (data: Buffer) => {
       for (let i = 0; i < data.length; i += 65536) {
-        send({ type: "data", id, data: data.subarray(i, i + 65536).toString("base64") });
+        if (send({ type: "data", id, data: data.subarray(i, i + 65536).toString("base64") }) === false && !stream.isPaused()) {
+          stream.pause();
+          output.once("drain", () => { if (!signal.aborted) stream.resume(); });
+        }
       }
     });
   }
@@ -59,7 +63,16 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
       const msg: Packet = JSON.parse(Buffer.concat([cipher.update(frame.subarray(12, -16)), cipher.final()]).toString());
       if (msg.type === "data") {
         const dest = msg.id === 0 ? rpc : sockets.get(msg.id);
-        dest?.write(Buffer.from(msg.data, "base64"));
+        if (dest && !dest.write(Buffer.from(msg.data, "base64")) && !blocked.has(dest)) {
+          blocked.add(dest);
+          input.pause();
+          const resume = () => {
+            dest.off("drain", resume).off("close", resume);
+            blocked.delete(dest);
+            if (!blocked.size && !signal.aborted) input.resume();
+          };
+          dest.once("drain", resume).once("close", resume);
+        }
       } else if (msg.type === "close") {
         sockets.get(msg.id)?.end();
         sockets.delete(msg.id);

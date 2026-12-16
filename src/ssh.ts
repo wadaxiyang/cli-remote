@@ -1,6 +1,6 @@
 import { userInfo } from "node:os";
 import { WINDOWS } from "./platform";
-import { agentPath } from "./wire";
+import { agentPath, centerGuard } from "./wire";
 
 /** Splits a shell-style command string into argv tokens, honoring quotes, escapes, and Windows paths. */
 export function splitArgs(input: string): string[] {
@@ -62,6 +62,6 @@ export function codexSsh(host: string, ports: number[] = []) {
     ...command, "-T", "-S", "none", "-o", "ControlMaster=no", "-o", "BatchMode=yes",
     "-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=INFO", ...KEEPALIVE,
     ...ports.flatMap(port => ["-R", `127.0.0.1:0:127.0.0.1:${port}`]), host,
-    ...(ports.length ? [`${agentPath("codex")}; exec env CODEX_EXEC_SERVER_URL=none codex app-server --stdio`] : []),
+    ...(ports.length ? [centerGuard() + `${agentPath("codex")}; exec env CODEX_EXEC_SERVER_URL=none codex app-server --stdio`] : []),
   ];
 }

@@ -43,7 +43,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | 后端 | 中心机版本 | 登录命令 |
 | --- | --- | --- |
 | Codex CLI | `0.177.4` | `codex login` |
-| Claude Code | `2.1.248` 或更高 | `claude auth login` |
+| Claude Code | `2.1.348`（实测） | `claude auth login` |
 | Grok Build | `2.0.21`（已验证） | `grok login` |
 | DeepSeek Harness | `0.3.0-rc.2` | `dsh web` |
 

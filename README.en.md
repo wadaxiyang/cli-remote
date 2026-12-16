@@ -43,7 +43,7 @@ Install only the official CLIs you intend to use. Make sure the user service and
 | Backend | Version on the center | Sign in |
 | --- | --- | --- |
 | Codex CLI | `0.177.4` | `codex login` |
-| Claude Code | `2.1.248` or later | `claude auth login` |
+| Claude Code | `2.1.348` (tested) | `claude auth login` |
 | Grok Build | `2.0.21` (tested) | `grok login` |
 | DeepSeek Harness | `0.3.0-rc.2` | `dsh web` |
 

@@ -38,9 +38,9 @@ test("classify a known mismatch independently from failed probes and untested ve
   expect(parseVersion("v1.2.3-beta.1")).toBe("1.2.3-beta.1");
   expect(parseVersion("unavailable")).toBeUndefined();
   expect(assess("cc", { version: cli.cc.tested }).status).toBe("verified");
-  expect(assess("cc", { version: "2.1.247" }, true).status).toBe("incompatible");
+  expect(assess("cc", { version: "2.1.347" }, true).status).toBe("untested");
   expect(assess("cc", { version: "3.0.0" }).status).toBe("untested");
-  expect(assess("cc", { version: "3.0.0" }, true).status).toBe("compatible");
+  expect(assess("cc", { version: "3.0.0" }, true).status).toBe("untested");
   expect(assess("codex", { version: "0.1.0" }, true).status).toBe("incompatible");
   expect(assess("codex", { version: workerCodex }, true).status).not.toBe("incompatible");
   expect(assess("grok", { version: cli.grok.tested }, false).status).toBe("incompatible");

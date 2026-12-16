@@ -373,3 +373,23 @@ describe("daemon install without systemctl", () => {
     if (!existedBefore) expect(existsSync(wrapper)).toBe(false);
   });
 });
+
+test("fragmented large lines and replay backpressure preserve exact boundaries", () => {
+  const lines: string[] = [];
+  const parser = createLineParser(line => lines.push(line));
+  const part = Buffer.from("界".repeat(2048));
+  for (let i = 0; i < 1024; i++) parser.push(part);
+  parser.push("\r\nnext\n");
+  expect(lines.map(line => line.length)).toEqual([2048 * 1024, 4]);
+  const spool = openSpool(":memory:");
+  try {
+    spool.appendBatch("x", 1, ["a", "b", "c"]);
+    const cursor = spool.replay("x", 0, () => false, 3);
+    expect(cursor).toBe(1);
+    const seen: string[] = [];
+    expect(spool.replay("x", cursor, (_, line) => seen.push(line), 3)).toBe(3);
+    expect(seen).toEqual(["b", "c"]);
+    spool.append("y", 2, "b");
+    expect(() => spool.replay("y", 0, () => {}, 2)).toThrow("gap");
+  } finally { spool.close(); }
+});

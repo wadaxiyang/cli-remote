@@ -40,8 +40,8 @@ export function nodeId() {
   return z.uuidv4().parse(readFileSync(file, "utf8").trim());
 }
 
-export function workspaceId(host: string, machine: string, project: string) {
-  return createHash("sha256").update(JSON.stringify(["uuid", host, machine, project])).digest("hex");
+export function workspaceId(host: string, machine: string, project: string, centerId = process.env.CLI_REMOTE_CENTER_ID) {
+  return createHash("sha256").update(JSON.stringify(centerId ? ["center", z.uuidv4().parse(centerId), machine, project] : ["uuid", host, machine, project])).digest("hex");
 }
 
 export function workspaceState(backend: "codex" | "cc" | "grok" | "dsh", host: string, cwd: string, machine?: string,
@@ -53,7 +53,7 @@ export function workspaceState(backend: "codex" | "cc" | "grok" | "dsh", host: s
   const dir = join(state, "cli-remote", backend, workspaceId(host, machine ?? nodeId(), project));
   // Adopt only the exact local pre-UUID workspace, never a directory on the
   // center, another project, or a symlink. Never merge two existing histories.
-  if (!machine && !existsSync(dir)) {
+  if (!machine && !process.env.CLI_REMOTE_CENTER_ID && !existsSync(dir)) {
     const old = path([host, hostname(), project]);
     try {
       if (lstatSync(old).isDirectory()) renameSync(old, dir);

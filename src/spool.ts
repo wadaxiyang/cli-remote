@@ -42,8 +42,16 @@ export function openSpool(path: string) {
     append,
     appendBatch: (id: string, startSeq: number, lines: string[]): number =>
       (lines.length ? insertBatch(id, startSeq, lines) : 0),
-    replay: (id: string, afterSeq: number, write: (seq: number, line: string) => void) => {
-      for (const r of selectReplay.values(id, afterSeq) as Iterable<[number, string]>) write(r[0], r[1]);
+    replay: (id: string, afterSeq: number, write: (seq: number, line: string) => unknown, through?: number) => {
+      let cursor = afterSeq;
+      for (const [seq, line] of selectReplay.values(id, afterSeq) as Iterable<[number, string]>) {
+        if (through !== undefined && (seq !== cursor + 1 || seq > through)) throw new Error("spool sequence gap");
+        cursor = seq;
+        // Release the SQLite iterator before waiting for socket drain.
+        if (write(seq, line) === false) return cursor;
+      }
+      if (through !== undefined && cursor !== through) throw new Error("incomplete spool");
+      return cursor;
     },
     trim(id: string, targetBytes: number, cap = targetBytes * 2): { baseSeq: number; bytes: number } {
       const row = trimQuery.get(id, targetBytes, cap)!;

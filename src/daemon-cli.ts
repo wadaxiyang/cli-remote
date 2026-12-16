@@ -45,7 +45,10 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
     const { localName, nodeId, decodeWorker, registerWorker, forgetWorker } = await import("./registry");
     const centerId = role === "center" ? nodeId() : undefined;
     if (role === "center" && arg) {
-      if (arg === "register" && argv.length === 3) registerWorker(decodeWorker(argv[2]));
+      if (arg === "register" && (argv.length === 3 || argv.length === 4)) {
+        if (argv[3] && argv[3] !== centerId) throw new Error("center identity changed. Verify SSH and rebind explicitly");
+        registerWorker(decodeWorker(argv[2]));
+      }
       else if (arg === "forget" && (argv.length === 3 || argv.length === 4)) {
         // Rebinding to a different SSH alias of this center keeps the new registration.
         if (centerId !== argv[3]) forgetWorker(argv[2]);

@@ -3,17 +3,17 @@ import { join } from "node:path";
 import pkg from "../package.json";
 import { ask } from "./daemon";
 import { dataRoot, fromCenter, mkdir } from "./distribution/files";
-import { clearWorker, machine } from "./machine";
+import { clearWorker, machine, knownCenter, rememberCenter, verifyCenter } from "./machine";
 import { boundWorker, centerIdentity, encodeWorker, forgetWorker, listWorkers, localName, nodeId, type Worker } from "./registry";
 import { PROTOCOL, type InstanceInfo } from "./wire";
 
 type Identity = ReturnType<typeof centerIdentity.parse>;
 
-export async function checkCenter(host: string, args: string[] = []): Promise<Identity> {
+export async function checkCenter(host: string, args: string[] = [], cc = false): Promise<Identity> {
   mkdir(dataRoot);
   const tmp = mkdtempSync(join(dataRoot, ".check-")), file = join(tmp, "center");
   try {
-    await fromCenter(host, ["identity", ...args], file, 4096);
+    await fromCenter(host, ["identity", ...args], file, 4096, cc);
     const remote = centerIdentity.safeParse(JSON.parse(readFileSync(file, "utf8"))).data;
     if (remote?.protocol !== PROTOCOL) {
       throw new Error("run cli-remote init center on " + host + " using a compatible version");
@@ -22,8 +22,19 @@ export async function checkCenter(host: string, args: string[] = []): Promise<Id
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-export function contact(host: string, worker: Worker | undefined = boundWorker(host)) {
-  return checkCenter(host, worker ? ["register", encodeWorker(worker)] : []);
+export async function contact(host: string, worker: Worker | undefined = boundWorker(host), bind = false, cc = false) {
+  const previous = bind ? undefined : knownCenter(host);
+  const remote = await checkCenter(host, worker ? ["register", encodeWorker(worker), ...(previous ? [previous] : [])] : [], cc);
+  if (!bind && previous) verifyCenter(host, remote.centerId);
+  return remote;
+}
+
+export async function sessionCenter(host: string, cc: boolean) {
+  const remote = await contact(host, boundWorker(host), false, cc);
+  const id = verifyCenter(host, remote.centerId);
+  if (remote.version !== pkg.version) throw new Error("worker and center versions differ. Run cli-remote update");
+  if (!knownCenter(host)) rememberCenter(host, id);
+  return id;
 }
 
 export async function unregister(host: string, exceptCenter?: string) {
@@ -97,7 +108,7 @@ export async function printStatus(json = false, host?: string, known?: Identity)
   if (json) {
     const { buildId } = await import("./distribution/release");
     console.log(JSON.stringify({ ...local, ...center, features: ["connections", "backend-doctor", "codex-mode", "grok-catalog", "cc-catalog"], buildId: buildId || undefined, centerVersion: remote?.version,
-      centerId: remote?.centerId, centerHostname: remote?.hostname, centerDaemon: remote?.daemon }));
+      centerId: remote?.centerId ?? (m?.role === "worker" ? m.centerId : undefined), centerHostname: remote?.hostname, centerDaemon: remote?.daemon }));
     return;
   }
   console.log("role:", local.role);

@@ -41,11 +41,31 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   let child: ChildProcess | undefined, reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let sink = {
     line: (l: string) => { chunkOut += `${l}\n`; },
-    flush: () => { if (chunkOut) { stdout.write(chunkOut); chunkOut = ""; } },
+    flush: () => {
+      if (!chunkOut) return;
+      const source = child?.stdout;
+      if (!stdout.write(chunkOut) && source) {
+        source.pause();
+        stdout.once("drain", () => source.resume());
+      }
+      chunkOut = "";
+    },
     end: () => { sink.flush(); stdout.end(); },
   };
 
-  let queued = 0, acknowledged = 0;
+  let queued = 0, acknowledged = 0, sent = 0;
+  const flushInput = () => {
+    const output = child?.stdin;
+    if (!ready || !output?.writable || output.writableNeedDrain) return;
+    while (sent < nextIn) {
+      const entry = inQueue[sent - acknowledged]!;
+      sent = entry.seq;
+      if (!output.write(encodeMsg({ type: "in", seq: sent, line: entry.line }))) {
+        output.once("drain", () => { if (child?.stdin === output) flushInput(); });
+        break;
+      }
+    }
+  };
   let drain: { idle: () => boolean; close: () => void } | undefined;
   let drainTimer: ReturnType<typeof setInterval> | undefined;
   const cancelDrain = () => {
@@ -71,7 +91,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     }, 1000).unref();
   };
   const ack = (seq: number) => {
-    if (!Number.isSafeInteger(seq) || seq < acknowledged || seq > nextIn) return false;
+    if (!Number.isSafeInteger(seq) || seq < acknowledged || seq > sent) return false;
     acknowledged = seq;
     while (inQueue.length && inQueue[0]!.seq <= seq) queued -= Buffer.byteLength(inQueue.shift()!.line);
     return true;
@@ -119,7 +139,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     if (queued > dataMaxBytes) return void stop("SIGTERM", new Error("daemon input queue full"));
     const entry = { seq: ++nextIn, line };
     inQueue.push(entry);
-    if (ready && child?.stdin?.writable) child.stdin.write(encodeMsg({ type: "in", seq: entry.seq, line }));
+    flushInput();
   };
   const stdinParser = createLineParser(pushIn, undefined, Infinity);
   stdin.on("data", stdinParser.push).on("end", stdinParser.flush).on("error", () => {});
@@ -131,12 +151,13 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     const proc = spawn(cmd!, [...base, opts.remoteCommand ?? `${REMOTE_PATH} exec cli-remoted attach`], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     child = proc;
     let handshaked = false;
+    const resumed = connectedOnce;
     proc.stdin!.on("error", () => {});
     proc.stderr!.on("data", (chunk: Buffer) => process.stderr.write(chunk));
     let worker;
     try { worker = opts.workerHost ? boundWorker(opts.workerHost) : undefined; }
     catch { console.error("cli-remote: worker identity unavailable"); }
-    proc.stdin!.write(encodeMsg({ type: "hello", drain: true, clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
+    proc.stdin!.write(encodeMsg({ type: "hello", replay: true, centerId: process.env.CLI_REMOTE_CENTER_ID, drain: true, clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
 
     const detach = () => {
       cancelDrain();
@@ -167,19 +188,25 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
             const got = typeof m?.protocol === "number" ? `protocol ${m.protocol}` : "legacy response";
             return reject(`daemon protocol mismatch (expected protocol ${PROTOCOL}, got ${got})${installHint}`, 1);
           }
-          const resumed = connectedOnce;
-          handshaked = connectedOnce = ready = true;
-          attempt = 0;
+          handshaked = connectedOnce = true;
           parser.setMaxBytes(dataMaxBytes);
           if (!ack(m.in)) return reject("invalid daemon input cursor", 1);
+          return;
+        }
+        if (m.type === "replayed") {
+          if (ready || m.out !== lastOut) return reject("incomplete daemon replay", 1);
+          ready = true;
+          attempt = 0;
+          sent = acknowledged;
           if (opts.workerHost && (resumed || opts.spawn.argv[0] === "claude")) linkState("connected");
-          if (inQueue.length && proc.stdin!.writable) proc.stdin!.write(inQueue.map((q) => encodeMsg({ type: "in", seq: q.seq, line: q.line })).join(""));
+          flushInput();
           return;
         }
         const msg = m as ServerMsg;
+        if (!ready && msg.type !== "out" && msg.type !== "stderr") return reject("missing daemon replay confirmation", 1);
         if (msg.type === "drain") return requestDrain();
-        if (msg.type === "out" && msg.seq > lastOut) {
-          if (msg.seq !== lastOut + 1) return reject("gap in daemon output", 1);
+        if (msg.type === "out") {
+          if (msg.seq !== lastOut + 1 || typeof msg.line !== "string") return reject("gap in daemon output", 1);
           lastOut = msg.seq;
           sink.line(msg.line);
         } else if (msg.type === "ack_in") {
@@ -187,6 +214,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
         }
         else if (msg.type === "stderr" && msg.text) process.stderr.write(msg.text);
         else if (msg.type === "exit") {
+          if (msg.out !== lastOut) return reject("missing final daemon output", 1);
           detach();
           try { proc.stdin!.end(); } catch {}
           killSoon(proc, 500);

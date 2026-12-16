@@ -3,7 +3,7 @@ import { localWorker } from "../registry";
 import { checkCenter, contact, printStatus, unregister } from "../workers";
 import { ask } from "../daemon";
 import { runDaemonCli, writeLauncher } from "../daemon-cli";
-import { machine, saveMachine, validHost, type Machine } from "../machine";
+import { machine, saveMachine, validHost, rememberCenter, verifyCenter, type Machine } from "../machine";
 import { standalone } from "../platform";
 import { PROTOCOL } from "../wire";
 import { commitWorker, selectWorker } from "./release";
@@ -40,18 +40,21 @@ export async function syncWorker(m: Extract<Machine, { role: "worker" }>, select
   };
   if (!m.lazy) {
     progress("runtime");
-    requireMatch((await checkCenter(m.host)).version);
+    const remote = await checkCenter(m.host);
+    requireMatch(remote.version);
+    if (!bind) verifyCenter(m.host, remote.centerId);
     await installRuntime(m.host);
   }
   progress("verify");
-  const center = await contact(m.host, bind ? localWorker() : undefined);
+  const center = await contact(m.host, bind ? localWorker() : undefined, bind);
   requireMatch(center.version);
   if (bind) {
-    saveMachine(m);
+    if (!center.centerId) throw new Error("update the center to enable identity verification");
+    saveMachine({ ...m, centerId: center.centerId });
+    rememberCenter(m.host, center.centerId);
     if (previous?.role === "worker" && previous.host !== m.host) {
       await unregister(previous.host, center.centerId);
     }
-    if (!center.centerId) console.error("cli-remote: update the center to enable worker registration");
     await printStatus(false, undefined, center);
   } else console.log("synced", pkg.version, "from", m.host);
   progress("activate");

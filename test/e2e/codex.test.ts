@@ -97,8 +97,8 @@ wire_api="responses"
         mkdirSync(cache, { recursive: true });
         copyFileSync(archive, join(cache, codexPackage(target()).name));
       }
-      if (!reconnect) expect(daemonControl(host, env.PATH, "install").exitCode).toBe(0);
     }
+    if (!reconnect) expect(daemonControl(host, env.PATH, "install").exitCode).toBe(0);
     if (env.CLI_REMOTE_HOST === "127.0.0.1") {
       ssh = await loopback(dir, host, env.PATH);
       env.CLI_REMOTE_SSH = ssh.ssh;
@@ -268,7 +268,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
     const transcript = files.find(f => f.endsWith(sessionId + ".jsonl"))!;
     expect(readFileSync(transcript, "utf8")).toContain("done");
   } finally {
-    if (reconnect || binary) daemonControl(host, env.PATH, "stop");
+    daemonControl(host, env.PATH, "stop");
     await ssh?.stop();
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });

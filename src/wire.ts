@@ -5,6 +5,11 @@ export const CATALOG_MAX_BYTES = 512 * 1024;
 export const HANDSHAKE_MAX_BYTES = 64 * 1024;
 export const DEFAULT_SPOOL_BYTES = 64 * 1024 * 1024;
 export const REMOTE_PATH = `PATH="$HOME/.local/bin:$PATH"`;
+// Recheck on the actual SSH connection before any transcript or project data.
+export function centerGuard() {
+  const id = process.env.CLI_REMOTE_CENTER_ID;
+  return id ? '[ "$(cat "$HOME/.config/cli-remote/node-id")" = ' + quote(id) + ' ] || exit 125; ' : "";
+}
 export const agentPath = (name: "cc" | "codex") => {
   const root = `"$HOME/.cli-remote/agents/${name}/current"`;
   const bin = name === "cc" ? "claude" : "codex";
@@ -16,17 +21,18 @@ export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export type SpawnSpec = { argv: string[]; cwd: string; env: Record<string, string> };
 export type ClientMsg =
-  | { type: "hello"; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean; drain?: boolean }
+  | { type: "hello"; centerId?: string; replay?: boolean; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean; drain?: boolean }
   | { type: "in"; seq: number; line: string }
   | { type: "close" };
 export type ServerMsg =
   | { type: "drain" }
+  | { type: "replayed"; out: number; bytes: number; lingerMs: number }
   | { type: "ok"; protocol: number; in: number }
   | { type: "error"; code: "gone" | "busy" | "refused"; message: string }
   | { type: "out"; seq: number; line: string }
   | { type: "ack_in"; seq: number }
   | { type: "stderr"; text: string }
-  | { type: "exit"; code: number | null; signal: NodeJS.Signals | null };
+  | { type: "exit"; out: number; code: number | null; signal: NodeJS.Signals | null };
 export type InstanceInfo = {
   id: string; workerId?: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
   started: number; baseSeq: number; outSeq: number; inSeq: number; bytes: number;
@@ -43,13 +49,15 @@ export function createLineParser(
   onError?: (err: Error) => void,
   maxBytes = DEFAULT_SPOOL_BYTES,
 ) {
-  let carry: Buffer | undefined, tailBuf: Buffer | undefined;
+  const parts: Buffer[] = [];
+  let bytes = 0, tailBuf: Buffer | undefined;
   let tailPos = 0, stopped = false, limit = maxBytes;
 
   const stop = (): Buffer => {
     stopped = true;
     const rest = tailBuf ? tailBuf.subarray(tailPos) : Buffer.alloc(0);
-    carry = tailBuf = undefined;
+    parts.length = bytes = 0;
+    tailBuf = undefined;
     tailPos = 0;
     return rest;
   };
@@ -62,17 +70,17 @@ export function createLineParser(
         const nl = c.indexOf(10, start);
         const end = nl < 0 ? c.length : nl;
         const span = end - start;
-        if ((carry?.length ?? 0) + span > limit) {
+        if (bytes + span > limit) {
           stop();
           return onError?.(new Error(`line exceeds ${limit} bytes`));
         }
         if (nl < 0) {
-          if (span > 0) carry = carry ? Buffer.concat([carry, c.subarray(start)]) : c.subarray(start);
+          if (span > 0) { parts.push(c.subarray(start)); bytes += span; }
           break;
         }
-        const full = carry ? (span > 0 ? Buffer.concat([carry, c.subarray(start, end)]) : carry) : undefined;
-        const line = full ? stripCr(full, 0, full.length) : stripCr(c, start, end);
-        carry = undefined;
+        if (bytes && span) parts.push(c.subarray(start, end));
+        const line = bytes ? stripCr(Buffer.concat(parts, bytes + span), 0, bytes + span) : stripCr(c, start, end);
+        parts.length = bytes = 0;
         tailBuf = c;
         tailPos = start = nl + 1;
         onLine(line);
@@ -81,9 +89,9 @@ export function createLineParser(
       tailPos = 0;
     },
     flush() {
-      if (stopped || !carry?.length) return;
-      const line = stripCr(carry, 0, carry.length);
-      carry = undefined;
+      if (stopped || !bytes) return;
+      const line = stripCr(Buffer.concat(parts, bytes), 0, bytes);
+      parts.length = bytes = 0;
       if (line) onLine(line);
     },
     stop,

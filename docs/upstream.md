@@ -112,3 +112,9 @@ git diff "$base" "$tip" -- src patches test paseo-plugin package.json bun.lock
 - Codex ACP 从 2.14.1 升至 2.15.0，配合 Codex CLI 0.177.4。保留本地标题和额度窗口处理。Claude Code 从 2.1.340 升至 2.1.346，Claude ACP 仍为 0.117.1。
 - 依赖检查确认两个适配器共用 ACP SDK 2.14.0，Claude 使用 Agent SDK 0.3.341。分别试装 Agent SDK 0.3.346、ACP SDK 2.15.0 时，检查均报告适配器加载旧版本及锁文件重复项。
 - Linux x64 常规测试、真实 SSH 回环和签名独立版测试通过。回环及独立版测试使用本机 Claude Code 2.1.346 和模拟模型。中心机实际账号查询通过，未做跨主机或 ARM64 原生验收。
+
+### CLI v0.1.15 · 2026-12-15
+
+Claude Code 验证基线从 2.1.347 前移到 [2.1.348](https://github.com/anthropics/claude-code/releases/tag/v2.1.348)，包括 HTTP MCP 短时断网修复。后续以当前实测版本为升级起点，不维护最低版本矩阵。版本不一致时报告未测试，Codex 两端继续精确匹配。Claude 工具回归按 tool_result 查找随机工作机标记。
+
+重连新增回放完成确认和最终游标校验。通过删除隔离 SQLite 中最后一条输出，验证退出码为零也不能掩盖缺失。中心机 UUID 从绑定、连接检查到恢复始终参与校验，旧路径历史仅保留在原地。

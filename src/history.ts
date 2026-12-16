@@ -1,6 +1,7 @@
 import { existsSync, closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { backends, type Backend } from "./backends";
+import { knownCenter } from "./machine";
 import { home, nodeId, workspaceId, workspaceState } from "./platform";
 
 export type Summary = { backend: Backend; sessionId: string; cwd: string; title: string; updatedAt: string };
@@ -63,6 +64,8 @@ export async function listHistory(args: string[], host: (flag: string | undefine
     else throw new Error("usage: cli-remote sessions [--backend cc|codex|grok|dsh] [--host <host>] [--all] [--json]");
   }
   const target = await host(flag, only === "cc");
+  const id = knownCenter(target);
+  if (id) process.env.CLI_REMOTE_CENTER_ID = id;
   const machine = nodeId(), cwd = realpathSync(process.cwd());
   const rows: Summary[] = [];
   for (const backend of only ? [only] : backends) {

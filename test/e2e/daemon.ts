@@ -1,10 +1,14 @@
-import { statSync } from "node:fs";
+import { mkdirSync, writeFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ask } from "../../src/daemon";
 import { entry } from "./client";
 
 // Exercise the public daemon commands only in the fixture's disposable HOME.
 export function daemonControl(home: string, path: string, command: "install" | "status" | "stop") {
+  if (command === "install") {
+    mkdirSync(join(home, ".config/cli-remote"), { recursive: true });
+    writeFileSync(join(home, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
+  }
   const options = {
     cwd: home, stdin: "ignore",
     env: {
