@@ -8,7 +8,7 @@ import { parseVersion } from "../../src/compatibility";
 import { quote } from "../../src/wire";
 import { loopback } from "./loopback";
 import { daemonControl, requestReload } from "./daemon";
-import { binary, client, connections, entry } from "./client";
+import { binary, client, connections, entry, memberEnv } from "./client";
 
 function stream(model: string, tool?: { name: string; input: object }) {
   const start = tool ? { type: "tool_use", id: "tool_" + crypto.randomUUID(), name: tool.name, input: {} } : { type: "text", text: "" };
@@ -36,6 +36,7 @@ for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted
   const marker = crypto.randomUUID();
   let workerShell = false;
   let calls = 0, messages = 0;
+  const team: boolean[][] = [];
   const rules: number[][] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -47,6 +48,7 @@ for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted
         content: [{ type: "text", text: "Fixture" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
       if (!body.tools?.length || body.output_config?.format) return stream(body.model);
       const system = JSON.stringify(body.system ?? "");
+      team.push([system.includes("TEAM_MEMBER_ONLY"), body.tools.some((t: any) => ["Agent", "Task", "TeamCreate"].includes(t.name))]);
       rules.push(["COMMON_WORKER_RULE", "CLAUDE_WORKER_RULE", "NEW_WORKER_RULE", "CENTER_ONLY_RULE"]
         .map(rule => system.split(rule).length - 1));
       if (++calls === 2) return stream(body.model, {
@@ -81,7 +83,7 @@ export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_
 exec ${quote(cli)} "$@"
 `, { mode: 0o700 });
     const env = { CLI_REMOTE_DOWNLOAD: "ssh", PATH: binary ? "/usr/bin:/bin" : process.env.PATH, HOME: home, SHELL: "/bin/bash",
-      WORKER_TEST_MARKER: marker, CLI_REMOTE_HOST: target, CLI_REMOTE_SSH: ssh, ...(shared ? {} : { CLI_REMOTE_DAEMON: "off" }) };
+      ...(shared ? memberEnv : {}), WORKER_TEST_MARKER: marker, CLI_REMOTE_HOST: target, CLI_REMOTE_SSH: ssh, ...(shared ? {} : { CLI_REMOTE_DAEMON: "off" }) };
     if (process.env.CLI_REMOTE_TEST_SSH === "1") {
       daemon = await loopback(dir, host, process.env.PATH!);
       env.CLI_REMOTE_SSH = daemon.ssh + " -S none -o HostName=127.0.0.1";
@@ -113,6 +115,7 @@ exec ${quote(cli)} "$@"
     const acp = client("cc", work, env, true, shared ? ["--mode", "acceptEdits"] : []);
     try {
       const init = await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      expect(init.agentCapabilities?._meta?.cliRemoteSessionPolicy).toBe(shared ? 1 : undefined);
       expect(init.agentCapabilities?.sessionCapabilities?.rewind).toBeUndefined();
       await expect(acp.call("session/rewind")).rejects.toThrow("Unsupported session operation");
       const opened = await acp.call("session/new", { cwd: work, mcpServers: [] });
@@ -126,6 +129,7 @@ exec ${quote(cli)} "$@"
       expect(result.stopReason).toBe("end_turn");
       expect(connections(work, env)).toMatchObject([{ backend: "cc", state: "connected", transport: shared ? "daemon" : "ssh" }]);
       expect(calls).toBe(3);
+      if (shared) expect(team[0]).toEqual([true, false]);
       expect(rules[0]).toEqual([1, Number(shared), 0, 0]);
       expect(workerShell).toBeTrue();
       expect(acp.events).toContain("session/request_permission");
@@ -158,6 +162,7 @@ exec ${quote(cli)} "$@"
       expect(list.sessions.map((s: any) => s.sessionId)).toContain(sessionId);
       await resumed.call("session/load", { sessionId, cwd: work, mcpServers: [] });
       await resumed.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "write denied.txt" }] });
+      if (shared) expect(team[3]).toEqual([true, false]);
       expect(rules[3]).toEqual([1, Number(shared), 1, 0]);
       expect(resumed.events).toContain("session/request_permission");
       expect(existsSync(join(work, "denied.txt"))).toBeFalse();

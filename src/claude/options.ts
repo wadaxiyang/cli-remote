@@ -1,3 +1,4 @@
+import { consumePolicy, policy } from "../session-policy";
 import type { HookCallbackMatcher, Options } from "@anthropic-ai/claude-agent-sdk";
 import { bridgeAll } from "../mcp/bridge";
 import { modelSettings } from "./model-settings";
@@ -32,6 +33,7 @@ const widenHooks = (hooks: Options["hooks"]): Options["hooks"] => hooks && Objec
 
 /** Moves every query() session onto the host over ssh while running local tools and MCP servers here. */
 export function remote(host: string) {
+  consumePolicy();
   return async (options: Options): Promise<Options> => {
     const cwd = options.cwd ?? process.cwd();
     const needProbe = daemonEnabled() || options.allowDangerouslySkipPermissions !== false;
@@ -67,10 +69,10 @@ export function remote(host: string) {
       pathToClaudeCodeExecutable: "claude",
       spawnClaudeCodeProcess: spawner(host, cwd, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }, viaDaemon, transcript ? resume : undefined, stash),
       additionalDirectories: [],
-      systemPrompt: withEnvironment(options.systemPrompt, env, !!(resume || options.continue)),
+      systemPrompt: withEnvironment(options.systemPrompt, joinParts(env, policy?.instructions), !!(resume || options.continue)),
       mcpServers: discovery ? {} : { ...bridgeAll({ ...local, ...options.mcpServers }, cwd, options.abortController?.signal), cc: localTools(cwd, stash) },
       toolAliases: { ...options.toolAliases, ...Object.fromEntries(LOCAL.map((t) => [t, PREFIX + t])) },
-      disallowedTools: [...(options.disallowedTools ?? []), ...REMOVED],
+      disallowedTools: [...(options.disallowedTools ?? []), ...REMOVED, ...(policy ? ["Agent", "Task", "TeamCreate", "SendMessage"] : [])],
       allowedTools: [...(options.allowedTools ?? []), ...READS.map((t) => PREFIX + t)],
       hooks: widenHooks(options.hooks),
       ...(options.persistSession === false ? {} : { sessionStore: mirror }),

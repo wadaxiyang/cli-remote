@@ -1,3 +1,4 @@
+import { policy } from "../session-policy";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -74,6 +75,11 @@ export class Bridge {
     if (method === "thread/start" || method === "thread/resume") {
       if (p.path || p.history || p.ephemeral) return reject("unsupported thread source");
       if (method === "thread/resume" && !this.sessions.owns(p.threadId)) return reject("unknown workspace thread");
+      if (policy) {
+        p.developerInstructions = [p.developerInstructions, policy.instructions].filter(Boolean).join("\n\n");
+        p.config ??= {};
+        p.config.features = { ...p.config.features, multi_agent: false, multi_agent_v2: false };
+      }
       if (p.config?.mcp_servers && Object.keys(p.config.mcp_servers).length) {
         if (!this.channel.publish) return reject("worker MCP unavailable");
         try { p.config.mcp_servers = this.channel.publish(p.config.mcp_servers); }

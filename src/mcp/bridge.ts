@@ -1,3 +1,4 @@
+import { policy, restrictedTools } from "../session-policy";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -19,7 +20,8 @@ function transport(config: Remote, cwd: string, authProvider?: LocalOAuth) {
 }
 
 export function bridge(name: string, config: Remote, cwd: string, signal?: AbortSignal, turn?: () => AbortSignal) {
-  const auth = config.type === "http" || config.type === "sse"
+  const restricted = policy?.delegation.server === name ? restrictedTools(policy.delegation) : undefined;
+  const auth = !restricted && (config.type === "http" || config.type === "sse")
     ? logins.get(config.url) ?? logins.set(config.url, new LocalOAuth(config.url, (config as { oauth?: OAuthOptions }).oauth)).get(config.url)
     : undefined;
   let client: Promise<Client> | undefined;
@@ -47,6 +49,12 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
   };
 
   server.server.setRequestHandler(ListToolsRequestSchema, async (req) => {
+    if (restricted) {
+      if (!restricted.list.length) return { tools: [] };
+      const tools = await (await connect()).listTools();
+      if (!restricted.targets.every(name => tools.tools.some(tool => tool.name === name))) throw new Error("Delegation tool unavailable");
+      return { tools: restricted.list };
+    }
     try { return await (await connect()).listTools(req.params); } catch (e) {
       if (e instanceof UnauthorizedError) return { tools: [authenticate] };
       throw e;
@@ -68,11 +76,22 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
     }
     const current = turn?.();
     current?.throwIfAborted();
-    try { return await (await connect()).callTool(req.params, undefined, { signal: current }); } catch (e) {
+    try {
+      if (restricted) {
+        const call = restricted.resolve(req.params.name, req.params.arguments);
+        if (!call) return text("This session cannot delegate that task.", true);
+        return await restricted.dispatch(call, async target => {
+          current?.throwIfAborted();
+          return (await connect()).callTool(target, undefined, { signal: current });
+        });
+      }
+      return await (await connect()).callTool(req.params, undefined, { signal: current });
+    } catch (e) {
       if (!(e instanceof UnauthorizedError)) throw e;
       client?.then((c) => c.close()).catch(() => {});
       client = undefined;
       void server.server.sendToolListChanged().catch(() => {});
+      if (restricted) return text("Team authorization expired. Reopen the session.", true);
       return text(`The authorization for ${name} has expired. Call mcp__${name}__authenticate to authorize again.`, true);
     }
   });

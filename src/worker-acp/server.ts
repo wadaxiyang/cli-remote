@@ -1,3 +1,4 @@
+import { consumePolicy, policy } from "../session-policy";
 import { createHash } from "node:crypto";
 import { printInstructionCheck, projectInstructions } from "../instructions";
 import { linkState } from "../connections";
@@ -49,6 +50,7 @@ class Session {
 }
 
 export async function serve(backend: "grok" | "dsh", host: string, doctor: boolean, initial: WorkerMode = "auto") {
+  consumePolicy();
   const dsh = backend === "dsh";
   const name = dsh ? "DSH" : "Grok";
   const login = dsh ? "dsh web" : "grok login";
@@ -308,7 +310,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
     app.onRequest("initialize", () => ({
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: "cli-remote-" + backend, version: String(version ?? "unknown") },
-      agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, ...(dsh && { resume: {} }) },
+      agentCapabilities: { ...(policy && { _meta: { cliRemoteSessionPolicy: 1 } }), loadSession: true, sessionCapabilities: { list: {}, ...(dsh && { resume: {} }) },
         mcpCapabilities: { http: true, sse: true }, promptCapabilities: init.agentCapabilities?.promptCapabilities },
     }));
     app.onRequest("session/new", ({ params }) => open(params));
@@ -381,6 +383,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
             context += common ? "\n" + common + "\n" : "There are no current worker project rules.\n";
             changed = hash ?? null;
           }
+          if (policy) context += "\n" + policy.instructions + "\n";
           prompt.unshift({ type: "text", text: context });
         }
         const reply = await s.agent.request("session/prompt", { sessionId: s.id, prompt });

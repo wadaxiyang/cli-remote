@@ -42,6 +42,7 @@ export function adapterProcess(command: string, args: string[], env: NodeJS.Proc
     }, shutdown),
     fromAgent: (handle: (frame: Frame) => void) => frames(adapter.stdout, frame => {
       const caps = frame.result?.agentCapabilities ?? frame.result?.capabilities;
+      if (caps && process.env.CLI_REMOTE_SESSION_POLICY) caps._meta = { ...caps._meta, cliRemoteSessionPolicy: 1 };
       if (caps?.sessionCapabilities) delete caps.sessionCapabilities.rewind;
       if (caps?.session) delete caps.session.rewind;
       handle(frame);

@@ -61,6 +61,20 @@ Each Paseo daemon shares one in-memory connection check across clients. The firs
 
 Failed checks retry after 15, 30 and then 60 seconds until recovery. **Check** requests a fresh reading for everyone. A check already in progress is shared. Polling stops when all clients disconnect or move to the background. Returning to the foreground checks for an expired reading. Optional quota alerts run independently.
 
+## Workspace teams
+
+Workspace teams are available starting with cli-remote v0.2.1 and plugin v1.2.0. Update the center first, then sync the worker and update the plugin. In **Settings → Host → Tools & prompts**, enable Paseo tools and allow `create_agent` and the attached `team_status` and `team_prepare` tools for the lead. In **Agent profiles**, choose an enabled Remote provider, model and explicit mode for each role. Give members distinct names. Add responsibilities to the system prompt and delegation hints to **When to use**.
+
+From **New tab (+)** or **Command Center**, open **cli-remote · Workspace team**, choose a lead and one to sixteen member profiles, select **Save**, then **Start new lead**. If another client updates the team or profiles, refresh and check the modes before starting. Existing chats stay independent. The same model or profile can run in multiple sessions. Describe the desired outcome. The lead uses the profile hints to split independent work and calls `delegate` with a role and task. Paseo creates an attached child in that workspace and reports completion, errors and approval requests. Check **Subagents** for full results before retrying a timed-out request.
+
+Clearing a preset only removes the workspace selection. An existing lead keeps its original profile IDs and resolves member settings again when reopened. A missing profile or an unsupported worker blocks the launch. Profiles share a working directory, so coordinate writes. Only the lead receives the delegation tool. Team members have no built-in Paseo management tools and native delegation is disabled. The plugin also checks the recorded parent when opening an attached agent, including after a restart. Shell access and custom tools can still run other programs. The default limits are three simultaneous members across the workspace and eight assignments per user request. Set either to zero for unlimited use. These limits do not guarantee a spending cap.
+
+After an interruption, the lead can use `team_status` to list up to 100 recent unarchived members attached to this lead in this workspace. Pass a listed `agentId` to recover the latest assistant reply from the last 32 timeline entries, capped at 3,000 characters. A closed session alone does not prove success.
+
+The worker calls `team_prepare` internally before creation. A stable `taskId` allows the same lead and role to reuse the original unarchived session across wording changes. Without an ID, matching uses the exact trimmed task. Set `retryOf` to the latest finished agent ID for that role to rerun after changes. A retry counts as a new assignment. Repeating the same retry returns its existing session.
+
+Changes to selected profiles block new dispatches and lead recovery. Check the model and mode, confirm the preset and start a new lead. Existing work keeps its original permissions. Refresh **Team activity** to check concurrency, recent assignment counts and pending approvals, or open a session. Canceling a lead turn or archiving the lead stops and soft-archives its active members. Use **Stop and archive** for an individual member. Closing the tab does not cancel work. Stopping a member does not undo file changes.
+
 ## Dashboard and session connection
 
 Search for `cli-remote` in the workspace **Command Center**. The dashboard follows Paseo's English or Chinese locale.

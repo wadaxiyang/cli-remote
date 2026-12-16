@@ -1,3 +1,4 @@
+import { TeamPanel } from "./client/team";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { ConnectionSettings } from "./client/connection-settings";
 import { Sidebar, Preflight } from "./client/overview";
@@ -18,6 +19,12 @@ export default function contribute(client: PluginClientContext) {
   });
   client.addSettingsScreen({ id: "connection", title: "cli-remote", icon, Component: ConnectionSettings });
   client.addWorkspacePanel({ id: "dashboard", title: dashboard, icon, Component: Dashboard, locations: ["workspace", "explorer"] });
+  const team = titles.message("team");
+  client.addWorkspacePanel({ id: "team", title: team, icon, Component: TeamPanel, locations: ["workspace", "explorer"] });
+  client.addCommandCenterItem({
+    id: "open-team", title: team, icon, context: "workspace",
+    onSelect({ workspaceLayout }) { workspaceLayout.open({ panelId: "team" }); },
+  });
   client.addAgentPanel({ id: "connection-status", title: agent, icon, Component: AgentConnection, locations: ["workspace", "explorer"] });
   client.addCommandCenterItem({
     id: "open-settings", title: settings, icon,

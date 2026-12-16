@@ -60,3 +60,12 @@ export function connections(cwd: string, env: NodeJS.ProcessEnv, host?: string) 
   if (!result.success) throw new Error("connections failed: " + result.stderr.toString());
   return JSON.parse(result.stdout.toString()).connections;
 }
+
+// A leaf policy carries no delegation targets. Keep the marker out of project
+// files and user messages so fixtures can verify how it reaches the model.
+export const memberEnv = {
+  CLI_REMOTE_SESSION_POLICY: JSON.stringify({
+    instructions: "TEAM_MEMBER_ONLY",
+    delegation: { server: "paseo", tool: "create_agent", taskField: "initialPrompt", choices: [] },
+  }),
+};

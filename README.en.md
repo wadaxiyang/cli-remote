@@ -131,6 +131,8 @@ Use **Settings → Plugins → cli-remote** to toggle providers and opt into quo
 
 Open **Usage** in Paseo or run `paseo usage` to see the center's subscription limits for Claude, Codex and Grok. In **Usage → DeepSeek Harness (Remote)**, pin **Total (CNY)** to show the amount in the sidebar. Recharge and bonus balances remain separate in details. The CLI command is `cli-remote usage dsh`. Workers sharing a login see the same quota.
 
+Open **Command Center → cli-remote · Workspace team** to choose a lead and members for this workspace. Save the team and select **Start new lead**. Mix Remote providers or assign the same model to separate roles. Only the lead gets the delegation tool. [Setup and limits](paseo-plugin/OVERVIEW.md#workspace-teams)
+
 ## Editor setup
 
 Open the worker's project in an ACP client. The client launches the command and exchanges protocol messages over stdio. Running the launch command in a terminal will wait for ACP input.

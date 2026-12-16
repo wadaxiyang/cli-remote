@@ -1,3 +1,4 @@
+import { registerTeams, teamConfig, teamSupport } from "./server/team";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
@@ -31,6 +32,7 @@ export function provider(backend: Backend, read: () => Promise<Connection>, acti
     // the launcher so a custom binary outside the daemon PATH can still be selected.
     command: ["/usr/bin/env", "cli-remote", backend],
     catalogRefresh: "on_demand",
+    transformers: [teamSupport],
     acpOptions: { startupTimeoutMs: 120_000 },
   });
   return {
@@ -67,6 +69,7 @@ export function provider(backend: Backend, read: () => Promise<Connection>, acti
         ...connection,
         async send(input) {
           if (input.type !== "session.open") return connection.send(input);
+          input = { ...input, config: teamConfig(input.config) };
           const cwd = input.config.cwd;
           if (!cwd || !isAbsolute(cwd)) throw new Error("Select a project directory on the worker.");
           const dispatch = pending.then(async () => {
@@ -106,6 +109,7 @@ export default function contribute(server: PluginServerContext) {
   }
 
   const active = selections();
+  const stopTeams = registerTeams(server, read);
   for (const backend of backends) {
     server.registerProvider(provider(backend, read, active));
   }
@@ -130,6 +134,7 @@ export default function contribute(server: PluginServerContext) {
   const stopDashboard = dashboard(server, read, active);
   return () => {
     unsubscribe();
+    stopTeams();
     monitor.close();
     stopDashboard();
   };

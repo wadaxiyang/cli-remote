@@ -11,6 +11,17 @@ import { loopback } from "./loopback";
 
 const root = join(import.meta.dir, "../..");
 
+// Reuse the real worker MCP in the interrupted run. The model can only
+// request a role. The worker maps it to the hidden upstream tool exactly once.
+const leadEnv = {
+  CLI_REMOTE_SESSION_POLICY: JSON.stringify({
+    instructions: "TEAM_LEAD_ONLY",
+    delegation: { server: "fixture", tool: "identify", taskField: "task", choices: [
+      { role: "Review", args: { marker: "worker-only-choice" } },
+    ] },
+  }),
+};
+
 for (const reconnect of [false, true]) test(reconnect
   ? "Codex daemon resumes exec and MCP after SSH loss during a turn"
   : "Codex direct SSH with approvals, MCP, transcript and resume", async () => {
@@ -33,6 +44,7 @@ for (const reconnect of [false, true]) test(reconnect
   let reloaded: (() => Promise<void>) | undefined;
   let dropped: number | undefined;
   let duringTurn: { workers: unknown[]; links: unknown[] } | undefined;
+  const team: boolean[][] = [];
   const inputs: any[] = [];
   let onPrompt: (() => void) | undefined;
   const server = Bun.serve({
@@ -41,6 +53,8 @@ for (const reconnect of [false, true]) test(reconnect
       if (!req.url.endsWith("/responses")) return new Response(null, { status: 404 });
       const body = await req.json() as any;
       const last = body.input.at(-1);
+      team.push([JSON.stringify(body).includes("TEAM_LEAD_ONLY"), JSON.stringify(body).includes("worker-only-choice"),
+        body.tools.some((t: any) => ["spawn_agent", "spawn_agents_on_csv"].includes(t.name))]);
       if (!inputs.length) initialRules = JSON.stringify(body).split("CODEX_WORKER_RULE").length - 1;
       inputs.push(last);
       if (onPrompt) {
@@ -69,7 +83,8 @@ for (const reconnect of [false, true]) test(reconnect
         ? { type: "function_call", name: "exec_command", id: "fc_6", call_id: "c6",
           arguments: JSON.stringify({ cmd: "pwd > full-access-worker.txt" }) }
         : id === 2
-        ? { type: "function_call", namespace: "mcp__fixture", name: "identify", id: "fc_2", call_id: "c2", arguments: "{}" }
+        ? { type: "function_call", namespace: "mcp__fixture", name: reconnect ? "delegate" : "identify", id: "fc_2", call_id: "c2",
+          arguments: reconnect ? JSON.stringify({ role: "Review", task: "inspect" }) : "{}" }
         : last.type === "function_call_output"
         ? { type: "message", role: "assistant", id: "msg_" + id, content: [{ type: "output_text", text: "done" }] }
         : { type: "function_call", name: "exec_command", id: "fc_" + id, call_id: "c" + id,
@@ -193,9 +208,10 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
     expect(inputs).toBeEmpty();
     let sessionId = "";
     for (const approve of [true, false]) {
-      const acp = client("codex", work, env, approve);
+      const acp = client("codex", work, reconnect ? { ...env, ...leadEnv } : env, approve);
       try {
         const init = await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+        expect(init.agentCapabilities._meta?.cliRemoteSessionPolicy).toBe(reconnect ? 1 : undefined);
         expect(init.agentCapabilities.sessionCapabilities.fork).toBeUndefined();
         expect(init.agentCapabilities.sessionCapabilities.rewind).toBeUndefined();
         await expect(acp.call("_session/rewind")).rejects.toThrow("Unsupported session operation");
@@ -224,6 +240,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
           if (approve) expect(duringTurn?.links).toMatchObject([{ activity: "running", reloadPending: true }]);
           duringTurn = undefined;
         }
+        if (reconnect) expect(team.at(-1)).toEqual([true, false, false]);
         expect(acp.events).toContain("session/request_permission");
         expect(r.stopReason).toBe(approve ? "end_turn" : "cancelled");
         if (approve && reconnect) {

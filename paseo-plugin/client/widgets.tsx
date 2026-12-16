@@ -19,13 +19,13 @@ export function Card({ c, title, children }: { c: Colors; title: string; childre
   </View>;
 }
 
-export function Button({ c, text, press, disabled, danger }: {
-  c: Colors; text: string; press(): void; disabled?: boolean; danger?: boolean;
+export function Button({ c, text, press, disabled, danger, primary }: {
+  c: Colors; text: string; press(): void; disabled?: boolean; danger?: boolean; primary?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} onPress={press} disabled={disabled}
-    style={({ pressed }) => ({ backgroundColor: c.surface2, borderRadius: 8, paddingVertical: 9, paddingHorizontal: 12,
+    style={({ pressed }) => ({ backgroundColor: primary ? c.accent : c.surface2, borderRadius: 8, paddingVertical: 9, paddingHorizontal: 12,
       opacity: disabled ? 0.48 : pressed ? 0.7 : 1 })}>
-    <Text style={{ color: danger ? c.statusDanger : c.foreground, fontWeight: "600" }}>{text}</Text>
+    <Text style={{ color: primary ? c.accentForeground : danger ? c.statusDanger : c.foreground, fontWeight: "600" }}>{text}</Text>
   </Pressable>;
 }
 

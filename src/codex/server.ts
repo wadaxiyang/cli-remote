@@ -1,3 +1,4 @@
+import { consumePolicy } from "../session-policy";
 import { printInstructionCheck } from "../instructions";
 import type { CodexMode } from "./permissions";
 import { directActivity, linkState } from "../connections";
@@ -12,6 +13,7 @@ import { connect } from "./transport";
 // CODEX_PATH entry point. doctor exercises the same authenticated tunnel and
 // environment registration as a real session, without starting a model turn.
 export async function serve(host: string, doctor: boolean, permission?: CodexMode) {
+  consumePolicy();
   const controller = new AbortController();
   const stop = (error?: Error) => {
     if (controller.signal.aborted) return;

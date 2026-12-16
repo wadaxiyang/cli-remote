@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
-import { client, connections, entry } from "./client";
+import { client, connections, entry, memberEnv } from "./client";
 import { daemonControl, requestReload } from "./daemon";
 import { loopback } from "./loopback";
 
@@ -58,8 +58,9 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     env.CLI_REMOTE_SSH = wrapper;
     const open = async (root: string, approve: boolean, args: string[] = []) => {
       await peer?.close();
-      peer = client(backend, root, env, approve, args);
-      await peer.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      peer = client(backend, root, { ...env, ...memberEnv }, approve, args);
+      const init = await peer.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      expect(init.agentCapabilities._meta.cliRemoteSessionPolicy).toBe(1);
       return peer;
     };
     const params = { cwd: work, _meta: { yoloMode: true }, mcpServers: [{ name: "test", command: process.execPath,
@@ -92,6 +93,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     expect(readFileSync(join(work, "output.txt"), "utf8")).toBe("hello");
     expect(readFileSync(join(work, "cwd.txt"), "utf8").trim()).toBe(work);
     expect(readFileSync(join(work, "mcp-calls.txt"), "utf8").trim()).toBe("worker/only-on-worker/" + work);
+    expect(readFileSync(join(center, "roles"), "utf8")).toBe("1");
     expect(counts()).toEqual([[1, 0, 0, 0]]);
     await first.call("session/prompt", prompt("inspect"));
     expect(counts().at(-1)).toEqual([0, 0, 0, 0]);
@@ -110,6 +112,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     if (backend === "dsh") expect(next.messages).toEqual(["run", "complete", "inspect"]);
     expect((await next.call("session/prompt", prompt("run"))).stopReason).toBe("cancelled");
     expect(counts().at(-1)).toEqual([0, 0, 0, 0]);
+    expect(readFileSync(join(center, "roles"), "utf8")).toBe("101");
     expect(existsSync(join(work, "output.txt"))).toBe(false);
     const pending = next.call("session/prompt", prompt("wait"));
     for (let i = 0; i < 100 && !existsSync(join(center, "waiting")); i++) await Bun.sleep(30);
