@@ -21,7 +21,7 @@ export const dataRoot = join(home, ".local/share/cli-remote");
 export const centerRoot = join(home, ".cli-remote");
 export const mkdir = (path: string) => mkdirSync(path, { recursive: true, mode: 0o700 });
 
-export function atomicWrite(path: string, data: string, mode = 0o600) {
+export function atomicWrite(path: string, data: string | Uint8Array, mode = 0o600) {
   mkdir(dirname(path));
   const tmp = path + "." + randomUUID();
   try {

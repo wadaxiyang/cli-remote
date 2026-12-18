@@ -4,20 +4,28 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { home, nodeId, workspaceId } from "../platform";
+import { current, store } from "../managed/selection";
 import { sessionArgs } from "./writer";
+import { auditSettings, policies, privacyEnv } from "./audit";
 
+const hash = z.string().regex(/^[0-9a-f]{64}$/);
+export const defaultLauncher = "/usr/local/libexec/cli-remote-claude";
+export const checkProtocol = "cli-remote-linux-v2";
 const config = z.object({
-  provider: z.literal("external"), adapter: z.literal("cac"),
-  home: z.string().min(2), environment: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
-  claudeVersion: z.string().regex(/^\d+\.\d+\.\d+$/), cacVersion: z.literal("1.5.7"),
+  provider: z.literal("linux"),
+  home: z.string().min(2),
+  launcher: z.string().default(defaultLauncher),
+  systemVersion: z.string().regex(/^\d+\.\d+\.\d+$/).optional(),
+  privacy: z.enum(policies).default("strict"),
+  identity: z.object({ id: hash, directory: hash }).strict().optional(),
   generation: z.uuidv4().optional(),
 }).strict();
 
 const digest = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const stat = (file: string) => lstatSync(file, { throwIfNoEntry: false });
-const configPath = (dir: string) => join(dir, ".config/cli-remote/claude-runtime.json");
-const marker = (dir: string) => join(dir, ".cli-remote/cc-external");
-export const externalConfigured = (dir = home) => !!stat(configPath(dir)) || !!stat(marker(dir));
+export const configPath = (dir: string) => join(dir, ".config/cli-remote/claude-runtime.json");
+export const marker = (dir: string) => join(dir, ".cli-remote/cc-external");
+export const isolationConfigured = (dir = home) => !!stat(configPath(dir)) || !!stat(marker(dir));
 
 export type ClaudeRuntime = {
   id: string;
@@ -37,91 +45,134 @@ function file(path: string) {
   return s;
 }
 
-// Only a dedicated, fixed cac installation is supported. Never select an
-// environment, source a login shell or derive a path from the worker's env.
-function resolve(dir: string): ClaudeRuntime | undefined {
-  if (!externalConfigured(dir)) return;
+// A trusted center selects one dedicated account directory. Worker input
+// never determines the executable, helper, state directory or installation.
+export function linuxConfig(dir = home) {
+  if (!isolationConfigured(dir)) return;
+  return readConfig(configPath(dir));
+}
+
+export type LinuxConfig = z.infer<typeof config>;
+export function readConfig(path: string) {
   try {
-    const path = configPath(dir);
-    required(file(path).size <= 4096);
-    const cfg = config.parse(JSON.parse(readFileSync(path, "utf8")));
-    const base = cfg.home;
-    required(isAbsolute(base) && base !== dir && !/\s/.test(base) && realpathSync(base) === base);
-    const root = join(base, ".cac"), envDir = join(root, "envs", cfg.environment);
-    const settings = join(envDir, ".claude"), binary = join(root, "bin/claude");
-    const read = (p: string) => { required(file(p).size <= 256); return readFileSync(p, "utf8").trim(); };
-    required(!stat(join(root, "stopped")) && read(join(root, "current")) === cfg.environment);
-    required(read(join(envDir, "version")) === cfg.claudeVersion);
-    required(!stat(join(envDir, "proxy")) && !stat(join(envDir, "clone_source")) && !stat(join(settings, "settings.override.json")));
-    const wrapper = file(binary);
-    required(wrapper.size <= 1024 * 1024 && wrapper.mode & 0o111);
-    required(readFileSync(binary, "utf8").split("\n", 3)[2] === "# CAC_WRAPPER_VER=" + cfg.cacVersion);
-    const executable = file(join(root, "versions", cfg.claudeVersion, "claude"));
-    required(executable.mode & 0o111);
-    const hooks = ["cac-dns-guard.js", "fingerprint-hook.js"].map(name => file(join(root, name)));
-    file(join(settings, "settings.json"));
-    const rootStat = stat(settings)!;
-    const uuid = read(join(envDir, "uuid"));
-    required(uuid);
-    const id = digest(["cac", base, cfg.environment, uuid, rootStat.dev, rootStat.ino,
-      rootStat.birthtimeMs, cfg.generation]);
+    const st = file(path);
+    required(st.size <= 4096 && st.uid === process.getuid!() && !(st.mode & 0o022));
+    return config.parse(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    throw new Error("Claude runtime unavailable. Expected a Linux configuration. Legacy cac installations require separate setup");
+  }
+}
+
+export function directoryId(cfg: LinuxConfig) {
+  const root = lstatSync(join(cfg.home, ".claude"));
+  return digest(["linux", cfg.home, root.dev, root.ino, root.birthtimeMs, cfg.generation]);
+}
+
+export function resolveConfig(dir: string, cfg: LinuxConfig, audit = true): ClaudeRuntime {
+  try {
+    const base = cfg.home, binary = cfg.launcher;
+    const settings = join(base, ".claude");
+    for (const path of [base, settings, ...["projects", "sessions", "backups"].map(name => join(settings, name))]) {
+      const st = stat(path);
+      required(isAbsolute(path) && path !== dir && st?.isDirectory() && realpathSync(path) === path &&
+        st.uid === process.getuid!() && !(st.mode & 0o077));
+    }
+    const managed = current("cc", dir);
+    const version = managed ?? cfg.systemVersion;
+    required(version);
+    const selected = managed ? join(store("cc", dir), managed, "bin/claude") : join(dir, ".local/bin/claude");
+    const executable = managed ? selected : realpathSync(selected);
+    const program = file(executable), helper = file(binary);
+    required(isAbsolute(binary) && binary !== executable && (helper.mode & 0o111) &&
+      !(helper.mode & 0o6022) && (program.mode & 0o111));
+    const directory = directoryId(cfg);
+    const id = cfg.identity?.id ?? directory;
+    const path = join(base, ".runtime-id");
+    if (cfg.identity) {
+      const identity = file(path);
+      required(identity.uid === process.getuid!() && !(identity.mode & 0o077) && identity.size === 65 &&
+        readFileSync(path, "utf8") === id + "\n" && cfg.identity.directory === directory);
+    } else required(!stat(path));
+    if (audit) required(!auditSettings(settings, cfg.privacy).some(f => f.severity === "block"));
     return {
-      id, binary, version: cfg.claudeVersion,
-      revision: digest([id, cfg.claudeVersion, ...[wrapper, executable, ...hooks].map(s => [s.dev, s.ino, s.ctimeMs, s.size])]),
+      id, binary, version,
+      revision: digest([id, directory, cfg.privacy, executable, version, binary, ...[helper, program].map(s => [s.dev, s.ino, s.ctimeMs, s.size])]),
       env: {
-        HOME: base, CLAUDE_CONFIG_DIR: settings, PATH: "/usr/local/bin:/usr/bin:/bin", SHELL: "/bin/bash",
-        LANG: "C.UTF-8", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-        CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
+        HOME: base, CLAUDE_CONFIG_DIR: settings, PATH: "/usr/bin:/bin", SHELL: "/bin/bash",
+        CLI_REMOTE_CC_PROGRAM: executable, CLI_REMOTE_CC_ID: id,
+        LANG: "C.UTF-8", ...privacyEnv(cfg.privacy),
       },
     };
   } catch {
-    throw new Error("Claude runtime unavailable. Check the center's dedicated cac installation, selection and version");
+    throw new Error("Claude runtime unavailable. Check Linux launcher, directory binding, settings audit and selected Claude installation");
   }
+}
+
+function resolve(dir: string, audit = true) {
+  const cfg = linuxConfig(dir);
+  if (cfg) return resolveConfig(dir, cfg, audit);
 }
 
 // Only the daemon pins its selection. Identity and maintenance invocations
 // run in separate processes and compare the current selection with the daemon.
-let pinned: { revision?: string } | undefined;
-export function externalRuntime(dir = home) {
+let pinned: { revision?: string; failure?: string } | undefined;
+export const startupFailure = () => pinned?.failure;
+export function isolatedRuntime(dir = home) {
   const runtime = resolve(dir);
   if (pinned && pinned.revision !== runtime?.revision) throw new Error("Claude runtime changed. Restart cli-remoted");
   return runtime;
 }
 
-export async function verifyRuntime(runtime: ClaudeRuntime) {
-  // Never return raw auth output or spawn errors (including buffered stderr).
-  const check = (args: string[], valid: (text: string) => boolean) => new Promise<boolean>(done => {
-    execFile(runtime.binary, args, { env: runtime.env, cwd: runtime.env.HOME, timeout: 3500, maxBuffer: 16384 },
+class ProbeFailure extends Error {
+  constructor(readonly reason: string) { super("Claude Linux runtime " + reason); }
+}
+
+// Return only a fixed diagnostic. Never forward auth output or a spawn error.
+function probe(runtime: ClaudeRuntime, stage: "namespace" | "version" | "auth-directory",
+               args: string[], valid: (text: string) => boolean) {
+  const timeout = stage === "namespace" ? 3500 : 8000;
+  return new Promise<void>((resolve, reject) => {
+    execFile(runtime.binary, args, { env: runtime.env, cwd: runtime.env.HOME, timeout, maxBuffer: 16384 },
       (error, stdout) => {
-        if (error && !(args[0] === "auth" && error.code === 1)) return done(false);
-        try { done(valid(stdout)); } catch { done(false); }
+        if (error && !(stage === "auth-directory" && error.code === 1)) {
+          return reject(new ProbeFailure(stage + (error.killed ? "-timeout" : "-failed")));
+        }
+        try { if (valid(stdout)) return resolve(); } catch { /* malformed output */ }
+        reject(new ProbeFailure(stage + "-mismatch"));
       });
   });
-  const [version, directory] = await Promise.all([
-    check(["--version"], text => text.trim().split(/\s+/)[0] === runtime.version),
-    check(["auth", "status"], text => JSON.parse(text).configDirectory === runtime.env.CLAUDE_CONFIG_DIR),
+}
+
+export function verifyNamespace(runtime: ClaudeRuntime) {
+  return probe(runtime, "namespace", ["--cli-remote-check"], text => text.trim() === checkProtocol);
+}
+
+export async function verifyRuntime(runtime: ClaudeRuntime) {
+  await verifyNamespace(runtime);
+  await Promise.all([
+    probe(runtime, "version", ["--version"], text => text.trim().split(/\s+/)[0] === runtime.version),
+    probe(runtime, "auth-directory", ["auth", "status"], text => JSON.parse(text).configDirectory === "/home/claude/.claude"),
   ]);
-  if (!version || !directory) throw new Error("Claude runtime version or configuration directory mismatch");
 }
 
 export async function initializeRuntime() {
   try {
-    if (externalConfigured()) pinExternal();
+    if (isolationConfigured()) pinIsolation();
     const runtime = resolve(home);
     if (runtime) await verifyRuntime(runtime);
     pinned = { revision: runtime?.revision };
     return runtimeIdentity();
-  } catch {
+  } catch (error) {
     // A bad Claude installation must not prevent the other backends starting.
-    pinned = { revision: "unavailable" };
+    pinned = { revision: "unavailable", failure: error instanceof ProbeFailure ? error.reason : "configuration" };
     return "unavailable";
   }
 }
 
 // A deleted config must not silently enable the system CLI again.
-export function pinExternal(dir = home) {
+export function pinIsolation(dir = home) {
   mkdirSync(join(dir, ".cli-remote"), { recursive: true, mode: 0o700 });
-  if (!stat(marker(dir))) writeFileSync(marker(dir), "cac\n", { mode: 0o600, flag: "wx" });
+  if (!stat(marker(dir))) writeFileSync(marker(dir), "linux\n", { mode: 0o600, flag: "wx" });
 }
 
 export type ClaudeBinding = { runtime: string; worker: string; project: string };
@@ -143,11 +194,11 @@ export function scopeDir(binding: ClaudeBinding, center: string) {
 
 // Only a center-created owner record can authorize native resume. Claude
 // itself may search sibling projects for an unknown ID.
-export function prepareExternal(runtime: ClaudeRuntime, binding: ClaudeBinding, args: string[], dir = home, center = nodeId()) {
+export function prepareIsolated(runtime: ClaudeRuntime, binding: ClaudeBinding, args: string[], dir = home, center = nodeId()) {
   if (binding.runtime !== runtime.id) throw new Error("Claude runtime changed");
   const scope = scopeId(binding, center);
   const { resume, create, ephemeral } = sessionArgs(args);
-  const helper = args.length === 1 && args[0] === "--version" || args[0] === "auth" && args[1] === "status";
+  const helper = args.length === 1 && ["--version", "--cli-remote-check"].includes(args[0]!) || args[0] === "auth" && args[1] === "status";
   if (!helper && !ephemeral && !create && !resume) throw new Error("Claude session ID required");
   if (args.includes("--fork-session") || args.includes("--worktree")) throw new Error("unsupported external Claude operation");
   const config = runtime.env.CLAUDE_CONFIG_DIR!;
@@ -165,13 +216,21 @@ export function prepareExternal(runtime: ClaudeRuntime, binding: ClaudeBinding, 
         !history?.isFile() || !history.size) throw new Error("unknown Claude session or missing native history");
   }
   if (create && !ephemeral) {
+    mkdirSync(project, { recursive: true, mode: 0o700 });
     mkdirSync(owners, { recursive: true, mode: 0o700 });
     try { writeFileSync(join(owners, create), scope, { flag: "wx", mode: 0o600 }); }
     catch { throw new Error("Claude session already reserved or unavailable"); }
   }
-  return { ...runtime.env, CLAUDE_CODE_PROJECT_DIR_NAME: scope };
+  return helper || (ephemeral && !resume) ? { ...runtime.env } :
+    { ...runtime.env, CLAUDE_CODE_PROJECT_DIR_NAME: scope };
+}
+
+// An already-running writer retains its original read-only executable
+// mount. A version switch must not terminate it or replay its inputs.
+export function activeRuntimeIdentity() {
+  try { return resolve(home, false)?.id; } catch { return "unavailable"; }
 }
 
 export function runtimeIdentity() {
-  try { return externalRuntime()?.id; } catch { return "unavailable"; }
+  try { return isolatedRuntime()?.id; } catch { return "unavailable"; }
 }

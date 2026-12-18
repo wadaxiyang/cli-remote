@@ -1,20 +1,10 @@
-import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Backend } from "../backends";
-import { externalRuntime } from "../claude/runtime";
+import { isolatedRuntime } from "../claude/runtime";
 import { home } from "../platform";
-
-export const versionPattern = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
-export const command = (backend: Backend) => backend === "cc" ? "claude" : backend;
-export const store = (backend: Backend, directory = home) => join(directory, ".cli-remote/agents", backend);
-
-export function current(backend: Backend, directory = home) {
-  const path = join(store(backend, directory), "current");
-  if (!lstatSync(path, { throwIfNoEntry: false })) return;
-  const version = readlinkSync(path);
-  if (!versionPattern.test(version)) throw new Error("invalid managed " + backend + " selection");
-  return version;
-}
+import { command, current, store, versionPattern } from "./selection";
+export { command, current, store, versionPattern } from "./selection";
 
 export function previous(backend: Backend) {
   const file = join(store(backend), "previous");
@@ -37,13 +27,13 @@ export function agentEnv(backend: Backend, env: NodeJS.ProcessEnv, directory = h
     paths.unshift(join(dir, "bin"));
     if (backend === "codex") paths.unshift(join(dir, "codex-path"));
   }
-  return { ...env, PATH: paths.join(":"), ...(version && backend === "cc" && { DISABLE_AUTOUPDATER: "1" }) };
+  return { ...env, PATH: paths.join(":"), ...(backend === "cc" && { DISABLE_AUTOUPDATER: "1" }) };
 }
 
 // All center-side consumers (sessions, account probes, catalog and usage)
 // must resolve the same executable and configuration directory.
 export function agentTarget(backend: Backend, base: NodeJS.ProcessEnv, directory = home) {
-  const runtime = backend === "cc" ? externalRuntime(directory) : undefined;
+  const runtime = backend === "cc" ? isolatedRuntime(directory) : undefined;
   if (runtime) return { binary: runtime.binary, env: runtime.env, runtime };
   const env: NodeJS.ProcessEnv = agentEnv(backend, base, directory);
   return { binary: Bun.which(command(backend), { PATH: env.PATH }), env, runtime };

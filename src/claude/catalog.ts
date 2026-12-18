@@ -16,7 +16,7 @@ export async function serveCatalog() {
   process.env.CLAUDE_CONFIG_DIR = join(process.cwd(), "adapter");
   const { serveAcp, setQueryOptionsTransform, acpProtocolsFromEnv } = await import("@agentclientprotocol/claude-agent-acp");
   setQueryOptionsTransform(options => {
-    const env = { ...options.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CONFIG_DIR: config };
+    const env = { ...options.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CONFIG_DIR: config, CLI_REMOTE_CC_CATALOG: "1" };
     return {
       ...options, env, pathToClaudeCodeExecutable: binary,
       persistSession: false, tools: [], strictMcpConfig: true, mcpServers: {}, hooks: {},

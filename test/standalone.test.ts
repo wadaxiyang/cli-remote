@@ -291,3 +291,22 @@ if (bin && release) test("center fetches signed foreign Lite only on demand and 
     expect(await fetch().exited).toBe(0);
   } finally { rmSync(home, { recursive: true, force: true }); }
 }, 30000);
+
+if (bin) test("Lite embeds and verifies the native Linux launcher without network or a compiler", async () => {
+  const home = mkdtempSync(join(tmpdir(), "cli-remote-launcher-"));
+  try {
+    mkdirSync(join(home, ".config/cli-remote"), { recursive: true });
+    writeFileSync(join(home, ".config/cli-remote/machine.json"), '{"role":"center"}');
+    const install = () => Bun.spawnSync([bin, "runtime", "install", "cc"], { cwd: home,
+      env: { HOME: home, PATH: "/nonexistent" }, stdin: "ignore" });
+    const result = install();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const file = result.stdout.toString().trim().split(" ").at(-1)!;
+    expect(file).toBe(join(home, ".cli-remote/launchers", await digest(file), "claude"));
+    expect(readFileSync(file).readUInt16LE(18)).toBe(process.arch === "arm64" ? 183 : 62);
+    writeFileSync(file, "damaged");
+    expect(install().success).toBeTrue();
+    expect(file).toContain(await digest(file));
+    expect(existsSync(join(home, ".config/cli-remote/claude-runtime.json"))).toBeFalse();
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

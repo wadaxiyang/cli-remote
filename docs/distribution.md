@@ -113,7 +113,7 @@ Lite 的 gzip、工作机执行包和各家托管安装包在安装完成或失�
 
 ## 构建
 
-开发机使用 Bun 1.4.5。签名发布和独立版测试还需 `gzip`。在仓库根目录运行以下命令。
+开发机使用 Bun 1.4.5、GCC 和静态 libc。Lite 内嵌对应架构的 [Claude 隔离启动器](claude-linux.md)，一并由原发布清单签名覆盖，无额外发布文件。x64 Ubuntu 构建 ARM64 需要 `gcc-aarch64-linux-gnu` 和 `libc6-dev-arm64-cross`。反向交叉构建需要 `x86_64-linux-gnu-gcc` 和相应的静态 libc。使用预构建 Lite 的机器不需要编译器。签名发布和独立版测试还需 `gzip`。在仓库根目录运行以下命令。
 
 ```sh
 bun install --frozen-lockfile

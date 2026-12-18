@@ -17,7 +17,7 @@ import { rsh } from "../ssh";
 export { quote, REMOTE_PATH, rsh };
 
 export const hostDir = (cwd: string) => `.cli-remote/ws/${nodeId()}${cwd.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1")}`;
-const external = '[ -e "$HOME/.config/cli-remote/claude-runtime.json" ] || [ -L "$HOME/.config/cli-remote/claude-runtime.json" ] || [ -e "$HOME/.cli-remote/cc-external" ]';
+const external = '[ -e "$HOME/.config/cli-remote/claude-runtime.json" ] || [ -L "$HOME/.config/cli-remote/claude-runtime.json" ] || [ -e "$HOME/.cli-remote/cc-external" ] || [ -L "$HOME/.cli-remote/cc-external" ]';
 const nativeOnly = `if ${external}; then echo "external Claude requires cli-remoted" >&2; exit 126; fi; `;
 const enter = (cwd: string) => centerGuard() + nativeOnly + `mkdir -p "$HOME"/${quote(hostDir(cwd))} && cd "$HOME"/${quote(hostDir(cwd))}`;
 
@@ -131,7 +131,7 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
     ? `w="$HOME/.local/bin/cli-remoted"; h=""; [ -x "$w" ] && { IFS= read -r _; IFS= read -r h; } < "$w"; case "$h" in "# cli-remoted "*" protocol="*) h=\${h#"# cli-remoted "}; d="\${h% protocol=*} (protocol \${h##* protocol=})" ;; *) d=$(${REMOTE_PATH} cli-remoted version --cc 2>/dev/null || true) ;; esac; `
     : `d=""; `;
   const directVersion = withClaude && !checkDaemon ? `; ${nativeOnly}${agentPath("cc")}; claude --version` : "";
-  const cmd = `${daemonCmd}${withClaude && checkDaemon ? `if ${external}; then d="cac:$d"; fi; ` : ""}printf '%s\\t%s\\t%s\\n' "$(id -u)" "\${IS_SANDBOX:-}" "$d"${directVersion}`;
+  const cmd = `${daemonCmd}${withClaude && checkDaemon ? `if ${external}; then d="isolated:$d"; fi; ` : ""}printf '%s\\t%s\\t%s\\n' "$(id -u)" "\${IS_SANDBOX:-}" "$d"${directVersion}`;
 
   const start = Date.now();
   let res: HostProbe = { ms: 0 }, claude: string | undefined, timer: ReturnType<typeof setTimeout> | undefined;
@@ -146,8 +146,8 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
       const [uid, sb, ...ver] = first.split("\t");
       if (ver.length && /^\d+$/.test(uid!)) {
         const banner = ver.join("\t").trim();
-        res.external = banner.startsWith("cac:");
-        const version = checkDaemon ? banner.replace(/^cac:/, "") || undefined : undefined;
+        res.external = banner.startsWith("isolated:");
+        const version = checkDaemon ? banner.replace(/^isolated:/, "") || undefined : undefined;
         res = { external: res.external, root: uid === "0", sandbox: sb === "1", ...(version ? { version } : {}), ms: 0 };
         if (checkDaemon && rest[0]) res.claude = parseVersion(rest[0]);
         if (withClaude) claude = rest.join("\n").trim() || undefined;

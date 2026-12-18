@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { externalRuntime, pinExternal, prepareExternal, scopeId, verifyRuntime } from "../../src/claude/runtime";
+import { isolatedRuntime, pinIsolation, prepareIsolated, scopeId, verifyRuntime } from "../../src/claude/runtime";
 import { lockedLaunch, sessionArgs } from "../../src/claude/writer";
-import { cacFixture } from "./cac-fixture";
+import { agentTarget } from "../../src/managed/paths";
+import { linuxFixture } from "./linux-fixture";
 
 const dirs: string[] = [];
 function temporary() {
@@ -16,58 +17,93 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 
 function installation() {
   const center = temporary(), directory = join(center, "dedicated");
-  const fixture = cacFixture(center, directory, "2.1.348");
+  const fixture = linuxFixture(center, directory, "2.1.348");
   writeFileSync(fixture.bin, `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "2.1.348 (Claude Code)"; exit 0; fi
 printf '{"configDirectory":"%s"}\\n' "$CLAUDE_CONFIG_DIR"
 exit 1
 `, { mode: 0o700 });
-  fixture.initialize();
   return { ...fixture, center, directory, config: join(center, ".config/cli-remote/claude-runtime.json") };
 }
 
-test("cac validates the effective directory even while logged out and never falls back", async () => {
-  const { center, bin, config, root, env } = installation();
-  const runtime = externalRuntime(center)!;
+test("Linux runtime validates the effective directory even while logged out and never falls back", async () => {
+  const { center, bin, config, launcher } = installation();
+  const runtime = isolatedRuntime(center)!;
   await verifyRuntime(runtime);
   expect(runtime.env.SSH_AUTH_SOCK).toBeUndefined();
   expect(runtime.env.ANTHROPIC_API_KEY).toBeUndefined();
   writeFileSync(bin, readFileSync(bin, "utf8").replace("$CLAUDE_CONFIG_DIR", "/wrong"));
-  await expect(verifyRuntime(runtime)).rejects.toThrow(/mismatch/);
-  expect(externalRuntime(center)!.revision).not.toBe(runtime.revision);
-  for (const file of [join(root, "stopped"), join(env, "proxy"), join(env, "clone_source")]) {
-    writeFileSync(file, "");
-    expect(() => externalRuntime(center)).toThrow(/unavailable/);
-    rmSync(file);
-  }
-  writeFileSync(join(root, "current"), "other");
-  expect(() => externalRuntime(center)).toThrow(/unavailable/);
-  pinExternal(center);
+  await expect(verifyRuntime(runtime)).rejects.toThrow(/auth-directory-mismatch/);
+  expect(isolatedRuntime(center)!.revision).not.toBe(runtime.revision);
+  rmSync(launcher);
+  expect(() => isolatedRuntime(center)).toThrow(/unavailable/);
+  writeFileSync(config, JSON.stringify({ provider: "external", adapter: "cac" }));
+  expect(() => isolatedRuntime(center)).toThrow(/Legacy/);
+  pinIsolation(center);
   rmSync(config);
-  expect(() => externalRuntime(center)).toThrow(/unavailable/);
+  expect(() => isolatedRuntime(center)).toThrow(/unavailable/);
+});
+
+test("system and managed selection keep one environment and reject a broken selection", async () => {
+  const { center, bin, launcher } = installation();
+  const target = () => agentTarget("cc", { SSH_AUTH_SOCK: "private", CLAUDE_CONFIG_DIR: "/other" }, center);
+  const system = target();
+  expect(system.binary).toBe(launcher);
+  expect(system.env.CLI_REMOTE_CC_PROGRAM).toBe(bin);
+  expect(system.env.DISABLE_AUTOUPDATER).toBe("1");
+  expect(system.env.SSH_AUTH_SOCK).toBeUndefined();
+  const root = join(center, ".cli-remote/agents/cc");
+  const version = "2.1.351";
+  const managed = join(root, version, "bin/claude");
+  mkdirSync(join(root, version, "bin"), { recursive: true });
+  symlinkSync(version, join(root, "current"));
+  expect(target).toThrow(/unavailable/);
+  writeFileSync(managed, readFileSync(bin, "utf8"), { mode: 0o700 });
+  await expect(verifyRuntime(target().runtime!)).rejects.toThrow(/mismatch/);
+  writeFileSync(managed, readFileSync(bin, "utf8").replace("2.1.348", version));
+  const selected = target();
+  expect(selected.env.CLI_REMOTE_CC_PROGRAM).toBe(managed);
+  expect(selected.runtime!.id).toBe(system.runtime!.id);
+  expect(selected.runtime!.revision).not.toBe(system.runtime!.revision);
+  await verifyRuntime(selected.runtime!);
+  rmSync(join(root, "current"));
+  expect(target().runtime!.revision).toBe(system.runtime!.revision);
+});
+
+test("a failed namespace check cannot start the vendor CLI or expose private state", async () => {
+  const { center, launcher, directory } = installation();
+  writeFileSync(launcher, "#!/bin/sh\nexit 126\n");
+  await expect(verifyRuntime(isolatedRuntime(center)!)).rejects.toThrow(/namespace/);
+  chmodSync(directory, 0o755);
+  expect(() => isolatedRuntime(center)).toThrow(/unavailable/);
+  chmodSync(directory, 0o700);
+  const path = join(directory, ".claude/projects");
+  rmSync(path, { recursive: true });
+  symlinkSync(temporary(), path);
+  expect(() => isolatedRuntime(center)).toThrow(/unavailable/);
 });
 
 test("only the original worker, project, center and runtime can reopen an owned native transcript", () => {
   const { center, config } = installation();
-  const runtime = externalRuntime(center)!;
+  const runtime = isolatedRuntime(center)!;
   const worker = crypto.randomUUID(), id = crypto.randomUUID(), node = crypto.randomUUID();
   const binding = { runtime: runtime.id, worker, project: "/project" };
-  const start = () => prepareExternal(runtime, binding, ["--session-id", id], center, node);
+  const start = () => prepareIsolated(runtime, binding, ["--session-id", id], center, node);
   const scope = start().CLAUDE_CODE_PROJECT_DIR_NAME;
   expect(scope).toMatch(/^[a-f0-9]{64}$/);
   expect(start).toThrow(/already reserved/);
-  const resume = () => prepareExternal(runtime, binding, ["--resume", id], center, node);
+  const resume = () => prepareIsolated(runtime, binding, ["--resume", id], center, node);
   expect(resume).toThrow(/missing native/);
   const seed = (name: string) => {
     const folder = join(runtime.env.CLAUDE_CONFIG_DIR!, "projects", name);
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, id + ".jsonl"), "{}\n");
   };
-  seed(scope);
+  seed(scope!);
   expect(resume().CLAUDE_CODE_PROJECT_DIR_NAME).toBe(scope);
   const next = { ...JSON.parse(readFileSync(config, "utf8")), generation: crypto.randomUUID() };
   writeFileSync(config, JSON.stringify(next));
-  const rotated = externalRuntime(center)!;
+  const rotated = isolatedRuntime(center)!;
   expect(rotated.id).not.toBe(runtime.id);
   for (const [target, b, c] of [
     [runtime, { ...binding, worker: crypto.randomUUID() }, node],
@@ -76,7 +112,7 @@ test("only the original worker, project, center and runtime can reopen an owned 
     [rotated, { ...binding, runtime: rotated.id }, node],
   ] as const) {
     seed(scopeId(b, c)); // Even copying a transcript cannot grant ownership.
-    expect(() => prepareExternal(target, b, ["--resume", id], center, c)).toThrow(/unknown Claude session/);
+    expect(() => prepareIsolated(target, b, ["--resume", id], center, c)).toThrow(/unknown Claude session/);
   }
 });
 

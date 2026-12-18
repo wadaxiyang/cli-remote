@@ -3,7 +3,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, 
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import pkg from "../package.json";
-import { initializeRuntime, prepareExternal, runtimeIdentity, scopeDir } from "./claude/runtime";
+import { activeRuntimeIdentity, initializeRuntime, prepareIsolated, runtimeIdentity, scopeDir, startupFailure } from "./claude/runtime";
 import { lockedLaunch, sessionArgs } from "./claude/writer";
 import { agentEnv, agentTarget } from "./managed/paths";
 import { versionService } from "./compatibility";
@@ -216,7 +216,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
           mkdirSync(cwd, { recursive: true, mode: 0o700 });
           if (realpathSync(cwd) !== cwd) throw new Error("invalid Claude workspace");
           command = runtime.binary;
-          env = prepareExternal(runtime, spec.claude, args);
+          env = prepareIsolated(runtime, spec.claude, args);
           for (const key of ["CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"]) {
             if (spec.env[key] === "1") env[key] = "1";
           }
@@ -311,7 +311,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
           return;
         }
         if (msg.type !== "in") return;
-        if (attached.attachKey && runtimeIdentity() !== ccRuntime) {
+        if (attached.attachKey && activeRuntimeIdentity() !== ccRuntime) {
           send(socket, { type: "error", code: "refused", message: "Claude runtime changed" });
           return stopInstance(attached);
         }
@@ -352,7 +352,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
       if (req.version || req.status) {
         const current = { ...info, ccRuntime: runtimeIdentity() };
         return endJson(req.status ? {
-          ...current, reloadPending, queries, closing, lingerMs,
+          ...current, ccStartupFailure: startupFailure(), reloadPending, queries, closing, lingerMs,
           instances: [...instances.values()].map(({ id, workerId, state, child, cwd, started, baseSeq, outSeq, inSeq, bytes, activity, detachedAt }): InstanceInfo =>
             ({ id, workerId, state, pid: child.pid, cwd, started, baseSeq, outSeq, inSeq, bytes, activity, detachedAt })),
         } : current);
@@ -390,7 +390,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
         if ("error" in created) return fail("refused", created.error);
         inst = created;
       }
-      if (inst.attachKey && (req.attachKey !== inst.attachKey || req.centerId !== nodeId() || runtimeIdentity() !== ccRuntime)) {
+      if (inst.attachKey && (req.attachKey !== inst.attachKey || req.centerId !== nodeId() || activeRuntimeIdentity() !== ccRuntime)) {
         return fail("refused", "Claude runtime or connection changed");
       }
       if (req.out < inst.baseSeq || req.out > inst.outSeq) return fail("gone", "output sequence out of range or trimmed");

@@ -3,7 +3,7 @@ import { createInterface } from "node:readline/promises";
 import { backends, type Backend } from "../backends";
 import { ask } from "../daemon";
 import { machine } from "../machine";
-import { externalConfigured } from "../claude/runtime";
+import { linuxConfig } from "../claude/runtime";
 import { home } from "../platform";
 import { versionService, workerCodex, type Version } from "../compatibility";
 import { mkdir } from "../distribution/files";
@@ -68,11 +68,7 @@ export async function manage(args: string[]) {
   for (const backend of name && name !== "--all" ? [name] : backends) {
     const dir = store(backend);
     const run = async () => {
-      const external = backend === "cc" && externalConfigured();
-      if (external && !read) {
-        if (name === "--all") return console.log("cc external, skipped");
-        throw new Error("Claude is managed externally by cac");
-      }
+      const isolated = backend === "cc" && linuxConfig();
       if (op === "rollback") return rollback(backend, yes);
       const versions = await ask<Partial<Record<Backend, Version>>>({ versions: backend }, undefined, 12000).catch(() => undefined);
       const info = versions?.[backend] ?? await local(backend);
@@ -82,7 +78,7 @@ export async function manage(args: string[]) {
       }
       const managed = current(backend);
       const spec = op === "list" ? undefined : await recommended(backend, from);
-      const row = { ...plan(backend, info, spec?.version ?? cached(backend)), source: external ? "cac" : managed ? "managed" : "system" };
+      const row = { ...plan(backend, info, spec?.version ?? cached(backend)), source: managed ? "managed" : "system", ...(isolated && { runtime: "linux" }) };
       rows.push(row);
       if (!json) console.log(backend, row.source, info.version ?? "-", "recommended", row.recommended, row.action);
       if (read || !spec) return;
@@ -98,6 +94,7 @@ export async function manage(args: string[]) {
       await install(spec, from);
       await import("../cleanup").then(m => m.cleanup(["--apply"], backend)).catch(() => console.error("Run cli-remote cleanup to inspect old versions"));
       console.log(backend, "selected", spec.version);
+      if (isolated) console.log("Restart cli-remoted after active sessions finish to use the selected version");
     };
     try {
       if (op === "list") await run();

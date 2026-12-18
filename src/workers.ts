@@ -36,7 +36,7 @@ export async function sessionCenter(host: string, cc: boolean) {
   const id = verifyCenter(host, remote.centerId);
   if (remote.version !== pkg.version) throw new Error("worker and center versions differ. Run cli-remote update");
   if (cc && remote.ccRuntime) {
-    if (remote.ccRuntime === "unavailable") throw new Error("Claude runtime unavailable. Check cac and restart cli-remoted after configuration changes");
+    if (remote.ccRuntime === "unavailable") throw new Error("Claude runtime unavailable. Check Linux runtime configuration and restart cli-remoted after configuration changes");
     if (!(await import("./claude/ssh")).daemonEnabled()) throw new Error("external Claude requires cli-remoted");
     process.env.CLI_REMOTE_CC_RUNTIME = remote.ccRuntime;
   }

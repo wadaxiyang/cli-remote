@@ -5,7 +5,7 @@ import pkg from "../package.json";
 import { atomicWrite } from "./distribution/files";
 import { clearCenter, machine } from "./machine";
 import { home, selfCmd } from "./platform";
-import { runtimeIdentity, externalRuntime } from "./claude/runtime";
+import { isolationConfigured, runtimeIdentity, isolatedRuntime } from "./claude/runtime";
 import { PROTOCOL, quote, readLine, type InstanceInfo } from "./wire";
 
 const USAGE = "Usage: cli-remote daemon <install|uninstall|status|kill <id>|stop>";
@@ -32,10 +32,13 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
   const [sub, arg] = argv;
   if (!sub || sub === "-h" || sub === "--help") { console.log(USAGE); return 0; }
   if (sub === "cc-auth") {
-    const runtime = externalRuntime();
+    const runtime = isolatedRuntime();
     if (!runtime || arg !== "auth" || !["login", "status"].includes(argv[2]!) || argv.length !== 3) {
       throw new Error("external Claude maintenance supports auth login or auth status only");
     }
+    const { ask } = await import("./daemon");
+    const ready = await ask<{ ccRuntime?: string }>({ version: true }).catch(() => undefined);
+    if (ready?.ccRuntime !== runtime.id) throw new Error("Claude Linux runtime not verified by cli-remoted");
     return Bun.spawn([runtime.binary, ...argv.slice(1)], { cwd: runtime.env.HOME, env: runtime.env, stdio: ["inherit", "inherit", "inherit"] }).exited;
   }
   if (sub === "version") {
@@ -133,7 +136,8 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
       Bun.spawnSync(["loginctl", "enable-linger", userInfo().username], { stdout: "ignore", stderr: "ignore" });
       label = "systemd user service";
     } else await stopDaemon().then(() => startDaemon());
-    await waitDaemon();
+    // Namespace and vendor startup probes can outlast the ordinary 5s deadline.
+    await waitDaemon(undefined, isolationConfigured() ? 15000 : 5000);
     console.log(`installed cli-remoted (${label})`);
     return 0;
   }

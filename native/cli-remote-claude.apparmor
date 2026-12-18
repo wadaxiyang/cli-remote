@@ -1,0 +1,6 @@
+# Ubuntu 24.04. Install only with the matching root-owned static launcher.
+# This grants the launcher user namespace access. The launcher builds the filesystem.
+abi <abi/4.0>,
+profile cli-remote-claude /usr/local/libexec/cli-remote-claude flags=(unconfined) {
+  userns,
+}

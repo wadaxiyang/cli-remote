@@ -104,7 +104,7 @@ jobs:
       - name: Prepare loopback SSH
         run: |
           sudo apt-get update
-          sudo apt-get install -y openssh-server
+          sudo apt-get install -y openssh-server gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           sudo mkdir -p /run/sshd
       - name: Test signed standalone installation and loopback SSH
         run: bun run test:standalone

@@ -60,7 +60,7 @@ cli-remote daemon status
 
 可选的[托管安装](docs/distribution.md#中心机托管安装)会把指定 CLI 安装在中心机用户目录，复用现有登录状态。运行 `cli-remote cli install cc` 即可单独托管 Claude Code。日常终端中的原程序保持原样。
 
-Claude ACP 在中心机通过 `/usr/bin/flock` 防止同一会话被并发写入。多台可信工作机需要共用一份固定的 cac 环境时，可在中心机启用[实验性 Claude 运行环境](docs/claude-runtime.md)。默认关闭。
+Claude ACP 在中心机通过 `/usr/bin/flock` 防止同一会话被并发写入。可在中心机启用[实验性 Linux 隔离](docs/claude-linux.md)，使用官方系统安装或托管安装。默认关闭。Lite 已内置启动器，中心机运行 `cli-remote runtime --help` 查看启用、检查、隐私策略和恢复命令。
 
 ### 3. 在工作机绑定中心机
 
@@ -214,7 +214,7 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 
 ## 从源码构建
 
-在装有 [Bun](https://bun.sh/) 的 Linux 机器上执行。构建产物可以复制到同架构的其他机器，开发构建不支持签名更新。
+在装有 [Bun](https://bun.sh/)、GCC 和静态 libc 的 Linux 机器上执行。交叉编译需要[目标工具链](docs/distribution.md#构建)。构建产物可以复制到同架构的其他机器，开发构建不支持签名更新。
 
 ```sh
 git clone https://github.com/wadaxiyang/cli-remote.git

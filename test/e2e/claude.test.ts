@@ -8,14 +8,15 @@ import { parseVersion } from "../../src/compatibility";
 import { connect } from "node:net";
 import { ask } from "../../src/daemon";
 import { encodeMsg, PROTOCOL, quote, readLine } from "../../src/wire";
-import { cacFixture } from "../claude/cac-fixture";
+import { nativeFixture } from "./claude-native";
+import { linuxFixture } from "../claude/linux-fixture";
 import { loopback } from "./loopback";
 import { daemonControl, requestReload } from "./daemon";
 import { binary, client, connections, entry, memberEnv } from "./client";
 
-function stream(model: string, tool?: { name: string; input: object }) {
+function stream(model: string, tool?: { name: string; input: object }, text = "completed") {
   const start = tool ? { type: "tool_use", id: "tool_" + crypto.randomUUID(), name: tool.name, input: {} } : { type: "text", text: "" };
-  const delta = tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) } : { type: "text_delta", text: "completed" };
+  const delta = tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) } : { type: "text_delta", text };
   const events = [
     { type: "message_start", message: { type: "message", id: "msg_" + crypto.randomUUID(), role: "assistant", model,
       content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
@@ -29,8 +30,10 @@ function stream(model: string, tool?: { name: string; input: object }) {
     { headers: { "Content-Type": "text/event-stream" } });
 }
 
-for (const mode of ["direct SSH", "cli-remoted", "cac"]) test(`Claude ACP via ${mode} with workspace tools and resume`, async () => {
+for (const mode of ["direct SSH", "cli-remoted", "linux runtime"]) test(`Claude ACP via ${mode} with workspace tools and resume`, async () => {
   const shared = mode !== "direct SSH";
+  const nativeRoot = process.env.CLI_REMOTE_TEST_CC_NATIVE;
+  const native = mode === "linux runtime" && nativeRoot ? nativeFixture(nativeRoot) : undefined;
   const cli = process.env.CLI_REMOTE_TEST_CLAUDE_BIN || require.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`);
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-cc-test-"));
   const home = join(dir, "worker"), work = join(dir, "project with spaces"), host = join(dir, "center");
@@ -43,19 +46,24 @@ for (const mode of ["direct SSH", "cli-remoted", "cac"]) test(`Claude ACP via ${
   const team: boolean[][] = [];
   const rules: number[][] = [];
   const server = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
+    hostname: "127.0.0.1", port: 0, ...native?.listener,
     async fetch(req) {
-      if (!new URL(req.url).pathname.endsWith("/messages")) return Response.json({});
+      const path = new URL(req.url).pathname;
+      if (native && path.endsWith("/oauth/token")) return native.exchange(req);
+      if (!path.endsWith("/messages")) return Response.json({});
+      native?.inspect(req);
       messages++;
       const body: any = await req.json();
       if (!body.stream) return Response.json({ id: "msg_aux", type: "message", role: "assistant", model: body.model,
         content: [{ type: "text", text: "Fixture" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
       if (!body.tools?.length || body.output_config?.format) return stream(body.model);
+      const reply = await native?.parallel(body.messages);
+      if (reply) return stream(body.model, undefined, reply);
       const system = JSON.stringify(body.system ?? "");
       team.push([system.includes("TEAM_MEMBER_ONLY"), body.tools.some((t: any) => ["Agent", "Task", "TeamCreate"].includes(t.name))]);
       rules.push(["COMMON_WORKER_RULE", "CLAUDE_WORKER_RULE", "NEW_WORKER_RULE", "CENTER_ONLY_RULE"]
         .map(rule => system.split(rule).length - 1));
-      if (++calls === 1 && mode === "cac") {
+      if (++calls === 1 && mode === "linux runtime") {
         // Drop SSH after the first prompt, before returning a tool request.
         const active = readFileSync(transport, "utf8").trim().split("\n").map(Number).filter(pid => {
           try { return pid > 1 && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("attach"); }
@@ -91,8 +99,9 @@ exec env -i HOME="$PWD" PATH="$PATH" SHELL=/bin/bash sh -c "$3"
     const expected = process.env.CLI_REMOTE_TEST_CLAUDE_VERSION ?? parseVersion(
       Bun.spawnSync([cli, "--version"], { cwd: host, env: { HOME: host, PATH: process.env.PATH } }).stdout.toString());
     expect(expected).toBeTruthy();
-    const external = mode === "cac" ? cacFixture(host, join(dir, "runtime"), expected!) : undefined;
-    writeFileSync(external?.bin ?? join(host, ".local/bin/claude"), `#!/bin/sh
+    const external = native ? native.install(host, cli, binary!, expected!) :
+      mode === "linux runtime" ? linuxFixture(host, join(dir, "runtime"), expected!) : undefined;
+    if (!native) writeFileSync(join(host, ".local/bin/claude"), `#!/bin/sh
 echo "$PPID" >> "$HOME/claude-parents"
 if [ -n "$SSH_CONNECTION$SSH_CLIENT$SSH_TTY$SSH_AUTH_SOCK" ]; then
   touch "$HOME/inherited-login"
@@ -101,7 +110,6 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:${server.port}
 export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
 exec ${quote(cli)} "$@"
 `, { mode: 0o700 });
-    external?.initialize();
     const env = { CLI_REMOTE_DOWNLOAD: "ssh", PATH: binary ? "/usr/bin:/bin" : process.env.PATH, HOME: home, SHELL: "/bin/bash",
       ...(shared ? memberEnv : {}), WORKER_TEST_MARKER: marker, CLI_REMOTE_HOST: target, CLI_REMOTE_SSH: ssh, ...(shared ? {} : { CLI_REMOTE_DAEMON: "off" }) };
     if (process.env.CLI_REMOTE_TEST_SSH === "1") {
@@ -130,11 +138,17 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       cwd: work, env,
     });
     if (external) {
-      expect(doctor.stdout.toString(), doctor.stderr.toString()).toContain("runtime: cac");
+      expect(doctor.stdout.toString(), doctor.stderr.toString()).toContain("runtime: linux");
+      expect(doctor.stdout.toString()).toContain("project visibility verified");
+      const report = Bun.spawnSync([...entry, "runtime", "check", "cc", "--json"], {
+        cwd: host, env: { HOME: host, SHELL: "/bin/bash", PATH: env.PATH },
+      });
+      expect(report.exitCode, report.stdout.toString() + report.stderr.toString()).toBe(0);
+      expect(JSON.parse(report.stdout.toString())).toMatchObject({ namespace: "verified", version: "verified", daemon: "ready" });
       const maintenance = (...args: string[]) => Bun.spawnSync([...entry, "cc", "--cli", ...args], { cwd: work, env });
       const auth = maintenance("auth", "status");
       expect(auth.success).toBeTrue();
-      expect(JSON.parse(auth.stdout.toString()).configDirectory).toBe(join(external.env, ".claude"));
+      expect(JSON.parse(auth.stdout.toString()).configDirectory).toBe("/home/claude/.claude");
       expect(maintenance("--version").success).toBeFalse();
       expect(Bun.spawnSync([...entry, "cc", "doctor"], { cwd: work, env: { ...env, CLI_REMOTE_DAEMON: "off" } }).success).toBeFalse();
     }
@@ -143,6 +157,7 @@ exec ${env.CLI_REMOTE_SSH} "$@"
     expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
     expect(doctor.stdout.toString()).toContain("remote claude: " + expected);
     expect(doctor.stdout.toString()).toContain(shared ? "transport: cli-remoted" : "transport: direct SSH");
+    native?.expire();
     let sessionId: string;
     const acp = client("cc", work, env, true, shared ? ["--mode", "acceptEdits"] : []);
     try {
@@ -199,6 +214,23 @@ exec ${env.CLI_REMOTE_SSH} "$@"
           const next = await peer.call("session/new", { cwd: work, mcpServers: [] });
           const owner = (id: string) => readFileSync(join(host, ".cli-remote/cc-owners", id), "utf8");
           expect(owner(next.sessionId)).not.toBe(owner(sessionId));
+          if (native) {
+            const ids = [sessionId, next.sessionId];
+            await Promise.all([acp, peer].map(async (worker, i) => {
+              const turn = await worker.call("session/prompt", {
+                sessionId: ids[i], prompt: [{ type: "text", text: native.prompts[i] }],
+              });
+              expect(turn.stopReason).toBe("end_turn");
+              expect(worker.messages.join("")).toContain(native.replies[i]);
+              expect(worker.messages.join("")).not.toContain(native.replies[1-i]);
+            }));
+            native.cancelWhenReceived(() => peer.send({ method: "session/cancel", params: { sessionId: next.sessionId } }));
+            const cancelled = await peer.call("session/prompt", {
+              sessionId: next.sessionId, prompt: [{ type: "text", text: native.cancelPrompt }],
+            });
+            expect(cancelled.stopReason).toBe("cancelled");
+            expect(peer.messages.join("")).not.toContain("unexpected completion");
+          }
         } finally { await peer.close(); }
       }
       // A second client cannot restore (or upload over) a live writer. The
@@ -212,6 +244,15 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       } finally { await competitor.close(); }
     } finally {
       await acp.close();
+    }
+    if (!shared) {
+      // SSH can close before the remote process has finished exiting. Check
+      // the actual writer lock before testing a fresh client, without ever
+      // removing it or retrying an ACP request.
+      const lock = join(host, ".cli-remote/cc-locks", sessionId);
+      expect(existsSync(lock)).toBeTrue();
+      const released = Bun.spawn(["/usr/bin/flock", "-w", "5", lock, "/bin/true"]);
+      expect(await released.exited).toBe(0);
     }
     const other = client("cc", home, env, false);
     try {
@@ -245,11 +286,12 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       await resumed.close();
     }
     if (external) {
-      const native = [...new Bun.Glob(`projects/*/${sessionId}.jsonl`).scanSync({ cwd: join(external.env, ".claude") })];
-      expect(native).toHaveLength(1);
-      expect(native[0]!.split("/")[1]).toMatch(/^[a-f0-9]{64}$/);
+      const transcripts = [...new Bun.Glob(`projects/*/${sessionId}.jsonl`).scanSync({ cwd: join(external.env, ".claude") })];
+      expect(transcripts).toHaveLength(1);
+      expect(transcripts[0]!.split("/")[1]).toMatch(/^[a-f0-9]{64}$/);
       expect(existsSync(join(host, ".claude/projects"))).toBeFalse();
-      expect(existsSync(join(dir, "runtime/inherited-login"))).toBeFalse();
+      expect(existsSync(join(external.env, "inherited-login"))).toBeFalse();
+      native?.check();
     } else if (shared) {
       const pid = readFileSync(join(host, ".cli-remote/daemon.pid"), "utf8").trim();
       const parents = readFileSync(join(host, "claude-parents"), "utf8").trim().split("\n");
@@ -286,7 +328,7 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       expect(changed.models.find((m: any) => m.id === "sonnet").defaultThinkingOptionId).toBe("low");
       expect(messages).toBe(before);
       if (external) {
-        writeFileSync(join(external.root, "stopped"), "");
+        rmSync(external.launcher);
         const stopped = Bun.spawnSync([...entry, "cc", "doctor"], { cwd: work, env });
         expect(stopped.exitCode).not.toBe(0);
         const inactive = Bun.spawnSync([...entry, "sessions", "--backend", "cc", "--all", "--json"], { cwd: work, env });

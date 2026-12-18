@@ -58,7 +58,7 @@ cli-remote daemon status
 
 This starts the user service `cli-remoted`. Updates install Lite for the center's own architecture. The center caches other Lite builds and Codex execution packages on the first SSH fallback. You can also [prefetch packages for offline workers](docs/distribution.md#离线预下载).
 
-Claude ACP uses `/usr/bin/flock` on the center to prevent concurrent writes to the same session. Trusted workers can share a fixed cac installation through the [experimental Claude runtime](docs/claude-runtime.md) (in Chinese). It is disabled by default.
+Claude ACP uses `/usr/bin/flock` on the center to prevent concurrent writes to the same session. The optional [Linux runtime](docs/claude-linux.md) (in Chinese) isolates the official system or managed Claude Code installation. Lite includes the launcher. Isolation is off by default. Run `cli-remote runtime --help` on the center for setup, diagnostics, privacy options and recovery.
 
 ### 3. Connect a worker
 
@@ -209,7 +209,7 @@ Workers sync when starting an agent. `doctor` checks the current installation wi
 
 ## Build from source
 
-On Linux with [Bun](https://bun.sh/) installed, run the following commands. You can copy the binary to other machines with the same architecture. Development builds do not support signed updates.
+Build on Linux with [Bun](https://bun.sh/), GCC and static libc. Cross-compilation requires the [target toolchain](docs/distribution.md#构建). You can copy the binary to other machines with the same architecture. Development builds do not support signed updates.
 
 ```sh
 git clone https://github.com/wadaxiyang/cli-remote.git

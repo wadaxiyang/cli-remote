@@ -1,8 +1,12 @@
-# Claude 运行环境与 cac 并发隔离
+# 历史方案 · Claude 与 cac 并发隔离
+
+> 本文只记录旧版设计。现行版本已移除 cac 适配器。安装和升级请使用 [Linux 运行环境](claude-linux.md)。旧配置不会自动转换。
 
 2026-12-17 · 首版实验性实现，默认关闭。基于 cli-remote 0.2.2（`ba62576`）和 [cac 1.5.7](https://github.com/nmhjklnm/cac/tree/b1c8f42b5b861d1edf443ac763dca0d1b195db28)。[无账号验证记录](claude-runtime-validation.md)包括改动前的问题和改动后的测试。
 
-## 当前实现和部署
+官方 Claude Code 的替代方案见 [Linux 中心机隔离与升级研究](claude-linux-isolation.md)，包含文件访问、跨项目读取和跨版本恢复实测。实际接入的范围见新文档。
+
+## 历史实现和部署
 
 ### 所有 Claude ACP 会话
 
@@ -13,6 +17,8 @@
 限制只覆盖通过本版 cli-remote 启动的 Claude ACP 任务，不能约束独立运行的 Claude、旧版客户端或同一用户直接操作的文件。普通环境沿用按文件大小补传历史的规则，锁不能判断两个已分叉的离线副本哪个更新。
 
 ### 在中心机启用固定 cac 环境
+
+> **启用前先看[安全配置实测](claude-runtime-validation.md#6-安全配置专项验证)。** 该版本 cac 默认生成 `bypassPermissions`，部署前请审阅专用环境的权限与遥测设置。Claude Code 2.1.348 的 18 次 ACP 测试均未观察到加载两份 JavaScript 钩子。[跨版本对照](claude-runtime-validation.md#7-预加载失效的定位)复现了从 2.1.337 到 2.1.339 的加载行为变化。环境检查通过不能证明 DNS 拦截、指纹替换或遥测阻断生效。
 
 1. 为同一用户的可信工作机准备一份**专用** HOME。用原版 cac 1.5.7 单独安装并选定一个环境，例如 `work`，固定 Claude Code 2.1.348。安装和认证均在中心机完成。HOME 使用现存、规范、无空白的绝对路径，不能等于 daemon 的 HOME，建议权限 0700。请确保该用户独占其文件，使用独立的 `.cac` 树，勿链接到共享目录。暂不支持 proxy、clone_source、settings.override.json。
 2. 结束中心机现有任务后执行 `cli-remote daemon stop`。在**中心机服务用户**的 `~/.config/cli-remote/claude-runtime.json` 写入下列 JSON，建议权限 0600。替换示例路径和环境名。不要把凭据写进配置。
@@ -31,6 +37,32 @@
 3. 确认专用目录下的 `.cac/current`、`.cac/envs/work/version` 与配置一致，环境有独立的 `.claude/settings.json`、UUID、Wrapper、固定版本程序及配套脚本。不要设置 `.cac/stopped`。用该环境完成登录。已安装启动器时，也可从工作机通过 `cli-remote cc --cli auth login` 进入独立 SSH 维护流程。
 4. 在中心机运行 `cli-remote daemon install`。服务启动时调用 Wrapper 的 `--version` 与 `auth status`，比对版本和实际配置目录。未登录时目录检查仍可通过。工作机运行 `cli-remote cc doctor` 应看到 `runtime: cac (fixed environment)`，再通过 `cli-remote cc --cli auth status` 单独确认登录。维护入口只开放这两种 auth 操作。ACP 任务、辅助查询和诊断需要守护服务，直连排障开关不能绕过它。
 5. 日常通过 `cli-remote cc` 使用。中心机 `cli-remote cli list` 显示来源为 cac。托管安装、更新和回滚不会改写 cac 安装。运行时版本或目录校验失败时，检查专用安装和配置，再重启服务。
+
+### 路由器按域名分流时固定出口
+
+中心机的 Claude 可以直接使用路由器提供的透明代理。此时保留上面的配置，环境目录中不要创建 `proxy` 文件，空文件也会被 cli-remote 拒绝。cac 1.5.7 的[代理自动检测](https://github.com/nmhjklnm/cac/blob/b1c8f42b5b861d1edf443ac763dca0d1b195db28/cac#L186-L215)需要提供代理地址。[启动脚本](https://github.com/nmhjklnm/cac/blob/b1c8f42b5b861d1edf443ac763dca0d1b195db28/cac#L1247-L1283)在未配置时跳过显式代理设置。路由器按自己的规则处理中心机发出的连接，无需向 cac 提供端口或密码。
+
+使用官方 Claude 账号时，按 [Claude Code 网络要求](https://code.claude.com/docs/en/network-config#network-access-requirements)核对以下流量。将需要共用出口的域名指向同一条具有固定公网 IP 的线路。确认规则优先于通用分流，避免自动选路或负载均衡改变出口。
+
+| 发起位置 | 目标域名 | 用途 |
+| --- | --- | --- |
+| 中心机 | `api.anthropic.com` | 模型请求 |
+| 中心机 | `platform.claude.com` | OAuth 令牌交换、刷新及撤销 |
+| 打开登录页面的设备 | `claude.com`、`claude.ai` | 浏览器登录和账号认证。使用组织单点登录时也检查 `sso.claude.com` |
+
+多台工作机共享一个中心时，模型请求都从中心机发出。若用另一台设备的浏览器授权，浏览器连接受那台设备的路由约束。需要统一登录出口时也要检查该设备。
+
+可在中心机用以下不带账号凭据的请求产生测试连接，同时查看路由器连接记录。按来源、时间、目标域名核对每条连接实际选择的线路。若启用 IPv6，也要检查相应路径。
+
+```sh
+date -u
+for host in api.anthropic.com platform.claude.com claude.com claude.ai; do
+  curl -q --noproxy '*' --head --silent --show-error --max-time 10 \
+    --output /dev/null --write-out "$host HTTP %{http_code}\\n" "https://$host/"
+done
+```
+
+上述请求只检查根路径的 HTTPS 连通性，HTTP 403 或 404 也可能出现。它们不能验证登录、模型权限或固定 IP。`cli-remote cc doctor` 也不检查公网出口。需要核对公网 IP 时，可把可信的查 IP 服务临时指向同一条线路，结合路由器记录和上游静态 IP 配置确认。单独查询其他域名只代表该域名命中的路线。若出口故障时要求断网，由路由器禁止回退直连。
 
 ### 隔离、变更和回滚
 

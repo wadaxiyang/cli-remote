@@ -13,8 +13,8 @@ export function centerGuard() {
 export const agentPath = (name: "cc" | "codex") => {
   const root = `"$HOME/.cli-remote/agents/${name}/current"`;
   const bin = name === "cc" ? "claude" : "codex";
-  return `if [ -L ${root} ]; then [ -x ${root}/bin/${bin} ] || exit 126; ` +
-    (name === "cc" ? "export DISABLE_AUTOUPDATER=1; " : "") +
+  return (name === "cc" ? "export DISABLE_AUTOUPDATER=1; " : "") +
+    `if [ -L ${root} ]; then [ -x ${root}/bin/${bin} ] || exit 126; ` +
     `export PATH=${root}/bin:${root}/codex-path:"$HOME/.local/bin:$PATH"; else export ${REMOTE_PATH}; fi`;
 };
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;

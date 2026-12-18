@@ -19,7 +19,11 @@ export async function doctor(target: string) {
   if (probe.external) {
     process.env.CLI_REMOTE_CENTER_ID = await (await import("../workers")).sessionCenter(target, true);
     if (!process.env.CLI_REMOTE_CC_RUNTIME) fail("external Claude binding missing");
-    console.log("runtime: cac (fixed environment)");
+    let view = "";
+    const code = await daemonHelper(target, ["--cli-remote-check"], data => { view += data; });
+    if (code !== 0 || view.trim() !== (await import("./runtime")).checkProtocol) fail("Claude Linux namespace check failed");
+    console.log("runtime: linux (isolated)");
+    console.log("Linux namespaces, identity and project visibility verified");
     probe.claude = undefined;
   }
   if (useDaemon(probe) && !probe.claude) {

@@ -1,6 +1,7 @@
 import { createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { digest, mkdir, target, targets } from "../src/distribution/files";
 import type { Manifest } from "../src/distribution/release";
 import pkg from "../package.json";
@@ -26,9 +27,25 @@ for (const name of platforms) {
     "--no-compile-autoload-tsconfig", "--no-compile-autoload-package-json",
     "--define", "RELEASE_KEY=" + JSON.stringify(publicKey),
     "--define", "RELEASE_ID=" + JSON.stringify(manifest.id)];
-  const result = Bun.spawnSync([process.execPath, "build", ...flags, "--target=bun-" + platform + suffix,
-    "src/main.ts", "--outfile", file], { stdout: "inherit", stderr: "inherit" });
-  if (!result.success) throw new Error("build failed for " + name);
+  // The native helper is covered by the existing signed Lite digest.
+  const temp = mkdtempSync(join(tmpdir(), "cli-remote-build-"));
+  try {
+    const arm = platform === "linux-arm64";
+    const cc = platform === target() ? "gcc" : arm ? "aarch64-linux-gnu-gcc" : "x86_64-linux-gnu-gcc";
+    const launcher = join(temp, "launcher.bin");
+    const compile = Bun.spawnSync([cc, "-static", "-Os", "-s", "-Wall", "-Wextra", "-Werror",
+      "native/claude-linux.c", "-o", launcher], { stderr: "inherit" });
+    if (!compile.success || readFileSync(launcher).readUInt16LE(18) !== (arm ? 183 : 62)) {
+      throw new Error("failed to build Claude launcher for " + platform);
+    }
+    const entry = join(temp, "entry.ts");
+    writeFileSync(entry, `import path from "./launcher.bin" with { type: "file" };
+      globalThis.__claudeLinux = { path, sha256: "${await digest(launcher)}" };
+      await import(${JSON.stringify(resolve("src/main.ts"))});`);
+    const result = Bun.spawnSync([process.execPath, "build", ...flags, "--target=bun-" + platform + suffix,
+      entry, "--outfile", file], { stdout: "inherit", stderr: "inherit" });
+    if (!result.success) throw new Error("build failed for " + name);
+  } finally { rmSync(temp, { recursive: true, force: true }); }
   if (release) {
     manifest.files[platform] = await digest(file);
     const gzip = Bun.spawnSync(["gzip", "-n", "-f", "--", file], { stderr: "inherit" });

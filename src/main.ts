@@ -15,6 +15,11 @@ const usage = `Usage: cli-remote  (interactive home)
        cli-remote sessions [--host <host>] [--backend cc|codex|grok|dsh] [--all] [--json]
        cli-remote connections [--host <host>] [--json [--watch]]
        cli-remote logs [--lines <1..1000>] [--json]
+       cli-remote runtime install cc [--system [--apparmor]]
+       cli-remote runtime init cc [--system-version X.Y.Z] [--launcher /path] [--privacy selective|standard|strict] [--rebind]
+       cli-remote runtime status cc [--json]
+       cli-remote runtime check cc [--json] [--network [--ip-url https://host/path --expect-ip IP]]
+       cli-remote runtime disable cc --yes
        cli-remote cli list [--json]
        cli-remote cli check [cc|codex|grok|dsh] [--json] [--from <directory>]
        cli-remote cli install <backend> [--yes] [--from <directory>]
@@ -39,7 +44,7 @@ const usage = `Usage: cli-remote  (interactive home)
 Run from the project directory. Default transport: ACP over stdio.
 "claude" is an alias for "cc". Claude ACP and doctor require cli-remoted by default.
 Set CLI_REMOTE_DAEMON=off for direct SSH diagnostics. cc --cli uses direct SSH.
-A fixed cac runtime requires the daemon and limits --cli to auth login or auth status.
+The isolated Linux runtime requires the daemon and limits --cli to auth login or auth status.
 Grok and DSH require cli-remoted. Codex defaults to cli-remoted. Use codex --direct for SSH diagnostics.
 Grok and DSH modes: auto (default), manual, accept-edits, full-access. Restored sessions use their saved mode or auto.
 Claude modes: default, acceptEdits, plan, auto, bypassPermissions.
@@ -104,6 +109,7 @@ async function main(args: string[]) {
   if (backend === "sessions") return (await import("./history")).listHistory(args, host);
   if (backend === "connections") return (await import("./connections")).connections(args);
   if (backend === "logs") return logs(args);
+  if (backend === "runtime") return (await import("./claude/runtime-cli")).runtimeCommand(args);
   if (backend === "cli") return (await import("./managed/manage")).manage(args);
   if (backend === "cleanup") return (await import("./cleanup")).cleanup(args);
   if (backend === "init") return (await import("./distribution/setup")).init(args, selected);
