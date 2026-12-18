@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { checkVersion, parseVersion } from "../compatibility";
 import { channel } from "../channel";
 import { home, nodeId } from "../platform";
+import { bindingFor, scopeDir } from "./runtime";
+import { lockScript, sessionArgs } from "./writer";
 import { proxy } from "./proxy";
 import { localTranscript } from "./sessions";
 import type { ToolStash } from "./tools";
@@ -15,16 +17,20 @@ import { rsh } from "../ssh";
 export { quote, REMOTE_PATH, rsh };
 
 export const hostDir = (cwd: string) => `.cli-remote/ws/${nodeId()}${cwd.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1")}`;
-const enter = (cwd: string) => centerGuard() + `mkdir -p "$HOME"/${quote(hostDir(cwd))} && cd "$HOME"/${quote(hostDir(cwd))}`;
+const external = '[ -e "$HOME/.config/cli-remote/claude-runtime.json" ] || [ -L "$HOME/.config/cli-remote/claude-runtime.json" ] || [ -e "$HOME/.cli-remote/cc-external" ]';
+const nativeOnly = `if ${external}; then echo "external Claude requires cli-remoted" >&2; exit 126; fi; `;
+const enter = (cwd: string) => centerGuard() + nativeOnly + `mkdir -p "$HOME"/${quote(hostDir(cwd))} && cd "$HOME"/${quote(hostDir(cwd))}`;
+
+const writerLock = (id?: string) => id ? lockScript('"$HOME/.cli-remote/cc-locks"', id) + " && " : "";
 
 /** The shell command the host runs: enter the folder, then exec claude. */
-export const remoteCommand = (args: string[], env: Record<string, string>, cwd: string) =>
-  `${enter(cwd)} && ${agentPath("cc")} && exec env ${Object.entries(env).map(([k, v]) => quote(`${k}=${v}`)).join(" ")} claude ${args.map(quote).join(" ")}`;
+export const remoteCommand = (args: string[], env: Record<string, string>, cwd: string, writer?: string) =>
+  `${enter(cwd)} && ${writerLock(writer)}${agentPath("cc")} && exec env ${Object.entries(env).map(([k, v]) => quote(`${k}=${v}`)).join(" ")} claude ${args.map(quote).join(" ")}`;
 
 /** Copies a transcript from stdin into claude's projects folder on the host when missing or smaller. */
 export function uploadCommand(sessionId: string, cwd: string, localBytes: number): string {
   const projects = `"\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')"`;
-  return `${enter(cwd)} && P=${projects} && mkdir -p "$P" && F="$P"/${quote(`${sessionId}.jsonl`)} && if [ ! -f "$F" ] || [ $(wc -c < "$F") -lt ${Math.max(0, Math.floor(localBytes))} ]; then cat > "$F.tmp" && mv "$F.tmp" "$F"; else cat >/dev/null; fi`;
+  return `${enter(cwd)} && ${writerLock(sessionId.toLowerCase())}P=${projects} && mkdir -p "$P" && F="$P"/${quote(`${sessionId}.jsonl`)} && if [ ! -f "$F" ] || [ $(wc -c < "$F") -lt ${Math.max(0, Math.floor(localBytes))} ]; then cat > "$F.tmp" && mv "$F.tmp" "$F"; else cat >/dev/null; fi`;
 }
 
 /** Asynchronously uploads a local transcript to the host before starting or attaching to claude. */
@@ -38,14 +44,17 @@ export async function uploadTranscript(
   const abort = () => { try { proc.kill(); } catch {} };
   signal?.addEventListener("abort", abort, { once: true });
   try {
-    if (await proc.exited !== 0) throw new Error("Claude transcript upload failed. Check center identity and SSH");
+    const code = await proc.exited;
+    if (code === 75) throw new Error("Claude session busy or lock unavailable");
+    if (code !== 0) throw new Error("Claude transcript upload failed. Check center identity and SSH");
   } finally { signal?.removeEventListener("abort", abort); }
 }
 
 /** Runs claude on the host with these arguments, for `cli-remote cc --cli`. */
 export function runRemote(host: string, args: string[], cwd: string): Promise<number> {
   const tty = process.stdin.isTTY && process.stdout.isTTY ? "-t" : "-T";
-  return Bun.spawn([...rsh(), tty, host, remoteCommand(args, {}, cwd)], { stdio: ["inherit", "inherit", "inherit"] }).exited;
+  const maintenance = `if ${external}; then ${REMOTE_PATH} exec cli-remoted cc-auth ${args.map(quote).join(" ")}; fi; `;
+  return Bun.spawn([...rsh(), tty, host, maintenance + remoteCommand(args, {}, cwd)], { stdio: ["inherit", "inherit", "inherit"] }).exited;
 }
 
 const argument = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -66,9 +75,10 @@ export function useDaemon(probe?: HostProbe) {
 // query(). An explicit --cli stays a separate, interactive SSH operation.
 export async function daemonHelper(host: string, args: string[], output: (chunk: string) => void) {
   const controller = new AbortController();
+  const claude = bindingFor(process.cwd());
   const child = channel({
     ssh: [...rsh(), "-T", host],
-    spawn: { argv: ["claude", ...args], cwd: hostDir(process.cwd()), env: {} },
+    spawn: { claude, argv: ["claude", ...args], cwd: claude ? scopeDir(claude, process.env.CLI_REMOTE_CENTER_ID!) : hostDir(process.cwd()), env: {} },
     signal: controller.signal, onReject: () => invalidateProbeCache(host),
   });
   const abort = () => controller.abort();
@@ -86,7 +96,7 @@ export async function daemonHelper(host: string, args: string[], output: (chunk:
   }
 }
 
-export type HostProbe = { root?: boolean; sandbox?: boolean; version?: string; claude?: string; ms: number };
+export type HostProbe = { external?: boolean; root?: boolean; sandbox?: boolean; version?: string; claude?: string; ms: number };
 
 type CacheEntry = { result: HostProbe; until: number };
 const probeCache = new Map<string, CacheEntry>();
@@ -120,8 +130,8 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
   const daemonCmd = checkDaemon
     ? `w="$HOME/.local/bin/cli-remoted"; h=""; [ -x "$w" ] && { IFS= read -r _; IFS= read -r h; } < "$w"; case "$h" in "# cli-remoted "*" protocol="*) h=\${h#"# cli-remoted "}; d="\${h% protocol=*} (protocol \${h##* protocol=})" ;; *) d=$(${REMOTE_PATH} cli-remoted version --cc 2>/dev/null || true) ;; esac; `
     : `d=""; `;
-  const directVersion = withClaude && !checkDaemon ? `; ${agentPath("cc")}; claude --version` : "";
-  const cmd = `${daemonCmd}printf '%s\\t%s\\t%s\\n' "$(id -u)" "\${IS_SANDBOX:-}" "$d"${directVersion}`;
+  const directVersion = withClaude && !checkDaemon ? `; ${nativeOnly}${agentPath("cc")}; claude --version` : "";
+  const cmd = `${daemonCmd}${withClaude && checkDaemon ? `if ${external}; then d="cac:$d"; fi; ` : ""}printf '%s\\t%s\\t%s\\n' "$(id -u)" "\${IS_SANDBOX:-}" "$d"${directVersion}`;
 
   const start = Date.now();
   let res: HostProbe = { ms: 0 }, claude: string | undefined, timer: ReturnType<typeof setTimeout> | undefined;
@@ -135,8 +145,10 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
       const [first = "", ...rest] = out[1].split("\n");
       const [uid, sb, ...ver] = first.split("\t");
       if (ver.length && /^\d+$/.test(uid!)) {
-        const version = checkDaemon ? ver.join("\t").trim() || undefined : undefined;
-        res = { root: uid === "0", sandbox: sb === "1", ...(version ? { version } : {}), ms: 0 };
+        const banner = ver.join("\t").trim();
+        res.external = banner.startsWith("cac:");
+        const version = checkDaemon ? banner.replace(/^cac:/, "") || undefined : undefined;
+        res = { external: res.external, root: uid === "0", sandbox: sb === "1", ...(version ? { version } : {}), ms: 0 };
         if (checkDaemon && rest[0]) res.claude = parseVersion(rest[0]);
         if (withClaude) claude = rest.join("\n").trim() || undefined;
       }
@@ -163,19 +175,22 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
     const base = [...rsh(), "-T", host];
     const resume = argument(options.args, "--resume");
     const transcript = resume && resume !== uploadedResume && !options.signal?.aborted ? localTranscript(resume, cwd) : undefined;
-    if (transcript && resume) {
+    const claude = bindingFor(cwd);
+    if (claude && !useDaemon) throw new Error("external Claude requires cli-remoted");
+    if (!claude && transcript && resume) {
       const upload = Bun.spawnSync([...base, uploadCommand(resume, cwd, statSync(transcript).size)],
         { stdin: Bun.file(transcript), stdout: "ignore", stderr: "inherit" });
       if (!upload.success) throw new Error("Claude transcript upload failed. Check center identity and SSH");
     }
-    const mergedEnv = { ...added, ...env }, session = { cwd, hostDir: hostDir(cwd), mode: argument(options.args, "--permission-mode") ?? "default" };
+    const remoteDir = claude ? scopeDir(claude, process.env.CLI_REMOTE_CENTER_ID!) : hostDir(cwd);
+    const mergedEnv = { ...added, ...env }, session = { cwd, hostDir: remoteDir, mode: argument(options.args, "--permission-mode") ?? "default" };
     if (useDaemon) {
       return proxy(channel({
-        ssh: base, workerHost: host, spawn: { argv: ["claude", ...options.args], cwd: hostDir(cwd), env: mergedEnv },
+        ssh: base, workerHost: host, spawn: { claude, argv: ["claude", ...options.args], cwd: remoteDir, env: claude ? env : mergedEnv },
         signal: options.signal, onReject: () => invalidateProbeCache(host),
       }), session, stash);
     }
-    const child = spawn(base[0]!, [...base.slice(1), remoteCommand(options.args, mergedEnv, cwd)], { stdio: ["pipe", "pipe", "pipe"], signal: options.signal, windowsHide: true });
+    const child = spawn(base[0]!, [...base.slice(1), remoteCommand(options.args, mergedEnv, cwd, sessionArgs(options.args).writer)], { stdio: ["pipe", "pipe", "pipe"], signal: options.signal, windowsHide: true });
     child.stdout!.once("data", () => linkState("connected"));
     child.once("exit", code => linkState(code ? "failed" : "closed"));
     child.stderr!.on("data", (chunk) => process.stderr.write(chunk));

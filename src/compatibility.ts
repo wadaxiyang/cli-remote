@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
-import { agentEnv, command } from "./managed/paths";
+import { agentTarget } from "./managed/paths";
 import { promisify } from "node:util";
 import baseline from "../compatibility.json";
 import pkg from "../package.json";
@@ -50,19 +50,19 @@ export function checkVersion(backend: Backend, version?: string) {
 export function versionService(env = process.env, directory = home) {
   const cache = new Map<Backend, { fingerprint: string; result: Promise<Version> }>();
   return async (backend: Backend): Promise<Version> => {
-    const environment = agentEnv(backend, env, directory);
-    const bin = Bun.which(command(backend), { PATH: environment.PATH });
+    const { env: environment, binary: bin, runtime } = agentTarget(backend, env, directory);
     if (!bin) return { missing: true };
     const st = statSync(bin, { throwIfNoEntry: false });
     if (!st) return {};
     const fingerprint = [bin, st.dev, st.ino, st.size, st.ctimeMs, st.mtimeMs].join("/");
     const prev = cache.get(backend);
-    if (prev?.fingerprint === fingerprint) return prev.result;
+    if (!runtime && prev?.fingerprint === fingerprint) return prev.result;
     const result = promisify(execFile)(bin, ["--version"], {
       env: environment, cwd: directory, timeout: 8000, maxBuffer: 16384,
     }).then(({ stdout }) => vendorVersion(backend, stdout), () => ({ version: undefined }));
     cache.set(backend, { fingerprint, result });
     const version = await result;
+    if (runtime && version.version !== runtime.version) throw new Error("Claude runtime version mismatch");
     if (!version.version && cache.get(backend)?.result === result) cache.delete(backend);
     return version;
   };

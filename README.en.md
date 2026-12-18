@@ -58,6 +58,8 @@ cli-remote daemon status
 
 This starts the user service `cli-remoted`. Updates install Lite for the center's own architecture. The center caches other Lite builds and Codex execution packages on the first SSH fallback. You can also [prefetch packages for offline workers](docs/distribution.md#离线预下载).
 
+Claude ACP uses `/usr/bin/flock` on the center to prevent concurrent writes to the same session. Trusted workers can share a fixed cac installation through the [experimental Claude runtime](docs/claude-runtime.md) (in Chinese). It is disabled by default.
+
 ### 3. Connect a worker
 
 Replace `devbox` with an SSH host alias or `user@host`. Put ports, identity files, and jump hosts in `~/.ssh/config`.

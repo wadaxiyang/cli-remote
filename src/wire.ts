@@ -19,9 +19,9 @@ export const agentPath = (name: "cc" | "codex") => {
 };
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-export type SpawnSpec = { argv: string[]; cwd: string; env: Record<string, string> };
+export type SpawnSpec = { claude?: import("./claude/runtime").ClaudeBinding; argv: string[]; cwd: string; env: Record<string, string> };
 export type ClientMsg =
-  | { type: "hello"; centerId?: string; replay?: boolean; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean; drain?: boolean }
+  | { type: "hello"; attachKey?: string; centerId?: string; replay?: boolean; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean; drain?: boolean }
   | { type: "in"; seq: number; line: string }
   | { type: "activity"; value: "idle" | "running" | "approval" }
   | { type: "close" };

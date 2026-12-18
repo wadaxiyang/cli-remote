@@ -32,6 +32,7 @@ const killSoon = (p: ChildProcess, ms: number) => setTimeout(() => killIfAlive(p
 /** Reconnecting NDJSON channel to the remote `cli-remoted attach` door with bidirectional sequence resume. */
 export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: DrainWhenIdle; canDrain: () => boolean } {
   const id = randomUUID();
+  const attachKey = opts.spawn.claude ? randomUUID() : undefined;
   const steal = opts.steal ?? (Bun.env.CLI_REMOTE_STEAL === "1" || Bun.env.CLI_REMOTE_STEAL === "true");
   const dataMaxBytes = Math.max(Number(Bun.env.CLI_REMOTE_SPOOL_BYTES) || 0, DEFAULT_SPOOL_BYTES);
   const stdin = new PassThrough(), stdout = new PassThrough(), events = new EventEmitter();
@@ -182,7 +183,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     let worker;
     try { worker = opts.workerHost ? boundWorker(opts.workerHost) : undefined; }
     catch { console.error("cli-remote: worker identity unavailable"); }
-    proc.stdin!.write(encodeMsg({ type: "hello", replay: true, centerId: process.env.CLI_REMOTE_CENTER_ID, drain: true, clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
+    proc.stdin!.write(encodeMsg({ type: "hello", attachKey, replay: true, centerId: process.env.CLI_REMOTE_CENTER_ID, drain: true, clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
 
     const detach = () => {
       cancelDrain();

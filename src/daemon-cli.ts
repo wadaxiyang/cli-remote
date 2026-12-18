@@ -5,6 +5,7 @@ import pkg from "../package.json";
 import { atomicWrite } from "./distribution/files";
 import { clearCenter, machine } from "./machine";
 import { home, selfCmd } from "./platform";
+import { runtimeIdentity, externalRuntime } from "./claude/runtime";
 import { PROTOCOL, quote, readLine, type InstanceInfo } from "./wire";
 
 const USAGE = "Usage: cli-remote daemon <install|uninstall|status|kill <id>|stop>";
@@ -30,6 +31,13 @@ export async function writeLauncher(options = { replace: true }) {
 export async function runDaemonCli(argv: string[]): Promise<number> {
   const [sub, arg] = argv;
   if (!sub || sub === "-h" || sub === "--help") { console.log(USAGE); return 0; }
+  if (sub === "cc-auth") {
+    const runtime = externalRuntime();
+    if (!runtime || arg !== "auth" || !["login", "status"].includes(argv[2]!) || argv.length !== 3) {
+      throw new Error("external Claude maintenance supports auth login or auth status only");
+    }
+    return Bun.spawn([runtime.binary, ...argv.slice(1)], { cwd: runtime.env.HOME, env: runtime.env, stdio: ["inherit", "inherit", "inherit"] }).exited;
+  }
   if (sub === "version") {
     console.log(`${pkg.version} (protocol ${PROTOCOL})`);
     if (arg === "--cc") {
@@ -56,10 +64,12 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
       } else throw new Error("invalid identity request");
     }
     const { ask } = await import("./daemon");
-    const daemon = role === "center" && await ask<{ protocol: number }>({ version: true })
-      .then(info => info.protocol === PROTOCOL, () => false);
+    const server = role === "center" ? await ask<{ protocol: number; ccRuntime?: string }>({ version: true }).catch(() => undefined) : undefined;
+    const daemon = server?.protocol === PROTOCOL;
+    const current = role === "center" ? runtimeIdentity() : undefined;
+    const ccRuntime = current === server?.ccRuntime ? current : "unavailable";
     const versions = daemon && inspect ? await ask({ versions: "all" }, undefined, 10000).catch(() => undefined) : undefined;
-    console.log(JSON.stringify({ role, versions, protocol: PROTOCOL, version: pkg.version, hostname: localName(), centerId, daemon }));
+    console.log(JSON.stringify({ role, versions, ccRuntime, protocol: PROTOCOL, version: pkg.version, hostname: localName(), centerId, daemon }));
     return 0;
   }
   if (sub === "cc-catalog" || sub === "grok-catalog") {

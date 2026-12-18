@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import pkg from "../package.json";
-import { agentEnv } from "./managed/paths";
+import { initializeRuntime, prepareExternal, runtimeIdentity, scopeDir } from "./claude/runtime";
+import { lockedLaunch, sessionArgs } from "./claude/writer";
+import { agentEnv, agentTarget } from "./managed/paths";
 import { versionService } from "./compatibility";
 import { backends } from "./backends";
 import { logEvent } from "./logs";
@@ -96,6 +98,7 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 };
 
 type Instance = {
+  attachKey?: string;
   drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number;
@@ -119,6 +122,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const { openSpool } = await import("./spool");
   const spool = openSpool(join(dir, "daemon.db")), instances = new Map<string, Instance>();
   const { buildId } = await import("./distribution/release");
+  const ccRuntime = await initializeRuntime();
   const info = { version: pkg.version, protocol: PROTOCOL, pid: process.pid, buildId };
   const version = versionService(serviceEnv());
   const usage = (await import("./usage/center")).usageService(dir);
@@ -182,26 +186,53 @@ export async function serve(dir = daemonDir()): Promise<void> {
         closing++;
         inst.child.once("close", () => { closing--; setImmediate(reloadWhenIdle); });
       }
-      try { inst.child.kill("SIGTERM"); } catch {}
-      setTimeout(() => { try { if (inst.child.exitCode === null && inst.child.signalCode === null) inst.child.kill("SIGKILL"); } catch {} }, 3000).unref();
+      const signal = (sig: NodeJS.Signals) => {
+        try {
+          if (inst.attachKey && inst.child.pid) process.kill(-inst.child.pid, sig);
+          else inst.child.kill(sig);
+        } catch {}
+      };
+      signal("SIGTERM");
+      setTimeout(() => { try { if (inst.child.exitCode === null && inst.child.signalCode === null) signal("SIGKILL"); } catch {} }, 3000).unref();
     }
     forget(inst);
   };
-  const start = (id: string, spec: SpawnSpec): Instance | { error: string } => {
+  const start = (id: string, spec: SpawnSpec, attachKey?: string): Instance | { error: string } => {
     if (!Array.isArray(spec?.argv) || typeof spec.argv[0] !== "string" || typeof spec.cwd !== "string") return { error: "invalid spawn spec" };
     const cwd = isAbsolute(spec.cwd) ? spec.cwd : join(home, spec.cwd);
     const backend = spec.argv[0] === "claude" ? "cc" : spec.argv[0] === "cli-remoted"
       ? backends.find(name => spec.argv[1] === name + "-relay") : undefined;
     let child: ChildProcess;
     try {
-      mkdirSync(cwd, { recursive: true });
+      const args = spec.argv.slice(1);
       const base = serviceEnv(spec.env);
-      const env = backend ? agentEnv(backend, base) : { ...base, PATH: join(home, ".local/bin") + ":" + base.PATH };
-      child = spawn(spec.argv[0], spec.argv.slice(1), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+      let command = spec.argv[0], env: NodeJS.ProcessEnv;
+      if (backend === "cc") {
+        const target = agentTarget("cc", base);
+        const runtime = target.runtime;
+        if (!!runtime !== !!spec.claude || runtime?.id !== ccRuntime || runtime?.id !== spec.claude?.runtime) throw new Error("Claude runtime changed");
+        if (runtime) {
+          if (!spec.claude || spec.cwd !== scopeDir(spec.claude, nodeId()) || !attachKey) throw new Error("Claude runtime binding required");
+          mkdirSync(cwd, { recursive: true, mode: 0o700 });
+          if (realpathSync(cwd) !== cwd) throw new Error("invalid Claude workspace");
+          command = runtime.binary;
+          env = prepareExternal(runtime, spec.claude, args);
+          for (const key of ["CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"]) {
+            if (spec.env[key] === "1") env[key] = "1";
+          }
+        } else env = target.env;
+      } else {
+        if (spec.claude) throw new Error("invalid Claude binding");
+        env = backend ? agentEnv(backend, base) : { ...base, PATH: join(home, ".local/bin") + ":" + base.PATH };
+      }
+      if (!spec.claude) mkdirSync(cwd, { recursive: true });
+      const writer = backend === "cc" ? sessionArgs(args).writer : undefined;
+      const launch = writer ? lockedLaunch(home, writer, command, args) : { command, args };
+      child = spawn(launch.command, launch.args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: !!spec.claude });
     } catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
 
     const inst: Instance = {
-      id, cwd, child, started: Date.now(), outSeq: 0, baseSeq: 0, inSeq: 0, bytes: 0,
+      id, cwd, child, attachKey: spec.claude ? attachKey : undefined, started: Date.now(), outSeq: 0, baseSeq: 0, inSeq: 0, bytes: 0,
       state: "detached", exitCode: null, signalCode: null, exitDelivered: false, stderrPending: "",
     };
     instances.set(id, inst);
@@ -280,6 +311,10 @@ export async function serve(dir = daemonDir()): Promise<void> {
           return;
         }
         if (msg.type !== "in") return;
+        if (attached.attachKey && runtimeIdentity() !== ccRuntime) {
+          send(socket, { type: "error", code: "refused", message: "Claude runtime changed" });
+          return stopInstance(attached);
+        }
         if (attached.replaying) return fail("refused", "input before replay completed");
         if (!Number.isInteger(msg.seq) || msg.seq <= 0 || typeof msg.line !== "string") return fail("refused", "invalid in message");
         if (msg.seq <= attached.inSeq) return;
@@ -315,11 +350,12 @@ export async function serve(dir = daemonDir()): Promise<void> {
         return;
       }
       if (req.version || req.status) {
+        const current = { ...info, ccRuntime: runtimeIdentity() };
         return endJson(req.status ? {
-          ...info, reloadPending, queries, closing, lingerMs,
+          ...current, reloadPending, queries, closing, lingerMs,
           instances: [...instances.values()].map(({ id, workerId, state, child, cwd, started, baseSeq, outSeq, inSeq, bytes, activity, detachedAt }): InstanceInfo =>
             ({ id, workerId, state, pid: child.pid, cwd, started, baseSeq, outSeq, inSeq, bytes, activity, detachedAt })),
-        } : info);
+        } : current);
       }
       if (typeof req.kill === "string") {
         const inst = instances.get(req.kill);
@@ -346,13 +382,21 @@ export async function serve(dir = daemonDir()): Promise<void> {
         if (req.out !== 0 || !req.spawn) return fail("gone", "session not found");
         const peer = req.clientVersion ?? req.worker?.version;
         if (peer && peer !== pkg.version) return fail("refused", "cli-remote version mismatch. Sync the worker and reload the center daemon");
-        const created = start(req.id, req.spawn);
+        if (req.spawn.claude && (req.centerId !== nodeId() || (req.worker && req.worker.id !== req.spawn.claude.worker) ||
+            typeof req.attachKey !== "string" || req.attachKey.length !== 36)) {
+          return fail("refused", "invalid Claude attach");
+        }
+        const created = start(req.id, req.spawn, req.attachKey);
         if ("error" in created) return fail("refused", created.error);
         inst = created;
+      }
+      if (inst.attachKey && (req.attachKey !== inst.attachKey || req.centerId !== nodeId() || runtimeIdentity() !== ccRuntime)) {
+        return fail("refused", "Claude runtime or connection changed");
       }
       if (req.out < inst.baseSeq || req.out > inst.outSeq) return fail("gone", "output sequence out of range or trimmed");
       if (inst.state === "exited" && req.out === inst.outSeq && !inst.stderrPending && inst.exitDelivered) return fail("gone", "session exited");
       if (inst.client && !inst.client.destroyed) {
+        if (inst.attachKey) return fail("busy", "Claude session is already attached");
         if (!req.steal) return fail("busy", "session is already attached (set CLI_REMOTE_STEAL=1 to take over)");
         send(inst.client, { type: "error", code: "busy", message: "session stolen" });
         inst.drop?.();

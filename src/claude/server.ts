@@ -16,6 +16,12 @@ export async function doctor(target: string) {
   console.log(`cli-remote ${pkg.version} (claude-agent-acp ${acpPkg.version})`);
   console.log(`host: ${target}`);
   const probe = await probeHost(target, true, 15_000, true);
+  if (probe.external) {
+    process.env.CLI_REMOTE_CENTER_ID = await (await import("../workers")).sessionCenter(target, true);
+    if (!process.env.CLI_REMOTE_CC_RUNTIME) fail("external Claude binding missing");
+    console.log("runtime: cac (fixed environment)");
+    probe.claude = undefined;
+  }
   if (useDaemon(probe) && !probe.claude) {
     let version = "";
     const code = await daemonHelper(target, ["--version"], data => { version += data; });

@@ -1,5 +1,5 @@
 import type { SessionKey, SessionStore, SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { home } from "../platform";
@@ -23,6 +23,10 @@ const lines = (entries: SessionStoreEntry[]) => entries.map((e) => `${JSON.strin
 /** Mirrors session transcripts written by the remote claude into the local projects folder. */
 export const mirror: SessionStore = {
   async append(key: SessionKey, entries: SessionStoreEntry[]) {
+    if (process.env.CLI_REMOTE_CC_RUNTIME && (key.projectKey !== projectKey(process.cwd()) ||
+        !/^[a-f0-9-]{36}$/i.test(key.sessionId) || key.subpath?.split("/").some(p => !p || p === "." || p === ".."))) {
+      throw new Error("invalid Claude mirror target");
+    }
     const dir = join(projectsDir(), key.projectKey);
     if (!key.subpath) {
       await mkdir(dir, { recursive: true });
@@ -40,7 +44,10 @@ export const mirror: SessionStore = {
 
 /** The local transcript of a session, preferring the one under this directory's project. */
 export function localTranscript(sessionId: string, cwd: string): string | undefined {
+  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) return;
   const own = join(projectsDir(), projectKey(cwd), `${sessionId}.jsonl`);
+  if (process.env.CLI_REMOTE_CC_RUNTIME) return lstatSync(own, { throwIfNoEntry: false })?.isFile() &&
+    realpathSync(own) === own ? own : undefined;
   if (existsSync(own)) return own;
   try { for (const file of new Bun.Glob(`*/${sessionId}.jsonl`).scanSync({ cwd: projectsDir(), absolute: true })) return file; } catch {}
   return undefined;

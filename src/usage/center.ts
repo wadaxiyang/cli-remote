@@ -2,10 +2,11 @@ import { promisify } from "node:util";
 import { classify, failure } from "../catalog/errors";
 import { cachedQuery } from "../catalog/query";
 import { spawn, execFile } from "node:child_process";
-import { agentEnv, command } from "../managed/paths";
+import { agentTarget } from "../managed/paths";
 import { dshBalance } from "../dsh/balance";
 import { createLineParser } from "../wire";
 import { serviceEnv } from "../daemon";
+import { runtimeIdentity } from "../claude/runtime";
 import { claudeReport, codexReport, grokReport, selected, type Backend, type Report, type Selection } from "./report";
 
 type Options = { binary: string; cwd: string; env: NodeJS.ProcessEnv; controller: AbortController };
@@ -62,8 +63,7 @@ function codex({ binary, cwd, env, controller }: Options): Promise<Report> {
 }
 
 async function read(backend: Exclude<Backend, "grok">, cwd: string, controller: AbortController): Promise<Report> {
-  const env = agentEnv(backend, serviceEnv());
-  const binary = Bun.which(command(backend), { PATH: env.PATH });
+  const { env, binary } = agentTarget(backend, serviceEnv());
   if (!binary) return { status: "error", reason: "missing_cli" };
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -99,8 +99,17 @@ export function usageService(dir: string) {
   }, 60_000, 18_000, report => Math.min(...report.windows.map(w => w.resetsAt ? Date.parse(w.resetsAt) : Infinity)));
   const cache = new Map<Backend, { result: Report; expires: number }>();
   const active = new Map<Backend, { promise: Promise<Report>; controller: AbortController }>();
+  let lastRuntime: string | undefined;
   function get(backend: Backend, refresh: boolean) {
     if (backend === "grok") return grok.query(refresh);
+    const runtime = backend === "cc" ? runtimeIdentity() : undefined;
+    if (backend === "cc" && lastRuntime !== runtime) {
+      lastRuntime = runtime;
+      active.get(backend)?.controller.abort();
+      active.delete(backend);
+      cache.delete(backend);
+    }
+    if (runtime === "unavailable") return { status: "error", reason: "missing_cli" };
     const pending = active.get(backend);
     if (pending) return pending.promise;
     const hit = cache.get(backend);
@@ -108,12 +117,15 @@ export function usageService(dir: string) {
     cache.delete(backend);
     const controller = new AbortController();
     const promise = read(backend, dir, controller).then(result => {
+      if (backend === "cc" && (runtimeIdentity() !== runtime || active.get(backend)?.controller !== controller)) {
+        return { status: "error", reason: "query_failed" } as Report;
+      }
       if (result.status === "available") {
         const resets = result.windows.flatMap(w => w.resetsAt ? [Date.parse(w.resetsAt)] : []);
         cache.set(backend, { result, expires: Math.min(Date.now() + 60_000, ...resets) });
       }
       return result;
-    }).finally(() => active.delete(backend));
+    }).finally(() => { if (active.get(backend)?.controller === controller) active.delete(backend); });
     active.set(backend, { promise, controller });
     return promise;
   }

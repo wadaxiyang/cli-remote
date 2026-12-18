@@ -14,6 +14,7 @@ const version = z.string().max(64).regex(/^\d+\.\d+\.\d+([+-][\w.-]+)?$/);
 export const centerIdentity = z.object({
   role: z.literal("center"), protocol: z.number(), version,
   versions: z.record(z.string(), z.object({ version: version.optional(), missing: z.boolean().optional() })).optional(),
+  ccRuntime: z.union([z.literal("unavailable"), z.string().regex(/^[0-9a-f]{64}$/)]).optional(),
   hostname: hostnameSchema.optional(), centerId: id.optional(), daemon: z.boolean().optional(),
 });
 const metadata = z.object({

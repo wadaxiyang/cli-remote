@@ -1,5 +1,5 @@
 import { existsSync, closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { backends, type Backend } from "./backends";
 import { knownCenter } from "./machine";
 import { home, nodeId, workspaceId, workspaceState } from "./platform";
@@ -68,10 +68,24 @@ export async function listHistory(args: string[], host: (flag: string | undefine
   if (id) process.env.CLI_REMOTE_CENTER_ID = id;
   const machine = nodeId(), cwd = realpathSync(process.cwd());
   const rows: Summary[] = [];
+  let activeRuntime: Promise<string | null | undefined> | undefined;
+  const collect = async (backend: Backend, dir: string, project: string) => {
+    if (backend === "cc" && (existsSync(join(dir, "runtimes")) || (id && existsSync(join(dirname(dir), ".external", id))))) {
+      // Offline listings cannot establish which external identity is selected.
+      activeRuntime ??= import("./workers").then(m => m.checkCenter(target, [], true))
+        .then(info => info.centerId === id && info.ccRuntime !== "unavailable" ? info.ccRuntime : null)
+        .catch(() => null);
+      const runtime = await activeRuntime;
+      if (runtime === null) return;
+      if (runtime) dir = join(dir, "runtimes", runtime);
+      if (!existsSync(dir) || (runtime && realpathSync(dir) !== dir)) return;
+    }
+    rows.push(...summaries(backend, dir, project));
+  };
   for (const backend of only ? [only] : backends) {
     const root = join(process.env.XDG_STATE_HOME || join(home, ".local/state"), "cli-remote", backend);
     if (!all) {
-      rows.push(...summaries(backend, workspaceState(backend, target, cwd), cwd));
+      await collect(backend, workspaceState(backend, target, cwd), cwd);
       continue;
     }
     if (!existsSync(root)) continue;
@@ -81,7 +95,7 @@ export async function listHistory(args: string[], host: (flag: string | undefine
       try {
         const project = readFileSync(join(dir, ".project"), "utf8");
         if (entry.name !== workspaceId(target, machine, project) || realpathSync(project) !== project || !statSync(project).isDirectory()) continue;
-        rows.push(...summaries(backend, dir, project));
+        await collect(backend, dir, project);
       } catch { /* missing project or old scope without a verified path */ }
     }
   }

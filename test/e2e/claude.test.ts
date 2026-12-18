@@ -5,7 +5,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseVersion } from "../../src/compatibility";
-import { quote } from "../../src/wire";
+import { connect } from "node:net";
+import { ask } from "../../src/daemon";
+import { encodeMsg, PROTOCOL, quote, readLine } from "../../src/wire";
+import { cacFixture } from "../claude/cac-fixture";
 import { loopback } from "./loopback";
 import { daemonControl, requestReload } from "./daemon";
 import { binary, client, connections, entry, memberEnv } from "./client";
@@ -26,14 +29,15 @@ function stream(model: string, tool?: { name: string; input: object }) {
     { headers: { "Content-Type": "text/event-stream" } });
 }
 
-for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted" : "direct SSH"} with workspace tools and resume`, async () => {
+for (const mode of ["direct SSH", "cli-remoted", "cac"]) test(`Claude ACP via ${mode} with workspace tools and resume`, async () => {
+  const shared = mode !== "direct SSH";
   const cli = process.env.CLI_REMOTE_TEST_CLAUDE_BIN || require.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`);
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-cc-test-"));
   const home = join(dir, "worker"), work = join(dir, "project with spaces"), host = join(dir, "center");
   const target = "cc-" + crypto.randomUUID();
   let daemon: Awaited<ReturnType<typeof loopback>> | undefined;
   const ssh = join(dir, "ssh-test");
-  const marker = crypto.randomUUID();
+  const marker = crypto.randomUUID(), transport = join(dir, "transport.pid");
   let workerShell = false;
   let calls = 0, messages = 0;
   const team: boolean[][] = [];
@@ -51,7 +55,16 @@ for (const shared of [false, true]) test(`Claude ACP via ${shared ? "cli-remoted
       team.push([system.includes("TEAM_MEMBER_ONLY"), body.tools.some((t: any) => ["Agent", "Task", "TeamCreate"].includes(t.name))]);
       rules.push(["COMMON_WORKER_RULE", "CLAUDE_WORKER_RULE", "NEW_WORKER_RULE", "CENTER_ONLY_RULE"]
         .map(rule => system.split(rule).length - 1));
-      if (++calls === 2) return stream(body.model, {
+      if (++calls === 1 && mode === "cac") {
+        // Drop SSH after the first prompt, before returning a tool request.
+        const active = readFileSync(transport, "utf8").trim().split("\n").map(Number).filter(pid => {
+          try { return pid > 1 && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("attach"); }
+          catch { return false; }
+        });
+        if (active.length === 1) process.kill(active[0]!, "SIGTERM");
+        await Bun.sleep(250);
+      }
+      if (calls === 2) return stream(body.model, {
         name: "mcp__cc__Bash", input: { command: 'printf "%s" "$WORKER_TEST_MARKER"' },
       });
       if (calls === 3) workerShell = body.messages.some((m: any) => Array.isArray(m.content) &&
@@ -73,7 +86,13 @@ if [ "$1" = "-o" ] && [ "$2" = "BatchMode=yes" ]; then shift 2; fi
 cd ${quote(host)} || exit 1
 exec env -i HOME="$PWD" PATH="$PATH" SHELL=/bin/bash sh -c "$3"
 `, { mode: 0o700 });
-    writeFileSync(join(host, ".local/bin/claude"), `#!/bin/sh
+    // CI supplies the release pin. A local SDK smoke test uses its bundled
+    // executable, whose version may differ from the supported center CLI.
+    const expected = process.env.CLI_REMOTE_TEST_CLAUDE_VERSION ?? parseVersion(
+      Bun.spawnSync([cli, "--version"], { cwd: host, env: { HOME: host, PATH: process.env.PATH } }).stdout.toString());
+    expect(expected).toBeTruthy();
+    const external = mode === "cac" ? cacFixture(host, join(dir, "runtime"), expected!) : undefined;
+    writeFileSync(external?.bin ?? join(host, ".local/bin/claude"), `#!/bin/sh
 echo "$PPID" >> "$HOME/claude-parents"
 if [ -n "$SSH_CONNECTION$SSH_CLIENT$SSH_TTY$SSH_AUTH_SOCK" ]; then
   touch "$HOME/inherited-login"
@@ -82,11 +101,20 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:${server.port}
 export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
 exec ${quote(cli)} "$@"
 `, { mode: 0o700 });
+    external?.initialize();
     const env = { CLI_REMOTE_DOWNLOAD: "ssh", PATH: binary ? "/usr/bin:/bin" : process.env.PATH, HOME: home, SHELL: "/bin/bash",
       ...(shared ? memberEnv : {}), WORKER_TEST_MARKER: marker, CLI_REMOTE_HOST: target, CLI_REMOTE_SSH: ssh, ...(shared ? {} : { CLI_REMOTE_DAEMON: "off" }) };
     if (process.env.CLI_REMOTE_TEST_SSH === "1") {
       daemon = await loopback(dir, host, process.env.PATH!);
       env.CLI_REMOTE_SSH = daemon.ssh + " -S none -o HostName=127.0.0.1";
+    }
+    if (external) {
+      const wrapper = join(dir, "transport");
+      writeFileSync(wrapper, `#!/bin/sh
+case "$*" in *"cli-remoted attach") echo $$ >> ${quote(transport)} ;; esac
+exec ${env.CLI_REMOTE_SSH} "$@"
+`, { mode: 0o700 });
+      env.CLI_REMOTE_SSH = wrapper;
     }
     if (!shared) {
       // Direct SSH bypasses the daemon, but still negotiates the center Lite release.
@@ -101,14 +129,18 @@ exec ${quote(cli)} "$@"
     const doctor = Bun.spawnSync([...entry, "claude", "doctor"], {
       cwd: work, env,
     });
+    if (external) {
+      expect(doctor.stdout.toString(), doctor.stderr.toString()).toContain("runtime: cac");
+      const maintenance = (...args: string[]) => Bun.spawnSync([...entry, "cc", "--cli", ...args], { cwd: work, env });
+      const auth = maintenance("auth", "status");
+      expect(auth.success).toBeTrue();
+      expect(JSON.parse(auth.stdout.toString()).configDirectory).toBe(join(external.env, ".claude"));
+      expect(maintenance("--version").success).toBeFalse();
+      expect(Bun.spawnSync([...entry, "cc", "doctor"], { cwd: work, env: { ...env, CLI_REMOTE_DAEMON: "off" } }).success).toBeFalse();
+    }
     expect(doctor.stdout.toString()).toContain("AGENTS.md");
     expect(doctor.stdout.toString()).not.toContain("COMMON_WORKER_RULE");
     expect(doctor.exitCode, doctor.stderr.toString()).toBe(0);
-    // CI supplies the release pin. A local SDK smoke test uses its bundled
-    // executable, whose version may differ from the supported center CLI.
-    const expected = process.env.CLI_REMOTE_TEST_CLAUDE_VERSION ?? parseVersion(
-      Bun.spawnSync([cli, "--version"], { cwd: host, env: { HOME: host, PATH: env.PATH } }).stdout.toString());
-    expect(expected).toBeTruthy();
     expect(doctor.stdout.toString()).toContain("remote claude: " + expected);
     expect(doctor.stdout.toString()).toContain(shared ? "transport: cli-remoted" : "transport: direct SSH");
     let sessionId: string;
@@ -136,6 +168,48 @@ exec ${quote(cli)} "$@"
       expect(readFileSync(join(work, "worker.txt"), "utf8")).toBe("local write");
       const records = [...new Bun.Glob(`**/${sessionId}.jsonl`).scanSync({ cwd: home, absolute: true, dot: true })];
       expect(records.length).toBe(1);
+      if (external) {
+        expect(connections(work, env)[0].reconnects).toBe(1);
+        const daemonDir = join(host, ".cli-remote");
+        const { instances } = await ask({ status: true }, daemonDir);
+        expect(instances).toHaveLength(1);
+        expect(instances[0]).not.toHaveProperty("attachKey");
+        const socket = connect(join(daemonDir, "daemon.sock"));
+        try {
+          const reply = new Promise<any>((resolve, reject) => {
+            socket.on("error", reject);
+            readLine(socket, line => line ? resolve(JSON.parse(line)) : reject(new Error("no response")));
+          });
+          socket.write(encodeMsg({ type: "hello", protocol: PROTOCOL, id: instances[0].id, out: 0,
+            centerId: readFileSync(join(host, ".config/cli-remote/node-id"), "utf8").trim(), steal: true }));
+          expect(await reply).toMatchObject({ type: "error", code: "refused" });
+        } finally { socket.destroy(); }
+        // A different node ID with the identical absolute project path may
+        // start its own conversation while the first writer is still live.
+        const second = join(dir, "second-worker");
+        mkdirSync(second);
+        const peer = client("cc", work, { ...env, HOME: second }, false);
+        try {
+          await peer.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+          expect((await peer.call("session/list", { cwd: work })).sessions).toBeEmpty();
+          await expect(peer.call("session/load", { sessionId, cwd: work, mcpServers: [] })).rejects.toThrow(/unknown session/);
+          await expect(peer.call("session/new", { cwd: work, mcpServers: [], _meta: {
+            claudeCode: { options: { resume: sessionId } },
+          } })).rejects.toThrow(/unsupported external/);
+          const next = await peer.call("session/new", { cwd: work, mcpServers: [] });
+          const owner = (id: string) => readFileSync(join(host, ".cli-remote/cc-owners", id), "utf8");
+          expect(owner(next.sessionId)).not.toBe(owner(sessionId));
+        } finally { await peer.close(); }
+      }
+      // A second client cannot restore (or upload over) a live writer. The
+      // normal load below also checks that closing it releases ownership.
+      const competitor = client("cc", work, env, false);
+      try {
+        await competitor.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+        await expect(competitor.call("session/load", { sessionId, cwd: work, mcpServers: [] }))
+          .rejects.toThrow(/session busy|lock unavailable|exited with code 75/i);
+        expect(calls).toBe(3);
+      } finally { await competitor.close(); }
     } finally {
       await acp.close();
     }
@@ -145,7 +219,7 @@ exec ${quote(cli)} "$@"
       const list = await other.call("session/list");
       expect(list.sessions).toBeEmpty();
       for (const method of ["session/load", "session/resume", "session/fork", "session/delete"]) {
-        await expect(other.call(method, { sessionId, cwd: home, mcpServers: [] })).rejects.toThrow("unknown session");
+        await expect(other.call(method, { sessionId, cwd: home, mcpServers: [] })).rejects.toThrow(/unknown session|unsupported external Claude operation/);
       }
       await expect(other.call("session/new", { cwd: work, mcpServers: [] })).rejects.toThrow("wrong project");
     } finally {
@@ -170,15 +244,21 @@ exec ${quote(cli)} "$@"
     } finally {
       await resumed.close();
     }
-    if (shared) {
+    if (external) {
+      const native = [...new Bun.Glob(`projects/*/${sessionId}.jsonl`).scanSync({ cwd: join(external.env, ".claude") })];
+      expect(native).toHaveLength(1);
+      expect(native[0]!.split("/")[1]).toMatch(/^[a-f0-9]{64}$/);
+      expect(existsSync(join(host, ".claude/projects"))).toBeFalse();
+      expect(existsSync(join(dir, "runtime/inherited-login"))).toBeFalse();
+    } else if (shared) {
       const pid = readFileSync(join(host, ".cli-remote/daemon.pid"), "utf8").trim();
       const parents = readFileSync(join(host, "claude-parents"), "utf8").trim().split("\n");
       expect(parents.length).toBeGreaterThanOrEqual(3);
       expect([...new Set(parents)]).toEqual([pid]);
       expect(existsSync(join(host, "inherited-login"))).toBeFalse();
 
-      mkdirSync(join(host, ".config/cli-remote"), { recursive: true });
-      writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
+    }
+    if (shared) {
       const catalog = async (cwd: string, ...args: string[]) => {
         const proc = Bun.spawn([...entry, "models", "cc", "--json", ...args], { cwd, env, stdout: "pipe", stderr: "pipe" });
         const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -205,6 +285,14 @@ exec ${quote(cli)} "$@"
       expect(changed.defaultModel).toBe("sonnet");
       expect(changed.models.find((m: any) => m.id === "sonnet").defaultThinkingOptionId).toBe("low");
       expect(messages).toBe(before);
+      if (external) {
+        writeFileSync(join(external.root, "stopped"), "");
+        const stopped = Bun.spawnSync([...entry, "cc", "doctor"], { cwd: work, env });
+        expect(stopped.exitCode).not.toBe(0);
+        const inactive = Bun.spawnSync([...entry, "sessions", "--backend", "cc", "--all", "--json"], { cwd: work, env });
+        expect(JSON.parse(inactive.stdout.toString()).sessions).toBeEmpty();
+        await expect(catalog(work)).rejects.toThrow();
+      }
       expect(existsSync(join(host, "inherited-login"))).toBeFalse();
     }
   } finally {
@@ -213,4 +301,4 @@ exec ${quote(cli)} "$@"
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
-}, 45000);
+}, 60000);

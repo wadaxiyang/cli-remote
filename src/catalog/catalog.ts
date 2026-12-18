@@ -1,3 +1,4 @@
+import { runtimeIdentity } from "../claude/runtime";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -119,7 +120,9 @@ export function catalogService(dir: string) {
       }
       projects.delete(key);
       projects.set(key, service);
-      return service.query(refresh);
+      const runtime = runtimeIdentity();
+      const result = await service.query(refresh);
+      return runtimeIdentity() === runtime ? result : failure("query_failed");
     },
     stop() {
       grok.stop();

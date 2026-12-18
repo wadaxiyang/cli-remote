@@ -2,14 +2,13 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { serviceEnv } from "../daemon";
-import { agentEnv } from "../managed/paths";
+import { agentTarget } from "../managed/paths";
 import { home } from "../platform";
 import { failure, type Failure, type Transient } from "./errors";
 
 export type Target = { binary: string; env: NodeJS.ProcessEnv };
 export function target(backend: "cc" | "grok" = "grok") {
-  const env: NodeJS.ProcessEnv = agentEnv(backend, serviceEnv());
-  const binary = Bun.which(backend === "cc" ? "claude" : "grok", { PATH: env.PATH });
+  const { binary, env, runtime } = agentTarget(backend, serviceEnv());
   if (!binary) return;
   const dir = env.GROK_HOME || join(home, ".grok");
   // Invalidate after CLI replacement, login changes or a new configured default.
@@ -20,7 +19,7 @@ export function target(backend: "cc" | "grok" = "grok") {
     const s = statSync(path, { throwIfNoEntry: false });
     return [path, s?.ino, s?.mtimeMs, s?.size];
   });
-  return { binary, env, key: JSON.stringify(key) };
+  return { binary, env, key: JSON.stringify([runtime?.id, key]) };
 }
 
 type Reading = { status: "available"; observedAt: string; staleReason?: Transient };

@@ -49,7 +49,7 @@ export function remote(host: string) {
       resume || options.continue || typeof options.settings === "string" ? undefined : modelSettings(cwd),
     ]);
     const viaDaemon = useDaemon(probe);
-    if (transcript && resume) await uploadTranscript([...rsh(), "-T", host], resume, cwd, transcript, options.abortController?.signal);
+    if (!process.env.CLI_REMOTE_CC_RUNTIME && transcript && resume) await uploadTranscript([...rsh(), "-T", host], resume, cwd, transcript, options.abortController?.signal);
     const forbidBypass = Boolean(probe?.root && !probe.sandbox);
     const stash: ToolStash = new Map();
     // The official CLI cannot read the worker's .claude directory. Give

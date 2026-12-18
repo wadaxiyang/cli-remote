@@ -60,6 +60,8 @@ cli-remote daemon status
 
 可选的[托管安装](docs/distribution.md#中心机托管安装)会把指定 CLI 安装在中心机用户目录，复用现有登录状态。运行 `cli-remote cli install cc` 即可单独托管 Claude Code。日常终端中的原程序保持原样。
 
+Claude ACP 在中心机通过 `/usr/bin/flock` 防止同一会话被并发写入。多台可信工作机需要共用一份固定的 cac 环境时，可在中心机启用[实验性 Claude 运行环境](docs/claude-runtime.md)。默认关闭。
+
 ### 3. 在工作机绑定中心机
 
 将 `devbox` 换成中心机的 SSH 别名或 `user@host`。端口、密钥和跳板机可写入 [SSH 配置](docs/usage.md#连接中心机)。

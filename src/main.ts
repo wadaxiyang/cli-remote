@@ -39,6 +39,7 @@ const usage = `Usage: cli-remote  (interactive home)
 Run from the project directory. Default transport: ACP over stdio.
 "claude" is an alias for "cc". Claude ACP and doctor require cli-remoted by default.
 Set CLI_REMOTE_DAEMON=off for direct SSH diagnostics. cc --cli uses direct SSH.
+A fixed cac runtime requires the daemon and limits --cli to auth login or auth status.
 Grok and DSH require cli-remoted. Codex defaults to cli-remoted. Use codex --direct for SSH diagnostics.
 Grok and DSH modes: auto (default), manual, accept-edits, full-access. Restored sessions use their saved mode or auto.
 Claude modes: default, acceptEdits, plan, auto, bypassPermissions.
@@ -71,6 +72,7 @@ async function host(flag: string | undefined, cc: boolean) {
 
 async function main(args: string[]) {
   if (!args.includes("--codex-acp") && !args.includes("--serve") && !args.includes("--app-server") && !args.includes("--helper")) delete process.env.CLI_REMOTE_CENTER_ID;
+  if (!args.includes("--serve") && !args.includes("--helper")) delete process.env.CLI_REMOTE_CC_RUNTIME;
   const selected = args[0] === "--selected";
   if (selected) args.shift();
   const backend = args.shift();

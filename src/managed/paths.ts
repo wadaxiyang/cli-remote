@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { Backend } from "../backends";
+import { externalRuntime } from "../claude/runtime";
 import { home } from "../platform";
 
 export const versionPattern = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
@@ -37,4 +38,13 @@ export function agentEnv(backend: Backend, env: NodeJS.ProcessEnv, directory = h
     if (backend === "codex") paths.unshift(join(dir, "codex-path"));
   }
   return { ...env, PATH: paths.join(":"), ...(version && backend === "cc" && { DISABLE_AUTOUPDATER: "1" }) };
+}
+
+// All center-side consumers (sessions, account probes, catalog and usage)
+// must resolve the same executable and configuration directory.
+export function agentTarget(backend: Backend, base: NodeJS.ProcessEnv, directory = home) {
+  const runtime = backend === "cc" ? externalRuntime(directory) : undefined;
+  if (runtime) return { binary: runtime.binary, env: runtime.env, runtime };
+  const env: NodeJS.ProcessEnv = agentEnv(backend, base, directory);
+  return { binary: Bun.which(command(backend), { PATH: env.PATH }), env, runtime };
 }
