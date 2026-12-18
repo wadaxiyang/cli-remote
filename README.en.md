@@ -129,7 +129,7 @@ Click **cli-remote** at the top of the sidebar for center status and active conn
 
 Search for `cli-remote` in the workspace **Command Center**. Open **Dashboard** to compare versions, inspect project connections, run diagnostics, sync updates or read worker logs. With an agent selected, open **Session connection** to see its transport, connection state and successful reconnect count.
 
-Use **Settings → Plugins → cli-remote** to toggle providers and opt into quota alerts. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).
+Use **Settings → Plugins → cli-remote** to toggle providers and opt into quota alerts or Claude Code sign-in reminders. Leave the host empty to use the worker binding. See the [plugin guide](paseo-plugin/OVERVIEW.md).
 
 Open **Usage** in Paseo or run `paseo usage` to see the center's subscription limits for Claude, Codex and Grok. In **Usage → DeepSeek Harness (Remote)**, pin **Total (CNY)** to show the amount in the sidebar. Recharge and bonus balances remain separate in details. The CLI command is `cli-remote usage dsh`. Workers sharing a login see the same quota.
 

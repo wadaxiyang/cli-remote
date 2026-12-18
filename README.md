@@ -131,7 +131,7 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 
 在工作区的 **Command Center** 搜索 `cli-remote`，打开 **控制面板** 查看两端版本和项目连接、诊断已启用的后端、同步更新或查看工作机日志。选中 Agent 后打开 **会话连接**，可以看到该会话的传输方式、重连状态和成功重连次数。
 
-在 **Settings → Plugins → cli-remote** 中可以分别启停后端和开启额度预警。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)
+在 **Settings → Plugins → cli-remote** 中可以分别启停后端、开启额度预警和 Claude Code 登录提醒。主机留空即可沿用工作机绑定。[插件设置与排障](docs/usage.md#paseo-插件)
 
 打开 Paseo 的 **Usage** 面板，或运行 `paseo usage`，可查看 Claude、Codex 和 Grok 的中心机订阅额度。在 **Usage → DeepSeek Harness (Remote)** 点按 **Total (CNY)** 旁的图钉，可把人民币余额固定到侧栏。详情保留充值和赠送余额，也可运行 `cli-remote usage dsh` 查看。[额度查询与刷新](docs/usage.md#订阅额度)
 

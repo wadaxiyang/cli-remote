@@ -202,6 +202,13 @@ function Form({ theme, saved, saving, saveError, save }: FormProps) {
                     : t("Applies to new sessions. Worker rules do not provide a sandbox.", "仅影响新会话。工作机审批规则不提供系统沙箱。")}
             />;
           })}
+          {draft.cc && <SettingsSwitch
+            label={t("Claude Code sign-in alerts", "Claude Code 登录提醒")}
+            hint={t("Check hourly. Notify 7, 3 and 1 day before the deadline, on expiry or when signed out.",
+              "每小时检查，提前 7 天、3 天、1 天提醒，到期或未登录时也会通知。")}
+            value={draft.ccLoginAlerts}
+            onValueChange={ccLoginAlerts => setDraft(d => ({ ...d, ccLoginAlerts }))}
+          />}
           <SettingsSwitch
             label={t("Quota alerts", "额度预警")}
             hint={t("Check every five minutes and notify on low or exhausted windows. Shared by this worker.", "每五分钟检查一次，额度不足或耗尽时通知。设置由工作机共享。")}

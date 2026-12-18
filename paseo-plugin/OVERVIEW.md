@@ -103,6 +103,14 @@ Grok retries a transient failure once. If both attempts fail, the center can ret
 
 Enable **Quota alerts** in settings to check usage every five minutes and receive Paseo notifications. The default threshold is 20% remaining. Each window can trigger a low quota notification and another on exhaustion. Alerts are off by default. Reloading the plugin clears its notification history.
 
+### Claude Code sign-in reminders
+
+The dashboard shows the center's Claude Code sign-in status and the latest expiry date when available. **Check sign-in** refreshes the reading. The worker launcher must be v0.2.3 or later because older launchers may inspect a different login. Check it with `CLI_REMOTE_PIN=1 cli-remote --version`.
+
+Enable **Claude Code sign-in alerts** in settings for independent hourly checks, including at startup and after settings changes. Paseo sends a reminder at the most urgent applicable threshold of 7 days, 3 days or 1 day, on expiry, or when explicitly signed out. Tap the notification for sign-in instructions. Renew early because the login may end before the displayed deadline. Each worker deduplicates reminders until the plugin reloads. Notifications are off by default.
+
+Only the official login status and sign-in expiry are used. The check makes no model requests. Missing dates, SSH errors and malformed responses do not trigger expiry alerts. The CLI emits no reminders.
+
 ## Permissions and import
 
 Choose a default for each provider in plugin settings. Change individual sessions with Paseo’s mode picker. Claude and Codex use upstream modes. Starting with plugin 1.1.8, new Grok and DSH sessions default to Auto. Saved choices take precedence. Grok and DSH imports restore the last saved mode, including Full access. Older sessions without a recorded mode use Auto. Update both ends to CLI 0.1.11 or later before updating the plugin. Grok uses native Auto review and asks for confirmation when the worker cannot verify Auto mode for a call. Reviews may consume additional tokens. DSH 0.3.0-rc.2 uses experimental upstream review with additional model tokens. Full access allows worker commands and external MCP tools without confirmation.

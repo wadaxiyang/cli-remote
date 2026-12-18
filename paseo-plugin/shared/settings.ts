@@ -31,6 +31,7 @@ export const connectionSchema = z.object({
   grok: z.boolean().default(true),
   dsh: z.boolean().default(true),
   alerts: z.boolean().default(false),
+  ccLoginAlerts: z.boolean().default(false),
   threshold: z.number().int().min(1).max(99).default(20),
   codexDaemon: z.boolean().default(true),
   codexMode: codexMode.default("upstream"),
@@ -39,6 +40,16 @@ export const connectionSchema = z.object({
   dshMode: workerMode.default("auto"),
 });
 export type Connection = z.infer<typeof connectionSchema>;
+const loginSchema = z.object({
+  state: z.enum(["signedIn", "signedOut", "unavailable", "oldLauncher", "disabled"]),
+  expiresAt: z.number().optional(),
+}).strict();
+export type ClaudeLogin = z.infer<typeof loginSchema>;
+export const claudeLoginRpc = defineRpc({
+  name: "cc.login",
+  input: z.object({}).strict(),
+  output: loginSchema,
+});
 export const connectionSettings = defineSettings({
   id: "connection",
   scope: "host",

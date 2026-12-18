@@ -8,9 +8,11 @@ import { catalogKey, withCatalog } from "./server/catalog";
 import { localSessions } from "./server/sessions";
 import { selections } from "./server/selections";
 import { healthMonitor, probe } from "./server/health";
+import { loginMonitor } from "./server/claude-login";
 import { dashboard } from "./server/dashboard";
 import {
   backends,
+  claudeLoginRpc,
   connectionSettings,
   healthStream,
   icons,
@@ -114,7 +116,12 @@ export default function contribute(server: PluginServerContext) {
     server.registerProvider(provider(backend, read, active));
   }
   const monitor = healthMonitor(() => probe(read));
-  const unsubscribe = settings.subscribe(() => monitor.invalidate());
+  const login = loginMonitor(read, message => server.notifications.send(message));
+  server.handle(claudeLoginRpc, () => login.refresh());
+  const unsubscribe = settings.subscribe(() => {
+    monitor.invalidate();
+    login.invalidate();
+  });
   server.handle(healthStream, ({ view }, { push }) => {
     if (view !== "paused") return monitor.subscribe(view, push);
   });
@@ -134,6 +141,7 @@ export default function contribute(server: PluginServerContext) {
   const stopDashboard = dashboard(server, read, active);
   return () => {
     unsubscribe();
+    login.close();
     stopTeams();
     monitor.close();
     stopDashboard();

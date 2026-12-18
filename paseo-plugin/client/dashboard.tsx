@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { ActivityIndicator, ScrollView, Text, View } from "react-native";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type { SubscriptionEvent } from "@getpaseo/plugin";
 import {
   useAgent, useComposers, useRpc, useSettings, useSubscription, useWorkspace,
   type PluginScreenProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps,
 } from "@getpaseo/plugin/client";
 import { canOfferFullAccess, confirmFullAccess, fullMode } from "../shared/permissions";
-import { backends, codexMode, connectionSettings, ids, type Backend, type Connection } from "../shared/settings";
+import { backends, claudeLoginRpc, codexMode, connectionSettings, ids, type Backend, type Connection } from "../shared/settings";
 import {
   cleanup, links, recentLogs, transferPercent, work, type Link, type Report,
 } from "../shared/dashboard";
@@ -15,7 +15,7 @@ import { ConnectionSettings } from "./connection-settings";
 import { useWords } from "./locale";
 import { LinkDetails, Card, Button, Detail, line, name, time, stateText, type Colors, type Texts } from "./widgets";
 import { WorkerConnections } from "./overview";
-import { useHealth } from "./health";
+import { useForeground, useHealth } from "./health";
 
 type Task = "sync" | "doctor";
 type Progress = SubscriptionEvent<typeof work>;
@@ -228,6 +228,38 @@ function Job({ workspaceId, action, receive }: { workspaceId?: string; action: T
 }
 
 type Panel = PluginWorkspacePanelProps | PluginScreenProps;
+function ClaudeLoginStatus({ panel, revision, saved }: { panel: Panel; revision: string; saved: Connection }) {
+  const t = useWords();
+  const c = panel.theme.colors;
+  const read = useRpc(claudeLoginRpc);
+  const visible = useForeground();
+  const check = useQuery({
+    queryKey: ["cli-remote", panel.host.id, revision, "cc-login"],
+    queryFn: () => read({}), enabled: visible, retry: false, staleTime: 60_000,
+    refetchInterval: visible ? 3_600_000 : false,
+  });
+  const login = check.isError ? undefined : check.data;
+  const end = login?.expiresAt;
+  const expired = end != null && end <= Date.now();
+  const soon = end != null && end <= Date.now() + 7 * 86_400_000;
+  const label = login?.state === "oldLauncher" ? t("Worker launcher v0.2.3+ required", "需要 v0.2.3 或更高版本的工作机启动文件")
+    : login?.state === "signedOut" ? t("Signed out", "未登录")
+    : login?.state !== "signedIn" ? (check.isFetching ? t("Checking…", "检查中…") : t("Unable to verify", "暂时无法确认"))
+    : expired ? t("Expired", "登录已到期") : soon ? t("Renew soon", "请尽快续登") : t("Signed in", "已登录");
+  return <View style={{ gap: 6 }}>
+    <Detail c={c} label={t("Claude Code sign-in", "Claude Code 登录状态")} value={label}
+      color={expired || login?.state === "signedOut" ? c.statusDanger : soon ? c.statusWarning : undefined} />
+    {login?.state === "signedIn" && <Detail c={c} label={t("Sign-in ends by", "登录最晚到期时间")}
+      value={end == null ? t("Not reported", "未提供") : new Date(end).toLocaleString()} />}
+    {(soon || login?.state === "signedOut") && <Text selectable style={{ color: c.foreground }}>
+      {t("Run on the worker", "在工作机执行")} · cli-remote cc{saved.host ? " --host '" + saved.host.replaceAll("'", "'\\''") + "'" : ""} --cli auth login
+    </Text>}
+    <View style={line}>
+      <Button c={c} text={t("Check sign-in", "检查登录")} disabled={check.isFetching} press={() => void check.refetch()} />
+    </View>
+  </View>;
+}
+
 function Control({ panel, saved, revision, directory }: {
   panel: Panel; saved: Connection; revision: string; directory?: string;
 }) {
@@ -276,6 +308,7 @@ function Control({ panel, saved, revision, directory }: {
         value={worker?.centerDaemon == null ? "—" : worker.centerDaemon ? t("Running", "运行中") : t("Stopped", "未运行")}
         color={worker?.centerDaemon === false ? c.statusDanger : undefined} />
       <Detail c={c} label={t("Last check", "最近检查")} value={time(checked)} />
+      {saved.cc && worker?.host && <ClaudeLoginStatus panel={panel} revision={revision} saved={saved} />}
       {(localError || remoteError || worker?.centerDaemon === false) && <Text style={{ color: c.statusDanger }}>
         {localError ? t("Check the worker executable in Settings.", "请在设置中检查工作机程序路径。")
           : remoteError ? t("Check SSH and the center role.", "请检查 SSH 和中心机角色。") : t("Check cli-remote daemon status on the center.", "请在中心机检查 cli-remote daemon status。")}</Text>}
