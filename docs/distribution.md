@@ -136,7 +136,7 @@ export CLI_REMOTE_SIGNING_KEY="$HOME/.config/cli-remote/release.pem"
 test -e "$CLI_REMOTE_SIGNING_KEY" || openssl genpkey -algorithm ED25519 -out "$CLI_REMOTE_SIGNING_KEY"
 ```
 
-本地发布构建时，`CLI_REMOTE_SIGNING_KEY` 指向私钥文件路径。执行 `bun run release` 默认生成两个 Linux 版本，输出到 `dist/release/`，可用 `CLI_REMOTE_DIST` 指定目录。一次构建包含 `cli-remote-linux-x64.gz`、`cli-remote-linux-arm64.gz`、`release.json`、`SHA256SUMS` 和 `install.sh`。发布时这五个文件须来自同一次构建。
+本地发布构建时，`CLI_REMOTE_SIGNING_KEY` 指向私钥文件路径。执行 `bun run release` 默认生成两个 Linux 版本，输出到 `dist/release/`，可用 `CLI_REMOTE_DIST` 指定目录。一次构建包含 `cli-remote-linux-x64.gz`、`cli-remote-linux-arm64.gz`、`cli-remote-history-web.json`、`release.json`、`SHA256SUMS` 和 `install.sh`。发布时这六个文件须来自同一次构建。
 
 ### GitHub 发布
 
@@ -178,13 +178,24 @@ cli-remote update --rollback
 
 A 验证完整签名清单，只安装并试启动本机架构的 Lite。已有匹配摘要的程序可以直接复用。下载时分别核对 gzip 包和解压后程序的 SHA-256。其他架构按需从签名版本对应的 GitHub 标签获取。指定本地目录或 HTTPS 镜像时，A 保存该版本的来源，回滚时同时恢复。请保留目录或提前预下载所需架构。镜像地址不应包含凭据、查询参数或片段。所有检查成功后才原子替换 `~/.cli-remote/releases/` 下的激活记录。断线、签名无效或包损坏都会中止更新。
 
+已安装 [History Web 用户服务](../history-web/README.md#验证与分发) 的中心机 A 还会按签名清单的可选 `web` 摘要校验独立文件 `cli-remote-history-web.json`。镜像和离线目录应保留该文件。内容相同会复用已校验的目录。工作机和未安装 Web 的中心机均跳过此步骤。`install.sh` 仍只下载本机的 Lite 和校验表。
+
+从 v0.2.4 及更早的官方启动器首次过渡时，旧版先激活 Lite。新版守护进程空闲重载后会替换识别出的旧启动器，并在后台补齐 Web。若补齐失败，原 Web 保留，查看 `journalctl --user -u cli-remoted` 并重新执行相同的更新命令。自定义启动脚本和符号链接不会被替换。此后新版启动器在激活 Lite 前完成 Web 检查。
+
 升级和回滚都会触发[守护进程重载](usage.md#守护进程与断线重连)。使用 `cli-remote daemon status` 核对运行版本。空闲连接会自动释放，正在执行的任务和查询会继续运行。断线实例仍按原有期限等待重连。首次从旧版升级时，旧进程无法识别重载通知，可能仍需在客户端关闭空闲会话。
 
 B 在初始化、执行 `cli-remote update` 或启动新的 ACP 时通过 SSH 向 A 查询版本。A 首次激活签名清单之前，请在两端安装同一发行版。清单激活后，B 按内置公钥验证清单，只获取自己平台的程序，按摘要保存在 `~/.local/share/cli-remote/releases/`。与已绑定中心机同步成功后，工作机保存经签名验证的激活清单。下次调用管理命令、`--help` 或 `--version` 会先选择缓存中的生效版本，无需为查看本地信息额外连接中心机。指定其他目标的临时调用不会覆盖绑定的激活记录。工作机拒绝 `update --from`、`update --rollback` 和 `prefetch`，这些操作由 A 统一执行。若校验或启动检查失败，本次启动报错，已运行会话保持原版本。设 `CLI_REMOTE_PIN=1` 可以固定使用当前直接调用的可执行文件，仍须与 A 版本一致。中心机拒绝分发版本不匹配的 Codex 包。
 
-默认安装路径下的官方 v0.1.0 至 v0.2.1 启动文件会自动升级。首次更新使用旧入口，更新阶段进度条从下次执行 `cli-remote update` 开始显示。
+### 启动器与生效版本
 
-v0.1.14 及更早的入口会在选择新版前处理 `init` 和解析 Codex 参数。升级后请确认 `cli-remote init` 可进入向导，`cli-remote codex --direct doctor` 可进入直连诊断。v0.1.10 及更早的入口会在选择新版前拒绝 Grok 等后端新增的 `--mode` 参数，v0.1.8 及更早的入口还不认识 DSH。遇到这类问题时，在中心机和工作机依次运行 `cli-remote update`，再从工作机重试。旧启动器执行首次升级时仍可能下载两个架构的 Lite，换成 v0.1.8 或更高版本的启动器后才按需下载。中心机在新版守护进程启动时处理，工作机在同步新版签名版本后处理。v0.1.4 及更早的工作机首次获取新版 Lite 仍走 SSH。只有原文件和新版都通过摘要检查才会原子替换，并保留原版用于回滚。自定义脚本、符号链接、非默认安装位置和自行签名的旧构建不自动替换。使用这些安装方式时，请自行更新入口一次。后续版本通过激活清单选择，无需反复覆盖启动文件。
+默认安装的 `~/.local/bin/cli-remote` 还负责 `update`、`init` 和部分守护进程管理命令。旧版通过激活清单把多数命令转交给缓存里的新版，只有少数已知的旧入口会被替换。因此 `--version` 已更新时，负责下次升级的程序仍可能是旧版。
+
+- 中心机激活或回滚时，将已验证的本机 Lite 复制到入口所在文件系统，复核 SHA-256 后原子替换入口。已有任务继续运行，守护进程仍等空闲后重载。
+- 工作机在绑定、显式更新或新 ACP 会话与绑定中心机同步成功时更新入口。工作机只跟随中心机选定的签名版本。临时指定其他中心机、只做诊断或同步失败都不会切换入口。
+- 首次替换时保留原始安装文件，供回滚到没有签名清单的初始状态使用。旧版备份由已知发行摘要识别。新版首次安装可来自离线复制，备份时以实际运行的默认安装文件为准，在同一用户的私有目录记录 SHA-256。签名版本之间的切换仍校验 Ed25519 清单。入口和缓存分开存储，清理缓存不会删除入口。
+- 自定义脚本、符号链接及非默认位置的入口由用户维护。官方 v0.2.4 及以前的入口仍需经过一次旧流程。中心机在新版守护进程重载时迁移，工作机在同步成功时迁移。之后每次切换都使用已校验的目标程序，无需逐版登记摘要。
+
+在两端分别对照 `cli-remote --build-id` 和 `cli-remote status --json` 的 `buildId`。前者来自直接启动的文件，后者来自生效程序。即使版本号相同，两项构建 ID 也应一致。首次迁移时请先等待中心机守护进程空闲重载，再在工作机运行 `cli-remote update`。
 
 ## 沙箱诊断
 

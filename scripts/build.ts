@@ -3,6 +3,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { digest, mkdir, target, targets } from "../src/distribution/files";
+import { packWeb, webAsset } from "../src/distribution/history-web";
 import type { Manifest } from "../src/distribution/release";
 import pkg from "../package.json";
 
@@ -54,10 +55,12 @@ for (const name of platforms) {
   }
 }
 if (privateKey) {
+  writeFileSync(join(dir, webAsset), packWeb("history-web"));
+  manifest.web = await digest(join(dir, webAsset));
   const payload = JSON.stringify(manifest);
   const signature = sign(null, Buffer.from(payload), privateKey).toString("base64");
   const sums = Object.entries(manifest.gzip).map(([name, hash]) => `${hash}  cli-remote-${name}.gz\n`).join("");
-  writeFileSync(join(dir, "SHA256SUMS"), sums);
+  writeFileSync(join(dir, "SHA256SUMS"), sums + `${manifest.web}  ${webAsset}\n`);
   copyFileSync("install.sh", join(dir, "install.sh"));
   writeFileSync(join(dir, "release.json"), JSON.stringify({ payload, signature }) + "\n");
 }

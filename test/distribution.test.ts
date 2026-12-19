@@ -25,6 +25,9 @@ test("signed release binds platform, build ID, version and file hash to the embe
   const payload = JSON.stringify({ version: "0.1.1", id: randomUUID(),
     files: { "linux-x64": "a".repeat(64) }, gzip: { "linux-x64": "b".repeat(64) } });
   const signed = (body: string) => ({ payload: body, signature: sign(null, Buffer.from(body), privateKey).toString("base64") });
+  const web = (hash: unknown) => checkSignature(JSON.stringify(signed(JSON.stringify({ ...JSON.parse(payload), web: hash }))), key);
+  expect(web("c".repeat(64)).web).toBe("c".repeat(64));
+  for (const value of [null, [], "../file", "A".repeat(64)]) expect(() => web(value)).toThrow("digest");
   const envelope = signed(payload);
   expect(checkSignature(JSON.stringify(envelope), key).version).toBe("0.1.1");
   expect(() => checkSignature(JSON.stringify({ ...envelope, payload: payload.replace("0.1.1", "0.1.2") }), key)).toThrow("signature");

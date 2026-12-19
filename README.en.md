@@ -71,6 +71,8 @@ cli-remote init worker --host devbox
 
 The worker binds to the center over SSH and installs the Codex package for its architecture. The center selects the version. On a cache miss the worker tries GitHub Releases for Lite and npm for Codex, then falls back to the center over SSH.
 
+Run `cli-remote update` on the center to select a release. Workers sync on the next ACP launch or immediately with the same command. The [default launcher](docs/distribution.md#启动器与生效版本) on each machine follows its active release.
+
 Terminal downloads show a progress bar, bytes transferred and speed. When the file size is known, the bar includes a percentage and ETA. After two seconds without data, it shows the wait time. The `cli-remote update` command also shows update stages when files are already cached. Set `CLI_REMOTE_PROGRESS=0` to hide progress.
 
 Append `--lazy` to the second command to defer installation until the first Codex session. Set `CLI_REMOTE_DOWNLOAD=ssh` on workers that must skip public downloads.
@@ -109,7 +111,7 @@ Workers do not run a background service. A worker can stay registered after it d
 
 ## Center history
 
-Run [History Web](history-web/README.md) separately on the center to browse matched sessions by worker, project and Paseo workspace. The read-only service listens on loopback and supports local SSH forwarding. It ships separately from Lite and requires no web server on workers. With v0.2.4 or later on both machines, workers register session metadata over the existing daemon connection. Older builds and past sessions support manual import.
+Run [History Web](history-web/README.md) separately on the center to browse matched sessions by worker, project and Paseo workspace. The read-only service listens on loopback and supports local SSH forwarding. The center’s `cli-remote update` also updates History Web when the standard systemd user service is installed. Workers never download the separate Web bundle. With v0.2.4 or later on both machines, workers register session metadata over the existing daemon connection. Older builds and past sessions support manual import.
 
 ## Paseo plugin
 

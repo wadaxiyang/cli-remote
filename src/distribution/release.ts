@@ -1,3 +1,4 @@
+import { activateWeb } from "./history-web";
 import { locked, workerDownload } from "./worker-download";
 import { createHash, verify } from "node:crypto";
 import { chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
@@ -5,8 +6,8 @@ import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { logEvent } from "../logs";
-import { legacyDigest, legacyLauncher, originalLauncher, promoteLauncher } from "./legacy";
-import { machine } from "../machine";
+import { launcher, legacyDigest, legacyLauncher, originalLauncher, saveOriginal, withLauncher } from "./legacy";
+import { machine, verifyCenter } from "../machine";
 import { updateStages } from "./progress";
 import pkg from "../../package.json";
 import { atomicWrite, centerRoot, dataRoot, digest, download, fromCenter, mkdir, sendFile, target, type Target } from "./files";
@@ -25,6 +26,7 @@ const defaultSource = "https://github.com/wadaxiyang/cli-remote/releases/latest/
 export type Manifest = {
   version: string;
   codex?: string;
+  web?: string;
   id: string;
   files: Partial<Record<Target, string>>;
   gzip: Partial<Record<Target, string>>;
@@ -33,6 +35,8 @@ type History = { active: string | null; previous?: string | null; host?: string;
 const workerRoot = join(dataRoot, "releases");
 const workerState = join(workerRoot, "active.json");
 let pending: string | undefined;
+let selectionBase: string | undefined;
+const fingerprint = (active: string | null) => createHash("sha256").update(active ?? "null").digest("hex");
 
 function workerHistory(): History {
   return existsSync(workerState) ? JSON.parse(readFileSync(workerState, "utf8")) : { active: null };
@@ -43,6 +47,8 @@ function workerHistory(): History {
 export function takeSelection() {
   pending = process.env.CLI_REMOTE_PENDING_RELEASE;
   delete process.env.CLI_REMOTE_PENDING_RELEASE;
+  selectionBase = process.env.CLI_REMOTE_SELECTION_BASE;
+  delete process.env.CLI_REMOTE_SELECTION_BASE;
   if (pending && pending !== "null") verifySelection(checkSignature(pending, key));
 }
 
@@ -56,17 +62,31 @@ export async function commitWorker(host: string) {
   const m = machine();
   if (!key || m?.role !== "worker" || m.host !== host || process.env.CLI_REMOTE_PIN === "1") return;
   // Older launchers sent --selected without forwarding the signed manifest.
-  const upgrade = process.execPath.startsWith(workerRoot + "/") && (pending === undefined || workerHistory().active !== pending);
-  const legacy = upgrade ? await legacyLauncher(key) : undefined;
-  if (legacy && pending === undefined) pending = await fetchManifest(host, false);
+  if (pending === undefined && process.execPath.startsWith(workerRoot + "/") && await legacyLauncher(key)) {
+    pending = await fetchManifest(host, false);
+  }
   if (pending === undefined) return;
   const active = pending === "null" ? null : pending;
-  const signed = active && checkSignature(active, key);
+  const signed = active ? checkSignature(active, key) : undefined;
   if (signed) verifySelection(signed);
-  if (legacy && signed) await promoteLauncher(workerRoot, legacy, signed.files[target()]!);
-  const changed = workerHistory().active !== active;
-  rememberWorker(host, active);
-  if (changed) await pruneReleases();
+  await publishWorker(host, active, signed);
+}
+
+async function publishWorker(host: string, active: string | null, signed?: Manifest) {
+  const before = workerHistory();
+  if (before.active === active && before.host === host && process.execPath === launcher) return;
+  await locked(workerState, async () => {
+    const bound = machine(), old = workerHistory();
+    if (bound?.role !== "worker" || bound.host !== host) throw new Error("worker binding changed, retry");
+    if (old.active !== active && fingerprint(old.active) !== (selectionBase ?? fingerprint(before.active))) {
+      throw new Error("another sync completed, retry");
+    }
+    await withLauncher(workerRoot, key, previousHashes(old), localHash(signed), async swap => {
+      swap();
+      rememberWorker(host, active);
+    });
+  });
+  if (before.active !== active) await pruneReleases();
 }
 
 function rememberWorker(host: string, active: string | null) {
@@ -103,6 +123,7 @@ export function checkSignature(text: string, publicKey: string): Manifest {
       (m.codex !== undefined && (typeof m.codex !== "string" || !/^\d+\.\d+\.\d+$/.test(m.codex))) ||
       !m.files || !Object.keys(m.files).length || !m.gzip ||
       Object.keys(m.gzip).length !== Object.keys(m.files).length) throw new Error("invalid release manifest");
+  if (m.web !== undefined && (typeof m.web !== "string" || !/^[0-9a-f]{64}$/.test(m.web))) throw new Error("invalid History Web digest");
   for (const [name, hash] of Object.entries(m.files)) {
     for (const value of [hash, m.gzip[target(name)]]) {
       if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) throw new Error("invalid release digest");
@@ -168,6 +189,32 @@ async function pruneReleases() {
   await import("../cleanup").then(m => m.cleanup(["--apply"], "release")).catch(() => logEvent("cleanup", "failed"));
 }
 
+function localHash(m?: Manifest) {
+  if (!m) return;
+  const hash = m.files[target()];
+  if (!hash) throw new Error("release missing local platform");
+  return hash;
+}
+
+function previousHashes(old: History) {
+  return [old.active, old.previous].flatMap(text => text ? [localHash(checkSignature(text, key))!] : []);
+}
+
+// Serialize Web switches and CLI activation, including the first update
+// performed by an older launcher which only knew about Lite.
+async function activate(old: History, next: string | null, source: string | undefined, commit: () => void) {
+  const m = next ? checkSignature(next, key) : undefined;
+  await locked(state, async () => {
+    const latest = history();
+    if (latest.active !== old.active || latest.source !== old.source) throw new Error("another update completed, retry");
+    await withLauncher(root, key, previousHashes(old), localHash(m), async swap => {
+      const publish = () => { swap(); commit(); };
+      if (machine()?.role !== "center") return publish();
+      await activateWeb(m?.web, (name, file, limit) => readAsset(source ?? taggedSource(m!), name, file, limit), publish);
+    });
+  });
+}
+
 export async function update(args: string[]) {
   if (!key) throw new Error("updates require a signed standalone build (bun run release)");
   const progress = updateStages();
@@ -210,16 +257,17 @@ export async function update(args: string[]) {
     if (!check.success || check.stdout.toString().trim() !== m.id) throw new Error("new binary failed startup check");
   }
   const same = old.active === next;
-  if (same && old.source === source) {
+  const unchanged = same && old.source === source;
+  if (!unchanged) progress("activate", "Activating the center release");
+  await activate(old, next, source, () => {
+    if (!unchanged) atomicWrite(state, JSON.stringify(same ? { ...old, source } :
+      { active: next, source, previous: old.active, previousSource: old.source }));
+  });
+  if (unchanged) {
     progress("done", "No update needed");
     console.log("already up to date");
     return;
   }
-  progress("activate", "Activating the center release");
-  const latest = history();
-  if (latest.active !== old.active || latest.source !== old.source) throw new Error("another update completed, retry");
-  atomicWrite(state, JSON.stringify(same ? { ...old, source } :
-    { active: next, source, previous: old.active, previousSource: old.source }));
   if (same) {
     progress("done", "Update complete");
     console.log("release source updated");
@@ -265,9 +313,9 @@ export async function prefetchRelease(args: string[]) {
 
 function launch(path: string, manifest?: string) {
   // The selected executable and all of its subprocesses stay pinned for
-  // this invocation. Future invocations start at the original launcher.
+  // this invocation. Future invocations start at the installed launcher.
   process.execve!(path, [path, "--selected", ...process.argv.slice(2)], (manifest === undefined ? process.env :
-    { ...process.env, CLI_REMOTE_PENDING_RELEASE: manifest }) as Record<string, string>);
+    { ...process.env, CLI_REMOTE_PENDING_RELEASE: manifest, CLI_REMOTE_SELECTION_BASE: selectionBase }) as Record<string, string>);
 }
 
 export async function upgradeCenterLauncher() {
@@ -276,14 +324,30 @@ export async function upgradeCenterLauncher() {
   if (!active) return;
   const m = checkSignature(active, key);
   if (m.id !== build) return;
-  const legacy = await legacyLauncher(key);
-  if (legacy) await promoteLauncher(root, legacy, m.files[target()]!);
+  if (!await legacyLauncher(key)) return;
+  await locked(state, async () => {
+    const old = history();
+    if (old.active !== active) return;
+    await withLauncher(root, key, previousHashes(old), localHash(m), async swap => swap());
+  });
+  // Do not hold up daemon startup on a Web download. Future updates
+  // (including retries of this release) handle Web in the launcher.
+  const old = history();
+  if (m.web && old.active === active) {
+    void activate(old, active, old.source, () => {}).catch(() => {
+      logEvent("update", "failed");
+      console.error("cli-remoted: History Web migration failed, retry cli-remote update");
+    });
+  }
 }
 
 async function centerBinary() {
   if (!key) return;
   const active = history().active;
-  if (!active) return originalLauncher(root);
+  if (!active) {
+    if (process.execPath === launcher && existsSync(join(root, "original.sha256"))) return;
+    return originalLauncher(root);
+  }
   const m = checkSignature(active, key);
   if (m.id === build) return;
   const hash = m.files[target()]!, path = join(root, hash);
@@ -311,6 +375,7 @@ export async function selectCachedWorker(host: string) {
   const cached = workerHistory();
   if (cached.host !== host) return;
   if (!cached.active) {
+    if (process.execPath === launcher && existsSync(join(workerRoot, "original.sha256"))) return;
     const base = await originalLauncher(workerRoot);
     if (base) launch(base);
     return;
@@ -365,6 +430,7 @@ export async function selectWorker(host: string, cc: boolean) {
     return;
   }
   const dir = workerRoot;
+  selectionBase = fingerprint(workerHistory().active);
   const text = await fetchManifest(host, cc);
   if (text === "null") {
     // A center rolled back to its original pre-manifest installation.
@@ -373,10 +439,16 @@ export async function selectWorker(host: string, cc: boolean) {
       const base = await originalLauncher(workerRoot);
       if (base) {
         const center = await (await import("../workers")).checkCenter(host);
+        verifyCenter(host, center.centerId);
         const original = Bun.spawnSync([base, "--selected", "--version"], { timeout: 10000 });
         if (!original.success || original.stdout.toString().trim() !== center.version) throw new Error("original worker version differs from center");
-        rememberWorker(host, null);
-        launch(base);
+        // Older originals cannot publish a rollback themselves.
+        if (!existsSync(base + ".sha256")) {
+          pending = "null";
+          await commitWorker(host);
+          return launch(base);
+        }
+        return launch(base, "null");
       }
     }
     // Without an active signed manifest, only bootstrap on the same
@@ -394,10 +466,22 @@ export async function selectWorker(host: string, cc: boolean) {
     fetchWorkerRelease(m, target(), dest, dir, () => fromCenter(host, ["release", hash], dest, binaryLimit, cc))));
   const result = Bun.spawnSync([path, "--build-id"], { timeout: 10000 });
   if (!result.success || result.stdout.toString().trim() !== m.id) throw new Error("worker binary failed startup check");
+  // Preserve the actual first installer before execve. The selected program
+  // only commits the entry point after it has verified the bound center.
+  const worker = machine();
+  if (process.execPath === launcher && (worker?.role !== "worker" || worker.host === host || process.argv[2] === "init")) {
+    await locked(workerState, async () => {
+      if (fingerprint(workerHistory().active) === selectionBase) await saveOriginal(workerRoot);
+    });
+  }
   // Old signed builds cannot publish the selection after exec themselves.
   if (legacyDigest(hash)) {
-    const worker = machine();
-    if (worker?.role === "worker" && worker.host === host) rememberWorker(host, text);
+    if (worker?.role === "worker" && worker.host === host) {
+      const center = await (await import("../workers")).checkCenter(host);
+      verifyCenter(host, center.centerId);
+      if (center.version !== m.version) throw new Error("center release changed, retry");
+      await publishWorker(host, text, m);
+    }
     return launch(path);
   }
   launch(path, text);

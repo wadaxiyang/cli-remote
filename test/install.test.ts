@@ -25,6 +25,7 @@ cp "$HOME/\${3##*/}" "$2"
       writeFileSync(join(dir, name), content);
       return createHash("sha256").update(content).digest("hex") + "  " + name;
     });
+    sums.push("a".repeat(64) + "  cli-remote-history-web.json");
     writeFileSync(join(dir, "SHA256SUMS"), sums.join("\n") + "\n");
     expect(run("s390x").exitCode).toBe(1);
     expect(run("x86_64", ["worker", "--host", "box", "extra"]).exitCode).toBe(1);
@@ -34,6 +35,7 @@ cp "$HOME/\${3##*/}" "$2"
     const arm = run("aarch64", ["worker", "--host", "box"], "v1.2.3");
     expect(arm.stdout.toString()).toContain("arm64 init worker --host box");
     const requests = readFileSync(join(dir, "requests"), "utf8");
+    expect(requests).not.toContain("history-web");
     expect(requests).toContain("https://github.com/wadaxiyang/cli-remote/releases/latest/download/cli-remote-linux-x64.gz");
     expect(requests).toContain("/releases/download/v1.2.3/cli-remote-linux-arm64.gz");
     const name = "cli-remote-linux-x64.gz";

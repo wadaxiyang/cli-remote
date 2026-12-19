@@ -8,10 +8,10 @@
 // Through v0.2.1 the launcher runs update without stage bars or default pipe progress.
 // Digests are the uncompressed "files" entries in their signed release.json.
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { home } from "../platform";
-import { digest } from "./files";
+import { atomicWrite, digest } from "./files";
 
 const official = "2fc47a35f6f124243463c8c7327fbbfceb0b208d357b1294f32dc87ae724bdb9";
 const legacy = new Set([
@@ -54,43 +54,101 @@ const oldLauncher = new Set([
   "9f00420f3189f1a89728950587a18dd6de4d5461a04b3af39a6947d46dc8e559",
   "e41ced95db69f9b5aa9f5a497bc057f5892eda2cced3b161900494505c694cea",
   "8f8f4847bde702864f64ad755ecfabfad45f8a3b8360d303245ccd20d6c897fe",
+  // Last launchers without automatic synchronization on both roles.
+  "663e8a4a98de08b7d2cdaec65dd4e406833580288b4820f710c5bbb7072f36e2",
+  "6f457244f9f3c0bc1105f7d7d2079060dc53abc568c1752ba3cf5c1597810fde",
+  "d99d4503f0212b10b6cb26f5e0139c6a3b1c0d445fc54ad9a0f8306533769117",
+  "9ab051ce889df4316a1c83767fe44d0dafb8d49d7b6758ae23a281917714a66d",
+  "e7ea7392494dc41015f1b38c34700c3cea431fdce0354263edf27fb132a61056",
+  "a66b6e168ade243668c5f88ef933d470b28dc057f79f6e4ca8bcd85368ec112a",
 ]);
-const launcher = join(home, ".local/bin/cli-remote");
+export const launcher = join(home, ".local/bin/cli-remote");
+const regular = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile();
 
 export async function legacyLauncher(key: string) {
-  if (createHash("sha256").update(key).digest("hex") !== official ||
-      !existsSync(launcher) || !lstatSync(launcher).isFile()) return;
+  if (createHash("sha256").update(key).digest("hex") !== official || !regular(launcher)) return;
   const hash = await digest(launcher);
   return oldLauncher.has(hash) ? hash : undefined;
 }
 
-export async function originalLauncher(root: string) {
+async function verifiedOriginal(root: string) {
   const path = join(root, "original");
-  if (!existsSync(path)) return;
+  const receipt = path + ".sha256";
+  if (!existsSync(path)) {
+    if (existsSync(receipt)) throw new Error("original launcher missing");
+    return;
+  }
+  if (!regular(path)) throw new Error("original launcher damaged");
   const hash = await digest(path);
-  if (!oldLauncher.has(hash)) throw new Error("original launcher damaged");
-  return path;
+  if (!oldLauncher.has(hash)) {
+    const info = lstatSync(receipt, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.uid !== process.getuid!() || info.mode & 0o077 ||
+        info.size !== 64 || readFileSync(receipt, "utf8") !== hash) throw new Error("original launcher damaged");
+  }
+  return { path, hash };
 }
 
-// Run only after activation. Preserve the pre-update executable for the
-// first rollback to a null manifest. Never replace a user wrapper or symlink.
-export async function promoteLauncher(root: string, original: string, hash: string) {
-  if (!oldLauncher.has(original) || process.execPath !== join(root, hash)) return;
-  const tmp = mkdtempSync(join(dirname(launcher), ".upgrade-"));
+export async function originalLauncher(root: string) {
+  return (await verifiedOriginal(root))?.path;
+}
+
+// The first installation can be an offline copy without a release manifest.
+// Pin only the running default executable, or a verified pre-migration build.
+// Workers do this before execve, while /proc/self/exe still identifies it.
+export async function saveOriginal(root: string, legacy?: string) {
+  const original = join(root, "original");
+  if (existsSync(original) || !regular(launcher)) return;
+  if (existsSync(original + ".sha256")) throw new Error("original launcher missing");
+  if (!legacy && (process.execPath !== launcher || !sameFile(launcher, "/proc/self/exe"))) return;
+  const tmp = mkdtempSync(join(root, ".upgrade-"));
   try {
-    const next = join(tmp, "next");
-    copyFileSync(process.execPath, next);
-    if (await digest(next) !== hash) throw new Error("launcher SHA-256 mismatch");
-    chmodSync(next, 0o755);
-    if (!lstatSync(launcher).isFile() || await digest(launcher) !== original) return;
-    const backup = mkdtempSync(join(root, ".upgrade-"));
-    try {
-      const file = join(backup, "original");
-      copyFileSync(launcher, file);
-      if (await digest(file) !== original) throw new Error("launcher changed during upgrade");
-      chmodSync(file, 0o700);
-      if (!await originalLauncher(root)) renameSync(file, join(root, "original"));
-    } finally { rmSync(backup, { recursive: true, force: true }); }
-    renameSync(next, launcher);
+    const file = join(tmp, "original");
+    const expected = legacy ?? await digest("/proc/self/exe");
+    copyFileSync(launcher, file);
+    if (await digest(file) !== expected) throw new Error("launcher changed during backup");
+    chmodSync(file, 0o700);
+    if (!oldLauncher.has(expected)) atomicWrite(original + ".sha256", expected);
+    renameSync(file, original);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+function sameFile(a: string, b: string) {
+  const left = lstatSync(a, { bigint: true }), right = statSync(b, { bigint: true });
+  return left.isFile() && left.dev === right.dev && left.ino === right.ino;
+}
+
+// Stage a separate inode. Corrupting or pruning a cache must never damage the
+// launcher. The caller holds the selection lock until both renames complete.
+export async function withLauncher(root: string, key: string, previous: string[], next: string | undefined,
+    activate: (swap: () => void) => Promise<void>) {
+  const skip = () => activate(() => {});
+  if (!regular(launcher)) return skip();
+  const current = await digest(launcher);
+  if (current === next) return skip();
+  const legacy = createHash("sha256").update(key).digest("hex") === official && oldLauncher.has(current);
+  if (next) await saveOriginal(root, legacy ? current : undefined);
+  const self = process.execPath === launcher && sameFile(launcher, "/proc/self/exe");
+  const managed = legacy || self || previous.includes(current);
+  const original = !next || !managed ? await verifiedOriginal(root) : undefined;
+  if (!managed && current !== original?.hash) return skip();
+  const candidate = next ? { path: join(root, next), hash: next } : original;
+  if (!candidate || current === candidate.hash) return skip();
+  const tmp = mkdtempSync(join(dirname(launcher), ".upgrade-"));
+  const file = join(tmp, "next"), backup = join(tmp, "before");
+  let switched = false;
+  try {
+    copyFileSync(candidate.path, file);
+    if (await digest(file) !== candidate.hash) throw new Error("launcher SHA-256 mismatch");
+    chmodSync(file, 0o755);
+    linkSync(launcher, backup);
+    if (!regular(backup) || await digest(backup) !== current) throw new Error("launcher changed during update");
+    await activate(() => {
+      if (!sameFile(launcher, backup)) throw new Error("launcher changed during update");
+      renameSync(file, launcher);
+      switched = true;
+    });
+  } catch (error) {
+    if (switched) renameSync(backup, launcher);
+    throw error;
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }

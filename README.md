@@ -73,6 +73,8 @@ cli-remote init worker --host devbox
 
 工作机通过 SSH 绑定中心机，按中心机指定的版本安装本机架构的 Codex 执行包。缺少文件时优先从官方源下载（Lite 走 GitHub Releases，Codex 走 npm），失败后通过 SSH 从中心机获取。已校验的缓存可直接复用。
 
+在中心机运行 `cli-remote update` 选择版本，工作机可运行同一命令立即同步，也可等下次启动 ACP 时同步。两端的[默认启动器](docs/distribution.md#启动器与生效版本)随生效版本一起切换。
+
 终端会显示下载进度条、速度和已传输大小。已知文件大小时还会显示百分比和预计剩余时间。连续两秒没有收到数据时，进度条会显示等待时长。运行 `cli-remote update` 时，即使命中缓存也会显示更新步骤。设置 `CLI_REMOTE_PROGRESS=0` 可关闭进度条。
 
 只用 Claude Code、Grok Build 或 DSH 时，在第二条命令末尾加 `--lazy`，首次启动 Codex 时再安装。工作机禁止访问公网时，设置 `CLI_REMOTE_DOWNLOAD=ssh`。
@@ -111,7 +113,7 @@ cli-remote init worker --host devbox
 
 ## 中心机会话历史
 
-可选的 [History Web](history-web/README.md) 在中心机单独运行，按工作机、项目和 Paseo 工作区只读浏览已匹配的会话。仅监听本机回环地址，可通过 SSH 本地转发访问。组件独立于 Lite，工作机不安装 Web 服务。两端从 v0.2.4 起可通过已有守护连接自动登记会话元数据。旧版和历史记录支持手动补录。
+可选的 [History Web](history-web/README.md) 在中心机单独运行，按工作机、项目和 Paseo 工作区只读浏览已匹配的会话。仅监听本机回环地址，可通过 SSH 本地转发访问。Web 独立打包。中心机已安装标准用户服务时，`cli-remote update` 会一并更新 Web。工作机不下载 Web 包。两端从 v0.2.4 起可通过已有守护连接自动登记会话元数据。旧版和历史记录支持手动补录。
 
 ## Paseo 插件
 

@@ -72,4 +72,11 @@ install -d -m 700 "$HOME/.cli-remote/history-web"
 
 ## 验证与分发
 
-在本目录执行 `npm test`。可运行 `npm pack` 生成独立源码包，在中心机解压后运行。与 cli-remote 的签名 Lite 分开管理，此预览包没有加入正式签名发布或自动升级。不会改变中心机和工作机的版本选择。
+在本目录执行 `npm test`。首次安装可运行 `npm pack` 生成独立源码包。在中心机将包内 `package/` 的内容解压到 `~/.local/share/cli-remote/history-web/`。标准用户服务位于 `~/.config/systemd/user/cli-remote-history-web.service`，使用上述目录的 `main.mjs serve`。手动从源码启动的实例由用户自行更新。
+
+带有 Web 签名摘要的发行版支持在中心机运行 `cli-remote update` 一并更新已安装的标准服务。无需另装 npm 依赖，Node.js 仍由中心机维护。首次升级将原程序目录保存在同级 `history-web-releases/original`，随后用符号链接指向校验通过的版本。更新不会改写用户服务、端口、访问配置、索引或自动登记目录。
+
+- 内容未变时保持当前进程。内容变更后仅重启正在运行的服务，校验新进程及回环首页。令牌模式的用户在重启后需重新运行 `node main.mjs link`。免令牌模式仍使用原地址。
+- 新版启动器检查失败会中止本次激活。若新服务启动失败，会切回原程序并尝试恢复服务。修复后可重试同一命令。
+- `cli-remote update --rollback` 同时切回上一份清单指定的 Web。回到没有 Web 摘要的旧清单时，使用首次升级前保存的程序。回滚只切换程序，保留数据。
+- 首次从旧启动器升级的顺序及离线镜像要求见[发行与更新](../docs/distribution.md)。
