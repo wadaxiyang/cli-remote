@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { quote } from "../../src/wire";
 import { client, connections, entry, memberEnv } from "./client";
 import { daemonControl, requestReload } from "./daemon";
+import { historyFixture } from "./history";
 import { loopback } from "./loopback";
 
 for (const backend of ["grok", "dsh"] as const)
@@ -39,8 +40,9 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
 `, { mode: 0o700 });
     if (real) ssh = await loopback(dir, center, path);
     expect(daemonControl(center, path, "install").success).toBe(true);
-    const env = { CLI_REMOTE_DOWNLOAD: "ssh", HOME: work, PATH: path, SIDE: "worker", FAKE_HOST_HOME: center,
+    const env = { PASEO_WORKSPACE_ID: "test-workspace", CLI_REMOTE_DOWNLOAD: "ssh", HOME: work, PATH: path, SIDE: "worker", FAKE_HOST_HOME: center,
       CLI_REMOTE_HOST: real ? "127.0.0.1" : "fakehost", CLI_REMOTE_SSH: ssh?.ssh ?? join(import.meta.dir, "fakessh") };
+    const history = historyFixture(center, work, env.CLI_REMOTE_HOST, work);
     if (backend === "dsh") {
       const probe = () => Bun.spawnSync([...entry, "dsh", "doctor"], { cwd: work, env, timeout: 25000 });
       writeFileSync(join(center, "bad-profile"), "");
@@ -65,6 +67,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     };
     const params = { cwd: work, _meta: { yoloMode: true }, mcpServers: [{ name: "test", command: process.execPath,
       args: ["--no-env-file", join(import.meta.dir, "worker-mcp.ts")], env: [{ name: "FIXTURE_ID", value: "only-on-worker" }] }] };
+    history.empty();
     const first = await open(work, true, ["--mode", "manual"]);
     expect((await first.call("session/list", { cwd: work })).sessions).toEqual([]);
     const { sessionId, configOptions } = await first.call("session/new", params);
@@ -88,6 +91,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     process.kill(dropped, "SIGTERM");
     expect((await running).stopReason).toBe("end_turn");
     expect(Number(readFileSync(pid, "utf8"))).not.toBe(dropped);
+    history.check(backend, sessionId, 1);
     expect(first.events).toContain("session/update");
     expect(first.events.filter(e => e === "session/request_permission")).toHaveLength(4);
     expect(readFileSync(join(work, "output.txt"), "utf8")).toBe("hello");
@@ -111,6 +115,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     expect((await next.call("session/load", { ...params, sessionId })).configOptions.at(-1).currentValue).toBe("manual");
     if (backend === "dsh") expect(next.messages).toEqual(["run", "complete", "inspect"]);
     expect((await next.call("session/prompt", prompt("run"))).stopReason).toBe("cancelled");
+    history.check(backend, sessionId, 2);
     expect(counts().at(-1)).toEqual([0, 0, 0, 0]);
     expect(readFileSync(join(center, "roles"), "utf8")).toBe("101");
     expect(existsSync(join(work, "output.txt"))).toBe(false);

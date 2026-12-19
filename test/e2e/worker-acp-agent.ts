@@ -15,7 +15,7 @@ function request(method: string, params: object) {
   });
 }
 const dsh = process.argv[2] === "dsh";
-const uid = process.argv[2] + "-session" + (existsSync(process.env.HOME + "/second") ? "-second" : "");
+const uid = "00000000-0000-4000-8000-0000000000" + (dsh ? "1" : "2") + (existsSync(process.env.HOME + "/second") ? "2" : "1");
 let auto = false;
 const choice = (provider: string) => ({ group: provider, name: provider, options: [
   { value: JSON.stringify([provider, "deepseek-flash"]), name: "Flash" },

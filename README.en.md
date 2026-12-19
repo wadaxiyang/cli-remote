@@ -107,6 +107,10 @@ Run `cli-remote status` on either machine. A worker shows its configured SSH des
 
 Workers do not run a background service. A worker can stay registered after it disconnects. Last contact alone does not establish whether a worker is online.
 
+## Center history
+
+Run [History Web](history-web/README.md) separately on the center to browse matched sessions by worker, project and Paseo workspace. The read-only service listens on loopback and supports local SSH forwarding. It ships separately from Lite and requires no web server on workers. With v0.2.4 or later on both machines, workers register session metadata over the existing daemon connection. Older builds and past sessions support manual import.
+
 ## Paseo plugin
 
 Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions. Choose **Paseo 插件** on the worker menu to check, enable, install or update the plugin, or run the following commands.

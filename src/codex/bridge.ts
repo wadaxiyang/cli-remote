@@ -37,7 +37,7 @@ export class Bridge {
 
   constructor(
     private sessions: Sessions,
-    private channel: { url: string; token: string; publish?: (servers: Record<string, any>) => object },
+    private channel: { url: string; token: string; registerSession?: (id: string) => void; publish?: (servers: Record<string, any>) => object },
     private remote: Send,
     private client: Send,
     private fail: (e: Error) => void,
@@ -183,6 +183,7 @@ export class Bridge {
           return this.fail(new Error("wrong resumed thread"));
         }
         this.active.add(thread.id);
+        this.channel.registerSession?.(thread.id);
       }
     }
     if (method === "turn/started" && p.turn?.id) this.turns.add(p.turn.id);

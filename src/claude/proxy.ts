@@ -97,7 +97,7 @@ function withEditDefaults<T>(toolName: string, input: T): T {
 }
 
 /** Rewrites the stream between the SDK and the remote claude, both ways. */
-export function rewriter(s: Session, stash?: ToolStash) {
+export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) => void) {
   let ready = false, turns = 0;
   const controls = new Set<string>(), approvals = new Set<string>(), background = new Set<string>();
   const idle = () => ready && !turns && !controls.size && !approvals.size && !background.size && !hasRunningCommands();
@@ -328,6 +328,10 @@ export function rewriter(s: Session, stash?: ToolStash) {
       case "stream_event":
         return text;
       case "system":
+        if (m.subtype === "init" && m.session_id && register) {
+          register(m.session_id);
+          register = undefined;
+        }
         if (m.subtype === "background_tasks_changed") {
           background.clear();
           for (const task of m.tasks) background.add(task.task_id);
@@ -444,7 +448,7 @@ export function rewriter(s: Session, stash?: ToolStash) {
 
 /** Wraps the ssh process so the SDK reads and writes through the rewriter. */
 export function proxy(child: SpawnLike, s: Session, stash?: ToolStash): SpawnedProcess {
-  const { outbound, inbound, idle, activity } = rewriter(s, stash), stdin = new PassThrough(), stdout = new PassThrough();
+  const { outbound, inbound, idle, activity } = rewriter(s, stash, child.registerSession), stdin = new PassThrough(), stdout = new PassThrough();
   child.drainWhenIdle?.(idle, () => child.kill("SIGTERM"), activity);
   const sample = child.drainWhenIdle ? undefined : directActivity(activity);
   const toClaude = child.sendLine ?? ((line: string) => { if (child.stdin!.writable) child.stdin!.write(`${line}\n`); });

@@ -1,0 +1,12 @@
+{
+  "name": "cli-remote-history-web",
+  "private": true,
+  "type": "module",
+  "version": "0.2.0",
+  "files": ["*.mjs", "worker.sh", "public/", "README.md", "LICENSE"],
+  "engines": { "node": ">=22.15.0" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node main.mjs serve"
+  }
+}

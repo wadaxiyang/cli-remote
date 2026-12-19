@@ -10,6 +10,7 @@ import { ask } from "../../src/daemon";
 import { encodeMsg, PROTOCOL, quote, readLine } from "../../src/wire";
 import { nativeFixture } from "./claude-native";
 import { linuxFixture } from "../claude/linux-fixture";
+import { historyFixture } from "./history";
 import { loopback } from "./loopback";
 import { daemonControl, requestReload } from "./daemon";
 import { binary, client, connections, entry, memberEnv } from "./client";
@@ -110,7 +111,7 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:${server.port}
 export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
 exec ${quote(cli)} "$@"
 `, { mode: 0o700 });
-    const env = { CLI_REMOTE_DOWNLOAD: "ssh", PATH: binary ? "/usr/bin:/bin" : process.env.PATH, HOME: home, SHELL: "/bin/bash",
+    const env = { PASEO_WORKSPACE_ID: "test-workspace", CLI_REMOTE_DOWNLOAD: "ssh", PATH: binary ? "/usr/bin:/bin" : process.env.PATH, HOME: home, SHELL: "/bin/bash",
       ...(shared ? memberEnv : {}), WORKER_TEST_MARKER: marker, CLI_REMOTE_HOST: target, CLI_REMOTE_SSH: ssh, ...(shared ? {} : { CLI_REMOTE_DAEMON: "off" }) };
     if (process.env.CLI_REMOTE_TEST_SSH === "1") {
       daemon = await loopback(dir, host, process.env.PATH!);
@@ -134,6 +135,7 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       const install = daemonControl(host, env.PATH!, "install");
       expect(install.exitCode, install.stderr.toString()).toBe(0);
     }
+    const history = external ? historyFixture(host, home, target, work) : undefined;
     const doctor = Bun.spawnSync([...entry, "claude", "doctor"], {
       cwd: work, env,
     });
@@ -158,6 +160,7 @@ exec ${env.CLI_REMOTE_SSH} "$@"
     expect(doctor.stdout.toString()).toContain("remote claude: " + expected);
     expect(doctor.stdout.toString()).toContain(shared ? "transport: cli-remoted" : "transport: direct SSH");
     native?.expire();
+    history?.empty();
     let sessionId: string;
     const acp = client("cc", work, env, true, shared ? ["--mode", "acceptEdits"] : []);
     try {
@@ -175,6 +178,7 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       const result = await acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "write worker.txt" }] });
       expect(result.stopReason).toBe("end_turn");
       expect(connections(work, env)).toMatchObject([{ backend: "cc", state: "connected", transport: shared ? "daemon" : "ssh" }]);
+      history?.check("cc", sessionId, 1);
       expect(calls).toBe(3);
       if (shared) expect(team[0]).toEqual([true, false]);
       expect(rules[0]).toEqual([1, Number(shared), 0, 0]);
@@ -277,6 +281,7 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       expect(list.sessions.map((s: any) => s.sessionId)).toContain(sessionId);
       await resumed.call("session/load", { sessionId, cwd: work, mcpServers: [] });
       await resumed.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "write denied.txt" }] });
+      history?.check("cc", sessionId, 2);
       if (shared) expect(team[3]).toEqual([true, false]);
       expect(rules[3]).toEqual([1, Number(shared), 1, 0]);
       expect(resumed.events).toContain("session/request_permission");

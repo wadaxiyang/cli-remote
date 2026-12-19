@@ -186,7 +186,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       else requireGrok(init, center);
       const version = dsh ? link.version : init._meta?.agentVersion;
       checkVersion(backend, parseVersion(version));
-      return { agent, init, version, port: link.ports.mcp };
+      return { agent, init, version, port: link.ports.mcp, registerSession: link.registerSession };
     }
     const primary = await connect(relay, signal);
     const { init, version } = primary;
@@ -282,6 +282,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         }
         live.set(id, session);
         session.ready = true;
+        if (!doctor) peer.registerSession(id);
         return { sessionId: id, configOptions };
       } catch (error) {
         extra?.abort();

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
 import { workspaceId } from "../../src/platform";
+import { historyFixture } from "./history";
 import { loopback } from "./loopback";
 
 const root = join(import.meta.dir, "../..");
@@ -146,6 +147,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       writeFileSync(wrapper, `#!/bin/sh\necho $$ > ${quote(pidFile)}\nexec ${env.CLI_REMOTE_SSH} "$@"\n`, { mode: 0o700 });
       env.CLI_REMOTE_SSH = wrapper;
     }
+    const archive = reconnect ? historyFixture(host, home, env.CLI_REMOTE_HOST, work) : undefined;
     const args = ["codex", "doctor", reconnect ? "--daemon" : "--direct"];
     if (binary) {
       mkdirSync(join(host, ".config/cli-remote"), { recursive: true });
@@ -207,6 +209,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       }
     }
     expect(inputs).toBeEmpty();
+    archive?.empty();
     let sessionId = "";
     for (const approve of [true, false]) {
       const acp = client("codex", work, reconnect ? { ...env, ...leadEnv } : env, approve);
@@ -229,6 +232,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
         }
         await acp.call("session/set_mode", { sessionId, modeId: "workspace-write" });
         const r = await acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "make a patch" }] });
+        archive?.check("codex", sessionId, approve ? 1 : 2);
         expect(reconnect ? duringTurn?.links : connections(work, env)).toMatchObject([{
           agentId: "codex-agent", workspaceId: "test-workspace", backend: "codex",
           transport: reconnect ? "daemon" : "ssh", state: "connected", reconnects: approve && reconnect ? 1 : 0,

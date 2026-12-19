@@ -27,5 +27,6 @@ jobs:
       - run: bun scripts/check-protocols.ts
       - run: bash scripts/test-claude-baseline.sh
       - run: bun test
+      - run: npm test --prefix history-web
       - working-directory: paseo-plugin
         run: npm ci && npm run typecheck && npm test

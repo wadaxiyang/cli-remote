@@ -163,6 +163,7 @@ export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, f
   const stdin = new PassThrough(), stdout = new PassThrough();
   return new Promise<{
     stdin: Writable; stdout: Readable; drainWhenIdle: DrainWhenIdle; canDrain: () => boolean;
+    registerSession: (id: string) => void;
     ports: Ports; cwd?: string; version?: string; autoReview?: boolean; reviewSecret: string;
   }>((resolve, reject) => {
     function stop(error: Error) {
@@ -178,6 +179,7 @@ export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, f
         if (!msg.ports?.mcp || (local.exec && !msg.ports.exec)) return stop(new Error("missing relay port"));
         resolve({
           stdin, stdout, drainWhenIdle: remote.drainWhenIdle, canDrain: remote.canDrain,
+          registerSession: remote.registerSession,
           reviewSecret: reviewSecret(key), ports: msg.ports, cwd: msg.cwd, version: msg.version, autoReview: msg.autoReview,
         });
       }

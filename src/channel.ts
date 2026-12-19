@@ -3,6 +3,8 @@ import { linkMetrics, linkState, type Activity } from "./connections";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { realpathSync } from "node:fs";
+import { paseoView } from "./history-registration";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { boundWorker } from "./registry";
 import { createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, quote, REMOTE_PATH, type ServerMsg, type SpawnSpec } from "./wire";
@@ -10,6 +12,7 @@ import { createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, 
 type Listener = (event: "exit" | "error", listener: (...args: any[]) => void) => unknown;
 export type DrainWhenIdle = (idle: () => boolean, close: () => void, activity?: () => Activity) => void;
 export type SpawnLike = {
+  registerSession?: (id: string) => void;
   drainWhenIdle?: DrainWhenIdle;
   stdin: Writable | null; stdout: Readable | null;
   readonly killed: boolean; readonly exitCode: number | null; readonly signalCode?: NodeJS.Signals | null;
@@ -30,7 +33,7 @@ const killIfAlive = (p: ChildProcess | undefined, sig: NodeJS.Signals = "SIGTERM
 const killSoon = (p: ChildProcess, ms: number) => setTimeout(() => killIfAlive(p), ms).unref();
 
 /** Reconnecting NDJSON channel to the remote `cli-remoted attach` door with bidirectional sequence resume. */
-export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: DrainWhenIdle; canDrain: () => boolean } {
+export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: DrainWhenIdle; canDrain: () => boolean; registerSession: (id: string) => void } {
   const id = randomUUID();
   const attachKey = opts.spawn.claude ? randomUUID() : undefined;
   const steal = opts.steal ?? (Bun.env.CLI_REMOTE_STEAL === "1" || Bun.env.CLI_REMOTE_STEAL === "true");
@@ -38,9 +41,26 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   const stdin = new PassThrough(), stdout = new PassThrough(), events = new EventEmitter();
   const track = opts.workerHost && !opts.secondary;
   const inQueue = new Map<number, string>();
+  // Optional control frames have their own acknowledgements. They cannot advance
+  // the input cursor or block replay, draining, or closing the vendor channel.
+  const history = new Map<string, string>();
+  let historyWorker: string | undefined, indexing = false;
   let lastOut = 0, nextIn = 0, attempt = 0, connectedOnce = false, attempted = false, ready = false, finished = false, killed = false;
   let exitCode: number | null = null, signalCode: NodeJS.Signals | null = null, chunkOut = "";
   let child: ChildProcess | undefined, reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  const sendHistory = (line: string) => {
+    if (ready && indexing && child?.stdin?.writable && !child.stdin.write(line)) child.stdin.once("drain", flushInput);
+  };
+  const registerSession = (id: string) => {
+    if (!indexing || finished || history.has(id) || history.size >= 128) return;
+    try {
+      const cwd = realpathSync(process.cwd());
+      const entry = { id, cwd, view: paseoView(cwd, process.env.PASEO_WORKSPACE_ID) };
+      const line = encodeMsg({ type: "history", entry });
+      history.set(id, line);
+      sendHistory(line);
+    } catch { /* Optional local metadata. */ }
+  };
   let sink = {
     line: (l: string) => { chunkOut += `${l}\n`; },
     flush: () => {
@@ -180,7 +200,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     const resumed = connectedOnce;
     proc.stdin!.on("error", () => {});
     proc.stderr!.on("data", (chunk: Buffer) => process.stderr.write(chunk));
-    let worker;
+    let worker: ReturnType<typeof boundWorker>;
     try { worker = opts.workerHost ? boundWorker(opts.workerHost) : undefined; }
     catch { console.error("cli-remote: worker identity unavailable"); }
     proc.stdin!.write(encodeMsg({ type: "hello", attachKey, replay: true, centerId: process.env.CLI_REMOTE_CENTER_ID, drain: true, clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
@@ -220,6 +240,9 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
           handshaked = connectedOnce = true;
           parser.setMaxBytes(dataMaxBytes);
           if (!ack(m.in)) return reject("invalid daemon input cursor", 1);
+          if (!resumed) historyWorker = worker?.id;
+          indexing = m.history === true && !!worker && worker.id === historyWorker &&
+            !!process.env.CLI_REMOTE_CENTER_ID && process.env.CLI_REMOTE_HISTORY !== "off";
           return;
         }
         if (m.type === "replayed") {
@@ -232,11 +255,13 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
           sent = acknowledged;
           if (track && (resumed || opts.spawn.argv[0] === "claude")) linkState("connected");
           flushInput();
+          if (indexing) for (const line of history.values()) sendHistory(line);
           return;
         }
         const msg = m as ServerMsg;
         if (!ready && msg.type !== "out" && msg.type !== "stderr") return reject("missing daemon replay confirmation", 1);
         if (msg.type === "drain") return requestDrain();
+        if (msg.type === "history_ack") { history.delete(msg.id); return; }
         if (msg.type === "out") {
           if (msg.seq !== lastOut + 1 || typeof msg.line !== "string") return reject("gap in daemon output", 1);
           lastOut = msg.seq;
@@ -277,7 +302,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   else { opts.signal?.addEventListener("abort", onAbort, { once: true }); connect(); }
 
   return {
-    stdin, stdout,
+    stdin, stdout, registerSession,
     get killed() { return killed; }, get exitCode() { return exitCode; }, get signalCode() { return signalCode; },
     kill: (signal) => stop(signal),
     canDrain,

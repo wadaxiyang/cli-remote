@@ -10,6 +10,7 @@ import { versionService } from "./compatibility";
 import { backends } from "./backends";
 import { logEvent } from "./logs";
 import { registerWorker } from "./registry";
+import { historyEnabled, registerHistory, type HistoryTarget } from "./history-registration";
 import { home, nodeId, selfCmd } from "./platform";
 import {
   CATALOG_MAX_BYTES, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, readLine,
@@ -98,6 +99,7 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 };
 
 type Instance = {
+  history?: HistoryTarget;
   attachKey?: string;
   drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
@@ -202,7 +204,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
     const cwd = isAbsolute(spec.cwd) ? spec.cwd : join(home, spec.cwd);
     const backend = spec.argv[0] === "claude" ? "cc" : spec.argv[0] === "cli-remoted"
       ? backends.find(name => spec.argv[1] === name + "-relay") : undefined;
-    let child: ChildProcess;
+    let child: ChildProcess, writer: string | undefined;
     try {
       const args = spec.argv.slice(1);
       const base = serviceEnv(spec.env);
@@ -226,12 +228,14 @@ export async function serve(dir = daemonDir()): Promise<void> {
         env = backend ? agentEnv(backend, base) : { ...base, PATH: join(home, ".local/bin") + ":" + base.PATH };
       }
       if (!spec.claude) mkdirSync(cwd, { recursive: true });
-      const writer = backend === "cc" ? sessionArgs(args).writer : undefined;
+      writer = backend === "cc" ? sessionArgs(args).writer : undefined;
       const launch = writer ? lockedLaunch(home, writer, command, args) : { command, args };
       child = spawn(launch.command, launch.args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: !!spec.claude });
     } catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
 
     const inst: Instance = {
+      history: backend && (backend !== "cc" || (spec.claude && writer))
+        ? { backend, cwd, claude: spec.claude, writer } : undefined,
       id, cwd, child, attachKey: spec.claude ? attachKey : undefined, started: Date.now(), outSeq: 0, baseSeq: 0, inSeq: 0, bytes: 0,
       state: "detached", exitCode: null, signalCode: null, exitDelivered: false, stderrPending: "",
     };
@@ -295,6 +299,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   server.on("connection", (socket) => {
     socket.on("error", () => {});
     let attached: Instance | undefined;
+    let historyCenter: string | undefined;
     let querying = false;
     const endJson = (obj: object, cb?: () => void) => { parser.stop(); socket.end(`${JSON.stringify(obj)}\n`, cb); };
     const fail = (code: "gone" | "busy" | "refused", message: string) => endJson({ type: "error", code, message });
@@ -306,6 +311,13 @@ export async function serve(dir = daemonDir()): Promise<void> {
       if (attached) {
         const msg = req as ClientMsg;
         if (msg.type === "close") return void stopInstance(attached);
+        if (msg.type === "history") {
+          if (historyCenter && attached.history && attached.workerId && !attached.replaying &&
+              registerHistory(dir, historyCenter, attached.workerId, attached.history, msg.entry)) {
+            send(socket, { type: "history_ack", id: msg.entry.id });
+          }
+          return;
+        }
         if (msg.type === "activity" && ["idle", "running", "approval"].includes(msg.value)) {
           attached.activity = msg.value;
           return;
@@ -406,7 +418,10 @@ export async function serve(dir = daemonDir()): Promise<void> {
       // Attribution is informational only. Never change ownership or replay
       // semantics based on worker-supplied metadata.
       if (req.worker && (!inst.workerId || inst.workerId === req.worker.id)) {
-        try { inst.workerId = registerWorker(req.worker); }
+        try {
+          inst.workerId = registerWorker(req.worker);
+          if (inst.history && req.centerId && historyEnabled(dir)) historyCenter = req.centerId;
+        }
         catch { console.error("cli-remoted: could not record worker"); }
       }
       logEvent("channel", "attached");
@@ -466,7 +481,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
         socket.resume();
         if (socket.readableEnded) socket.end();
       };
-      send(socket, { type: "ok", protocol: PROTOCOL, in: inst.inSeq });
+      send(socket, { type: "ok", protocol: PROTOCOL, in: inst.inSeq, history: historyCenter ? true : undefined });
       pump();
     };
 

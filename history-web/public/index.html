@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>会话历史 · cli-remote</title>
+  <link rel="stylesheet" href="/style.css" />
+  <script type="module" src="/app.js"></script>
+  <body>
+    <div id="gate" hidden>
+      <form id="login">
+        <b>cli-remote</b>
+        <h1>会话历史</h1>
+        <p>在中心机运行 <code>node history-web/main.mjs link</code>，打开返回的完整链接，或粘贴访问密钥。</p>
+        <input
+          type="password"
+          required
+          id="secret"
+          autocomplete="off"
+          aria-label="访问密钥"
+          placeholder="访问密钥"
+        /><button>打开档案</button>
+        <p id="error" role="alert"></p>
+      </form>
+    </div>
+    <div id="shell" hidden>
+      <aside id="nav">
+        <div class="brand"><span>›_</span>cli-remote</div>
+        <nav id="tree" aria-label="按工作机、项目和工作区筛选"></nav>
+        <footer><i></i> 中心机 · 只读访问<button id="lock">锁定</button></footer>
+      </aside>
+      <main>
+        <header>
+          <button id="menu" aria-label="工作机导航">☰</button><b>会话档案</b><span> / </span
+          ><span id="crumb"></span><button id="refresh">↻　刷新列表</button>
+        </header>
+        <section>
+          <h1 id="heading"></h1>
+          <p id="subtitle"></p>
+          <div id="metrics"></div>
+          <div class="toolbar">
+            <label class="search"
+              ><svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+              >
+                <circle cx="10" cy="10" r="7" />
+                <path d="M15 15l6 6" /></svg
+              ><input id="search" type="search" placeholder="搜索标题、目录或会话 ID" aria-label="搜索"
+            /></label>
+            <select id="backend" aria-label="按后端筛选">
+              <option value="">全部后端</option>
+              <option value="cc">Claude Code</option>
+              <option value="codex">Codex</option>
+              <option value="grok">Grok Build</option>
+              <option value="dsh">DeepSeek</option>
+            </select>
+            <select id="order" aria-label="排序">
+              <option value="new">最近更新</option>
+              <option value="old">最早更新</option>
+            </select>
+          </div>
+          <div class="grid">
+            <div class="row labels">
+              <span>会话 / 模型</span><span>项目 / 工作区</span><span>工作机</span><span>更新时间</span
+              ><span></span>
+            </div>
+            <div id="rows"></div>
+          </div>
+          <div class="bottom">
+            <span id="count" aria-live="polite"></span
+            ><span id="pages"
+              ><button id="prev">‹</button><span id="page"></span><button id="next">›</button></span
+            >
+          </div>
+          <p id="note"></p>
+        </section>
+      </main>
+    </div>
+    <dialog id="reader">
+      <div class="drawer">
+        <div class="top"><b>会话详情</b><button id="close" aria-label="关闭">×</button></div>
+        <div id="detail"></div>
+        <article id="messages"></article>
+      </div>
+    </dialog>
+  </body>
+</html>

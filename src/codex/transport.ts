@@ -10,6 +10,7 @@ import { codexBinary, codexEnv } from "../distribution/runtime";
 import { codexSsh } from "../ssh";
 
 export type Channel = {
+  registerSession?: (id: string) => void;
   ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout"> & { drainWhenIdle?: import("../channel").DrainWhenIdle };
   url: string; token: string; publish: (servers: Record<string, any>) => object;
 };
@@ -65,7 +66,7 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
     const { connectRelay } = await import("../relay");
     const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port }, signal, fail);
     return {
-      ssh, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,
+      ssh, registerSession: ssh.registerSession, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,
       publish: servers => mcp.publish(servers, ssh.ports.mcp),
     };
   }
