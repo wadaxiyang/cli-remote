@@ -47,7 +47,9 @@ const group = (items, key) => {
   }
   return map;
 };
-let token = location.hash.slice(1);
+const direct = document.body.hasAttribute("data-loopback");
+$("lock").hidden = direct;
+let token = direct ? "" : location.hash.slice(1);
 history.replaceState(null, "", "/");
 let sessions = [],
   workers = [],
@@ -85,7 +87,7 @@ function lock(reason = "") {
 }
 async function api(path, signal) {
   const response = await fetch("/api/" + path, {
-    headers: { Authorization: "Bearer " + token },
+    headers: direct ? {} : { Authorization: "Bearer " + token },
     cache: "no-store",
     signal,
   });
@@ -304,7 +306,14 @@ async function refresh() {
     }
     render();
   } catch {
-    if (epoch === id) lock("无法读取索引，请检查服务和 SSH 转发。");
+    if (epoch === id) {
+      const message = "无法读取索引，请检查服务和 SSH 转发。";
+      if (!direct) lock(message);
+      else {
+        $("shell").hidden = false;
+        $("subtitle").textContent = message;
+      }
+    }
   } finally {
     $("refresh").disabled = false;
   }
@@ -347,9 +356,9 @@ for (const id of ["search", "backend", "order"])
     render();
   };
 function updateList() {
-  if (token && !document.hidden && !$("reader").open && !$("refresh").disabled) refresh();
+  if ((direct || token) && !document.hidden && !$("reader").open && !$("refresh").disabled) refresh();
 }
 setInterval(updateList, 30000);
 document.addEventListener("visibilitychange", updateList);
-if (token) refresh();
+if (direct || token) refresh();
 else lock();
