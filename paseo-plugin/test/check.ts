@@ -354,6 +354,8 @@ for (const backend of backends)
       versions: [PROVIDER_PROTOCOL_VERSION],
     });
     try {
+      // A workspace without a directory must never inherit the daemon's cwd.
+      await assert.rejects(open(connection, "", "no-directory"), /project directory/);
       await open(connection, a, "a");
       c.host = "second";
       await open(connection, b, "b");

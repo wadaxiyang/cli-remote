@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { quote } from "../../src/wire";
 import { client } from "./client";
 import { daemonControl } from "./daemon";
+import { loopback } from "./loopback";
 
 // Exercise the actual Cordis stack, including the official classifier, with
 // both LLM streams replaced in a disposable profile. No account required.
@@ -13,6 +14,7 @@ test.skipIf(!bin)("DSH experimental Auto reviews, escalates and switches off wit
   const dir = mkdtempSync(join(tmpdir(), "dsh-review-"));
   const center = join(dir, "center"), work = join(dir, "worker"), path = process.env.PATH!;
   let peer: ReturnType<typeof client> | undefined;
+  let ssh: Awaited<ReturnType<typeof loopback>> | undefined;
   try {
     mkdirSync(join(center, ".local/bin"), { recursive: true });
     mkdirSync(work);
@@ -43,9 +45,12 @@ test.skipIf(!bin)("DSH experimental Auto reviews, escalates and switches off wit
 export DSH_HOME="$HOME/dsh"
 exec ${quote(bin!)} "$@" --patch ${quote(join(dir, "mock.yml"))}
 `, { mode: 0o700 });
+    if (process.env.CLI_REMOTE_TEST_SSH === "1") ssh = await loopback(dir, center, path);
     expect(daemonControl(center, path, "install").success).toBeTrue();
-    peer = client("dsh", work, { HOME: work, PATH: path, SIDE: "worker", FAKE_HOST_HOME: center,
-      CLI_REMOTE_HOST: "fakehost", CLI_REMOTE_SSH: join(import.meta.dir, "fakessh") }, false, ["--mode", "auto"]);
+    const connect = () => client("dsh", work, { HOME: work, PATH: path, SIDE: "worker", FAKE_HOST_HOME: center,
+      CLI_REMOTE_HOST: ssh ? "127.0.0.1" : "fakehost", CLI_REMOTE_SSH: ssh?.ssh ?? join(import.meta.dir, "fakessh") },
+      false, ["--mode", "auto"]);
+    peer = connect();
     await peer.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
     const { sessionId, configOptions } = await peer.call("session/new", { cwd: work, mcpServers: [] });
     const mode = configOptions.find((o: any) => o.category === "mode");
@@ -61,10 +66,18 @@ exec ${quote(bin!)} "$@" --patch ${quote(join(dir, "mock.yml"))}
     await peer.call("session/set_config_option", { sessionId, configId: "mode", value: "accept-edits" });
     await turn();
     expect(readFileSync(join(work, "result5"), "utf8")).toBe("checked");
+    await peer.close();
+    peer = connect();
+    await peer.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+    const resumed = await peer.call("session/resume", { sessionId, cwd: work, mcpServers: [] });
+    expect(resumed.configOptions.find((o: any) => o.category === "mode").currentValue).toBe("accept-edits");
+    expect(peer.messages).toEqual([]);
+    expect(existsSync(join(center, "result1"))).toBeFalse();
     expect(readFileSync(join(center, "dsh/reviews"), "utf8")).toBe("11");
   } finally {
     try { await peer?.close(); } finally {
       daemonControl(center, path, "stop");
+      await ssh?.stop();
       rmSync(dir, { force: true, recursive: true });
     }
   }

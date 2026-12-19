@@ -35,7 +35,7 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 ## 订阅额度
 
-`src/usage/` 和 `paseo-plugin/server/usage.ts` 由本仓库维护。Claude Agent SDK 0.3.347 的用量方法仍为实验接口。升级时核对 `get_usage` 的 `skip_behaviors`、`rate_limits` 与模型周额度。Codex CLI 0.177.4 使用 App Server 的 `account/rateLimits/read`，按 `windowDurationMins` 识别周期。Paseo SDK 0.21.3 的 `registerUsageSource` 支持按后端注册，`fetch` 没有显式刷新参数。插件在成功读取后的缓存期内再次收到获取请求时，会要求中心机刷新。
+`src/usage/` 和 `paseo-plugin/server/usage.ts` 由本仓库维护。Claude Agent SDK 0.3.347 的用量方法仍为实验接口。升级时核对 `get_usage` 的 `skip_behaviors`、`rate_limits` 与模型周额度。Codex CLI 0.178.0 使用 App Server 的 `account/rateLimits/read`，按 `windowDurationMins` 识别周期。Paseo SDK 0.21.3 的 `registerUsageSource` 支持按后端注册，`fetch` 没有显式刷新参数。插件在成功读取后的缓存期内再次收到获取请求时，会要求中心机刷新。
 
 `test/e2e/usage.test.ts` 使用模拟厂商 CLI，验证守护进程、缓存、失败隔离、只返回周额度和同时返回两个周期。另以隔离的未登录环境检查 Claude Code 2.1.340 和 Codex CLI 0.177.4 的返回，以真实 Paseo Daemon 和模拟额度验证 `paseo usage` 和刷新。另以真实 Claude 和 Codex 订阅验证双周期及单周额度，并使用 Paseo Daemon 验证三家用量展示。
 
@@ -45,7 +45,7 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 [官方 ACP](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/acp/acp) 使用 `deepseek-account`。工作机与 Grok 共用 `src/worker-acp/server.ts`。升级时核对插件名、合并配置、模型值中的账号标识和 `session/resume`，再按[验证记录](dsh.md)测试实际执行位置。Paseo 使用与其他后端同一来源的 [DeepSeek 图标](https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/deepseek.svg)，保留 MIT 许可并添加 Remote 箭头。
 
-DSH 0.3.0-rc.2 通过 Cordis 插件挂载官方实验性审查。升级时核对 `permissionPresets`、`tools/pre-execute` 顺序、MCP 工具名和参数。用 `CLI_REMOTE_TEST_DSH=/absolute/path/to/dsh bun test test/e2e/dsh-review.test.ts` 运行真实 ACP 和本地模拟模型，指定的启动器需要在隔离 HOME 下可执行。已在 Linux x64 验证源码和编译版，并用真实 Paseo SDK、编译版和 DSH 在模拟 SSH 下验证检索、导入、文本回放及权限切换。
+DSH 0.3.0-rc.2 和 0.3.0-rc.4 通过 Cordis 插件挂载官方实验性审查。升级时核对 `permissionPresets`、`tools/pre-execute` 顺序、MCP 工具名和参数。用 `CLI_REMOTE_TEST_DSH=/absolute/path/to/dsh bun test test/e2e/dsh-review.test.ts` 运行真实 ACP 和本地模拟模型，指定的启动器需要在隔离 HOME 下可执行。已在 Linux x64 验证源码和编译版，并用真实 Paseo SDK、编译版和 DSH 在模拟 SSH 下验证检索、导入、文本回放及权限切换。
 
 ## Grok Build
 
@@ -138,3 +138,19 @@ Claude Code 验证基线从 2.1.347 前移到 [2.1.348](https://github.com/anthr
 ### CLI 更新进度
 
 `update` 由启动器执行。核对 [v0.2.0](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.0/release.json) 和 [v0.2.1](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.1/release.json) 清单的 Ed25519 签名和版本后，将 Linux x64、ARM64 的未压缩摘要加入旧启动器清单。这两个版本均可传递签名清单。Linux x64 使用临时签名构建验证直接命令、管理首页、管道和缓存命中，另以 OpenSSH 回环验证同步和 Paseo 逐行输出。ARM64 仅交叉编译。
+
+### CLI v0.2.6 与 Paseo 插件 v1.2.2 · 2026-12-19
+
+- [cc-remote](https://github.com/AkaraChen/cc-remote/commit/95f5d792534bdbe20a57794645a95394b81adff2) 和 [Grok Build 源码快照](https://github.com/xai-org/grok-build/commit/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8) 与各自的 main 相同，无新增提交要移植。
+- [Claude Code 2.1.353](https://github.com/anthropics/claude-code/releases/tag/v2.1.353) 搭配 [Claude ACP 0.118.1](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.118.1)。保留查询转换、工具与审批、模型显示和思考强度补丁。v1 代码偏移 11 行，原补丁可直接应用。适配器精确要求 Agent SDK 0.3.347 和 ACP SDK 2.15.0。托管升级与回滚测试从当前推荐基线派生样例版本，避免样例被防降级检查拒绝。
+- [Codex ACP 2.16.1](https://github.com/agentclientprotocol/codex-acp/releases/tag/v2.16.1) 与 [Codex CLI 0.178.0](https://github.com/openai/codex/releases/tag/rust-v0.178.0) 一同升级。复核工作区沙箱配置、初始模式、审批命令和恢复。所查 11 个实验 Schema 的顶层字段和必填项未变，Exec Server 参数检查通过。适配器要求 `^0.178.0`。试装 Codex 0.179.0 与 Agent SDK 0.3.353 时，锁文件分别保留适配器下的 0.178.0 和 0.3.347，因此暂缓这两项。
+- Grok 的[公开稳定渠道](https://x.ai/cli/stable)从 1.0.112 更新至 1.0.116，`cli.grok.public` 用于托管安装。Linux x64 公开版通过空 HOME 下的初始化、工作目录、HTTP MCP、恢复和工具钩子能力检查。未登录时新建会话返回需要认证。保留统一版 2.0.21 的双机验证记录，公开版仍需登录验收。
+- [DSH rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) 与 rc.2 的 ACP、ACP App、账号服务和实验性审查包仅 package.json 不同。rc.4 复用现有 Cordis 适配器。默认 ACP 配置未启用电脑操作。因 Web 的电脑操作插件名不带 `tool-` 前缀，额外检查合并配置中的官方桌面插件。未验证版本继续使用工作机规则。
+- [Paseo SDK 0.22.0](https://github.com/getpaseo/paseo/releases/tag/v0.22.0) 保留命令式 ACP 接口。列举会话时仍未向启动进程传入目录，继续通过工作机 `sessions` 返回原生句柄。保留最低版本 0.21.5 与现有人民币余额表示。插件回归覆盖无目录时浏览模型、拒绝空目录启动、工作区隔离、配置更新和导入。
+
+#### v0.2.6 验证范围
+
+- Linux x64 使用 Bun 1.4.5 通过冻结安装、依赖与类型检查、Codex 协议检查。常规测试和 OpenSSH 回环各通过 195 项，Claude 专项 96 项，临时签名独立版 22 项，History Web 12 项。插件通过 `npm ci`、类型检查和 78 项测试。重新扫描未发现满足当前适配器约束的其他升级组合。
+- 四个 x64 目标 CLI 均通过托管安装探测。另以 Node.js 24.24.0 和 `scripts/catalog.ts prepare` 制作 DSH 包，解包后使用真实 DSH、模拟模型和回环 SSH 验证工作机写入、官方审查放行与转人工拒绝、模式切换和重启后的 `session/resume`。恢复保留已选权限，不重复回放。执行中断线续跑由模拟 Grok、DSH 与真实 Codex 配合模拟模型验证。
+- Linux x64、ARM64 的 Codex 执行包均通过锁文件摘要校验。Lite 已交叉编译到 ARM64，未做 ARM64 原生运行。本轮未用真实订阅请求模型，未做双机和 Paseo 桌面、移动端验收。
+- Ubuntu 24.04 x64 上复现 Codex 0.177.4、0.178.0 的 `RTM_NEWADDR: Operation not permitted` 并验证失败诊断。安装系统 `bubblewrap` 0.9.0-1ubuntu0.3 并加载 Ubuntu 的 `bwrap-userns-restrict` 后，两版均通过只读、项目内写入、项目外测试目录拒写及回环网络隔离检查。全局 AppArmor 用户命名空间限制保持开启。0.178.0 另通过模拟 SSH 和 OpenSSH 回环的 `doctor`、审批、恢复及受限 Shell 测试，见[验证记录](codex.md#验证记录和后续工作)。

@@ -54,7 +54,9 @@ cli-remote usage grok --refresh
 
 工作机仅列出在相同中心机、工作机标识和项目下创建的会话 ID、标题和活动时间。恢复走 `session/load`，由 Grok 回放历史。请重新提供客户端 MCP 配置。当前不提供跨工作机导入、删除或斜杠命令。SSH 短暂中断时，共用的守护通道按消息序号恢复。若任一端进程退出，只能尝试历史恢复。
 
-验证基线为 Linux x64 的 Grok Build 2.0.21 和 ACP SDK 2.14.0。[官方源码快照](https://github.com/xai-org/grok-build/tree/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8) 中的反向 MCP 能力在该安装版本返回关闭，实际采用标准 HTTP MCP。升级时应重新检查 `initialize`、`_x.ai/hooks/run`、工具名、审批与加载行为。
+v0.2.6 使用 ACP SDK 2.15.0，托管安装选用[公开稳定渠道](https://x.ai/cli/stable)的 1.0.116。该公开版已在 Linux x64 上通过 ACP 初始化、工作目录、恢复能力、HTTP MCP 与阻断式工具钩子检查，登录后的实际调用尚待验收。统一版的 `grok --version` 会另列 `public` 版本，托管升级按该值比较。
+
+下列真实会话和双机验证使用 Grok Build 统一版 2.0.21。[官方源码快照](https://github.com/xai-org/grok-build/tree/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8) 中的反向 MCP 能力在该安装版本返回关闭，实际采用标准 HTTP MCP。升级时应重新检查 `initialize`、`_x.ai/hooks/run`、工具名、审批与加载行为。
 
 - 官方 Auto 在本机使用真实 Grok 2.0.21、模拟 SSH 和隔离工作目录验证。读取工作机随机标记无需二次确认，切换到手动后拒绝读取会取消该轮。未验证真实双机上的模型审查用量。
 - 真实双机验证覆盖工作机独有文件读取、`pwd`、写入比对、重启后加载和拒绝写入。中心机与工作机之间使用测试专用的 SSH 隧道。

@@ -4,7 +4,7 @@ Run Codex, Claude Code, Grok Build or DeepSeek Harness with the login on your ce
 
 ## Install on the worker
 
-Use Paseo 0.21.5 or later. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
+Use Paseo 0.21.5 or later. Plugin 1.2.2 was tested with the Paseo 0.22.0 SDK. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
 
 On the machine running the Paseo daemon, bind the worker to your center. Skip this step if it is already bound.
 
@@ -24,7 +24,7 @@ For a local checkout, use `paseo plugin install "$PWD/paseo-plugin"` from the re
 
 ## Use
 
-Connect to the worker in Paseo. Open a project there and select **Claude Code (Remote)**, **Codex (Remote)**, **Grok Build (Remote)** or **DeepSeek Harness (Remote)**. Each session launches a separate ACP process in that project's directory.
+Connect to the worker in Paseo. Open a project there and select **Claude Code (Remote)**, **Codex (Remote)**, **Grok Build (Remote)** or **DeepSeek Harness (Remote)**. Each session launches a separate ACP process in that project's directory. The plugin requires an absolute worker directory even in a standalone workspace. If Paseo supplies no directory, select a project before starting the session.
 
 You can browse remote models before selecting a project. Pick a model to see its supported thinking levels. The first lookup connects to the center and may install the worker runtime on a lazy Codex setup. Discovery uses an isolated session without sending a prompt. If a model rejects selection, it is skipped.
 
@@ -93,7 +93,7 @@ To change just one connected Codex agent, open **Session connection**. If the sa
 
 ## Usage and balances
 
-Open **Usage → DeepSeek Harness (Remote)** to view the center account’s recharge and bonus balances. You can also run `cli-remote usage dsh --refresh`. Balance support requires CLI 0.1.10 and plugin 1.1.5 or later. Select the pin beside **Total (CNY)** or **Total (USD)** once on each device. Totals combine recharge and bonus amounts within each currency. Paseo 0.21.5 has no native yuan unit, so each credit represents one yuan. The sidebar displays just the number for CNY and may abbreviate large amounts. Balances do not trigger percentage alerts.
+Open **Usage → DeepSeek Harness (Remote)** to view the center account’s recharge and bonus balances. You can also run `cli-remote usage dsh --refresh`. Balance support requires CLI 0.1.10 and plugin 1.1.5 or later. Select the pin beside **Total (CNY)** or **Total (USD)** once on each device. Totals combine recharge and bonus amounts within each currency. The Paseo 0.22.0 SDK has no native yuan unit, so each credit represents one yuan. The sidebar displays just the number for CNY and may abbreviate large amounts. Balances do not trigger percentage alerts.
 
 Open Paseo’s **Usage** or run `paseo usage` to check limits for Claude, Codex and Grok. Paseo controls how percentages appear. The plugin’s sidebar panel and dashboard do not poll for usage. The center may report a weekly limit alone, both a five-hour and a weekly limit, or additional model limits. Workers sharing the same center login see the same quota.
 
@@ -113,7 +113,7 @@ Only the official login status and sign-in expiry are used. The check makes no m
 
 ## Permissions and import
 
-Choose a default for each provider in plugin settings. Change individual sessions with Paseo’s mode picker. Claude and Codex use upstream modes. Starting with plugin 1.1.8, new Grok and DSH sessions default to Auto. Saved choices take precedence. Grok and DSH imports restore the last saved mode, including Full access. Older sessions without a recorded mode use Auto. Update both ends to CLI 0.1.11 or later before updating the plugin. Grok uses native Auto review and asks for confirmation when the worker cannot verify Auto mode for a call. Reviews may consume additional tokens. DSH 0.3.0-rc.2 uses experimental upstream review with additional model tokens. Full access allows worker commands and external MCP tools without confirmation.
+Choose a default for each provider in plugin settings. Change individual sessions with Paseo’s mode picker. Claude and Codex use upstream modes. Starting with plugin 1.1.8, new Grok and DSH sessions default to Auto. Saved choices take precedence. Grok and DSH imports restore the last saved mode, including Full access. Older sessions without a recorded mode use Auto. Update both ends to CLI 0.1.11 or later before updating the plugin. Grok uses native Auto review and asks for confirmation when the worker cannot verify Auto mode for a call. Reviews may consume additional tokens. DSH 0.3.0-rc.2 and 0.3.0-rc.4 support experimental upstream review, which consumes additional model tokens. For rc.4, update both ends to cli-remote 0.2.6 or later. Other DSH versions use worker rules. Full access allows worker commands and external MCP tools without confirmation.
 
 Use **Import session** in a workspace or **Show all** for other projects on this worker. Listing uses `cli-remote sessions --json` locally. For older projects, run `cli-remote sessions` in the original directory once to register its path. Reopening requires the same center, worker identity and project.
 

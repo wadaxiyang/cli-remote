@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cli } from "../../src/compatibility";
 import { quote } from "../../src/wire";
 import { client, connections, entry, memberEnv } from "./client";
 import { daemonControl, requestReload } from "./daemon";
@@ -26,7 +27,7 @@ test(backend + " uses worker MCP, guards center tools, scopes history, forwards 
     writeFileSync(join(work, "marker"), "worker-data");
     writeFileSync(join(center, ".local/bin", backend), `#!/bin/sh
 if [ "${backend}" = dsh ]; then
-  if [ "$1" = --version ]; then echo "0.3.0-rc.2"; exit 0; fi
+  if [ "$1" = --version ]; then echo "${cli.dsh.tested}"; exit 0; fi
   [ "$1 $2 $3" = "--profile acp --patch" ] || exit 1
   if [ "$5" = --dump-config ]; then
     sed -e '/^- insert:/d' -e 's/^    - id:/- id:/' -e 's/^      name:/  name:/' "$4"
@@ -52,7 +53,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       rmSync(join(center, "bad-profile"));
       const result = probe();
       expect(result.success).toBeTrue();
-      expect(result.stdout.toString()).toContain("remote: DeepSeek Harness 0.3.0-rc.2");
+      expect(result.stdout.toString()).toContain("remote: DeepSeek Harness " + cli.dsh.tested);
     }
     const pid = join(dir, "ssh.pid");
     const wrapper = join(dir, "transport");
@@ -62,6 +63,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       await peer?.close();
       peer = client(backend, root, { ...env, ...memberEnv }, approve, args);
       const init = await peer.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      expect(init.agentInfo.version).toBe(backend === "dsh" ? cli.dsh.tested : cli.grok.public);
       expect(init.agentCapabilities._meta.cliRemoteSessionPolicy).toBe(1);
       return peer;
     };

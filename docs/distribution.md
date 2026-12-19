@@ -80,7 +80,7 @@ cli-remote codex doctor
 - `cli-remote update` 还会显示当前步骤。命中缓存或已是最新版时，只显示步骤，不会虚报下载量。传输达到 100% 后还需校验、解包和激活。
 - 更新命令的标准错误重定向到管道或文件时，进度条按行输出，不使用终端控制符。其他命令在重定向时默认不显示进度。设置 `CLI_REMOTE_PROGRESS=0` 关闭进度，或设置 `CLI_REMOTE_PROGRESS=1` 在管道中使用 Paseo 可解析的逐行格式。
 - HTTP 下载中断且未通过 SSH 完成时，下次尝试用 Range 续传。服务器忽略 Range 时重新下载。SSH 回退从头传输，校验失败的文件不会激活。
-- B 校验执行包后通过 Bun 解压到临时目录，保留 Codex 的原生资源布局。安装位置为 `~/.local/share/cli-remote/runtimes/codex/<平台>/<版本>/`。新会话启动时校验主要程序，损坏时重新获取。Linux x64 的 0.177.4 压缩包约 150 MiB，解包后约 401 MiB。升级会保留旧目录。设置 `--lazy` 的工作机只使用 Claude 时不会下载这些文件。
+- B 校验执行包后通过 Bun 解压到临时目录，保留 Codex 的原生资源布局。安装位置为 `~/.local/share/cli-remote/runtimes/codex/<平台>/<版本>/`。新会话启动时校验主要程序，损坏时重新获取。Linux x64 的 0.178.0 压缩包约 153 MiB，解包后约 408 MiB。升级会保留旧目录。设置 `--lazy` 的工作机只使用 Claude 时不会下载这些文件。
 - A 的厂商 CLI 和登录凭据不随这些包下发。更新不替换 A 自行安装的厂商 CLI。升级前请检查其与锁定版本的兼容性。缓存和会话是不同的目录，清理时不要删除使用中的版本或会话数据。
 
 ## 中心机托管安装
@@ -202,6 +202,10 @@ B 在初始化、执行 `cli-remote update` 或启动新的 ACP 时通过 SSH �
 工作机的 `doctor` 和各后端的 `doctor` 检查当前安装，不下载、修复或切换版本。Codex 执行包尚未安装时会给出提示，汇总诊断显示警告，执行器、沙箱和完全访问均标记为未测试。执行包损坏时诊断失败。启动 Codex 可安装或修复，再运行诊断。
 
 执行包已安装时，Linux 上的 `codex doctor` 先验证传输、执行器注册和账号，再用同一个原生程序运行 `codex sandbox -- /bin/echo cli-remote-ok`。不请求模型。系统缺少 `bwrap` 时 Codex 可以使用随包携带的版本。若系统拒绝用户命名空间或网络初始化，请管理员检查 AppArmor、内核或容器策略。诊断会区分缺失组件和疑似权限限制。默认情况下沙箱失败返回非零状态。
+
+在 Ubuntu 24.04 工作机上，若出现 `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`，可运行 `sudo journalctl -k --since '5 minutes ago' | grep unprivileged_userns` 核对失败时刻的 AppArmor 记录。若确认由此限制引起，请管理员按 [Codex 官方指南](https://learn.chatgpt.com/docs/sandboxing#prerequisites) 安装系统版 `bubblewrap`，检查并加载 Ubuntu 提供的 `bwrap-userns-restrict` 规则。该规则适用于所有使用 `/usr/bin/bwrap` 的程序，子进程仍受限。保留全局用户命名空间限制，无需授予宿主机网络管理权限。
+
+以工作机用户运行 `/usr/bin/bwrap --unshare-user --unshare-net --ro-bind / / /bin/true`，确认退出码为 0。再运行 `cli-remote codex doctor`，确认输出 `worker sandbox: ok`。若前者通过而后者仍失败，请检查启动客户端或 Paseo Daemon 的环境能否从 `PATH` 找到系统版 `bwrap`。
 
 完全访问预检通过 App Server 的 `configRequirements/read` 核对受管策略，并在工作机直接运行固定的 `/bin/echo`。预检不调用模型，也不执行项目命令。显式选择 [完全访问](usage.md#codex-权限) 后仍会测试沙箱，沙箱失败只产生警告。无法确认完全访问、执行器注册失败或其他必要检查失败时，诊断仍会返回非零状态。程序不会自动提权、修改系统策略或关闭沙箱。Claude 可独立使用。
 

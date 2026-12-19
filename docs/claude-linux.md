@@ -43,7 +43,7 @@ sh scripts/test-claude-linux.sh "$PWD/launcher"
 **B · 官方系统安装** 使用 `~/.local/bin/claude` 最终指向的官方原生程序。用批准的实际版本替换示例。不要指向二次封装脚本。
 
 ```sh
-cli-remote runtime init cc --system-version 2.1.348
+cli-remote runtime init cc --system-version 2.1.353
 ```
 
 **C · 中心机托管** 通过签名推荐安装。已托管时只需第二条。

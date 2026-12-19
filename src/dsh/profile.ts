@@ -27,7 +27,10 @@ function restricted(entries: Entry[]) {
   return byId.size === entries.length && acp?.provider === config.provider && acp.model === config.model &&
     disabled.every(id => byId.get(id)?.disabled === true) &&
     entries.every(e => {
-      if (e.disabled === true || (!e.id.startsWith("tool-") && !e.name?.startsWith("@deepseek-ai/dsh-tool-"))) return true;
+      if (e.disabled === true) return true;
+      // The Web profile's desktop plugins do not use the tool- prefix.
+      if (e.name?.startsWith("@deepseek-ai/dsh-cua") || e.name === "@deepseek-ai/dsh-computer-use") return false;
+      if (!e.id.startsWith("tool-") && !e.name?.startsWith("@deepseek-ai/dsh-tool-")) return true;
       return !!e.name?.startsWith("@deepseek-ai/dsh-") && allowed.has(e.name.slice("@deepseek-ai/dsh-".length));
     });
 }
@@ -42,7 +45,7 @@ export async function prepare(cwd = process.cwd(), env: NodeJS.ProcessEnv = proc
     // This DSH distribution ships Auto Review but does not include it in
     // the ACP profile. Unknown versions keep the worker rules until verified.
     const adapter = join(cwd, "cli-remote-review.mjs");
-    const enable = version === "0.3.0-rc.2";
+    const enable = version === "0.3.0-rc.2" || version === "0.3.0-rc.4";
     if (enable) atomicWrite(adapter, review);
     const extra = enable ? [{ insert: [
       { id: "auto-review", name: "@deepseek-ai/dsh-experimental-auto-review" },

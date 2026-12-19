@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
 import baseline from "../compatibility.json";
+import historyWeb from "../history-web/package.json";
 import pkg from "../package.json";
 import plugin from "../paseo-plugin/paseo-plugin.json";
 import pluginPackage from "../paseo-plugin/package.json";
@@ -16,6 +17,7 @@ const { cli, bundled, sources, paseo } = baseline;
 
 test("CLI stays on 0.x.x and the independently versioned Paseo plugin stays on 1.x.x", () => {
   expect(pkg.version).toMatch(/^0\.\d+\.\d+$/);
+  expect(historyWeb.version).toBe(pkg.version);
   expect(pluginPackage.version).toMatch(/^1\.\d+\.\d+$/);
   expect(pluginLock.version).toBe(pluginPackage.version);
   expect(pluginLock.packages[""].version).toBe(pluginPackage.version);
@@ -30,6 +32,9 @@ test("release dependencies and Claude patch track the compatibility manifest", (
   const acp = "@agentclientprotocol/claude-agent-acp";
   expect(Object.keys(pkg.patchedDependencies)).toContain(acp + "@" + pkg.dependencies[acp]);
   expect(plugin.requirements.paseo).toBe(">=" + paseo.minimum);
+  const pluginSdk = candidate["@getpaseo/plugin"] ?? paseo.tested;
+  expect(pluginPackage.devDependencies["@getpaseo/plugin"]).toBe(pluginSdk);
+  expect(pluginLock.packages["node_modules/@getpaseo/plugin"].version).toBe(pluginSdk);
 });
 
 test("classify a known mismatch independently from failed probes and untested versions", () => {

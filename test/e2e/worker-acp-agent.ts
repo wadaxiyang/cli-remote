@@ -2,6 +2,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import baseline from "../../compatibility.json";
 import type { Frame } from "../../src/wire";
 
 const send = (frame: Frame) => console.log(JSON.stringify({ jsonrpc: "2.0", ...frame }));
@@ -37,7 +38,7 @@ async function handle(frame: Frame) {
     if (dsh) return send({ id, result: { protocolVersion: 1, agentCapabilities: {
       sessionCapabilities: { resume: {}, list: {} }, mcpCapabilities: { http: true },
     } } });
-    return send({ id, result: { protocolVersion: 1, _meta: { currentWorkingDirectory: cwd, agentVersion: "test" },
+    return send({ id, result: { protocolVersion: 1, _meta: { currentWorkingDirectory: cwd, agentVersion: baseline.cli.grok.public },
       agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, _meta: {
         "x.ai/hooks": { blockingEvents: ["pre_tool_use"], decisions: ["deny"] },
       } },

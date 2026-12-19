@@ -3,7 +3,7 @@ import { daemonControl, requestReload } from "./daemon";
 import { binary, client, connections, entry } from "./client";
 import { target } from "../../src/distribution/files";
 import { codexBinary, codexPackage } from "../../src/distribution/runtime";
-import { symlinkSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { symlinkSync, readlinkSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
@@ -81,9 +81,10 @@ for (const reconnect of [false, true]) test(reconnect
         const status = Bun.spawnSync([...entry, "workers", "--json"], { cwd: host, env: { HOME: host, PATH: env.PATH } });
         duringTurn = { workers: JSON.parse(status.stdout.toString()).workers, links: connections(work, env) };
       }
-      const item = id === 6
-        ? { type: "function_call", name: "exec_command", id: "fc_6", call_id: "c6",
-          arguments: JSON.stringify({ cmd: "pwd > full-access-worker.txt" }) }
+      const item = id === 6 || id === 8
+        ? { type: "function_call", name: "exec_command", id: "fc_" + id, call_id: "c" + id,
+          arguments: JSON.stringify({ cmd: id === 6 ? "pwd > full-access-worker.txt"
+            : "readlink /proc/self/ns/net > sandbox-worker.txt" }) }
         : id === 2
         ? { type: "function_call", namespace: "mcp__fixture", name: reconnect ? "delegate" : "identify", id: "fc_2", call_id: "c2",
           arguments: reconnect ? JSON.stringify({ role: "Review", task: "inspect" }) : "{}" }
@@ -230,7 +231,9 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
           expect(list.sessions.map((s: any) => s.sessionId)).toEqual([sessionId]);
           await acp.call("session/load", { ...params, sessionId });
         }
-        await acp.call("session/set_mode", { sessionId, modeId: "workspace-write" });
+        // A workspace-write sandbox can apply this patch without asking.
+        // Require approval for the write even on hosts with working user namespaces.
+        await acp.call("session/set_mode", { sessionId, modeId: "read-only" });
         const r = await acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "make a patch" }] });
         archive?.check("codex", sessionId, approve ? 1 : 2);
         expect(reconnect ? duringTurn?.links : connections(work, env)).toMatchObject([{
@@ -317,6 +320,16 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       await limited.call("session/set_mode", { sessionId, modeId: "agent-full-access" });
       await limited.call("session/set_mode", { sessionId, modeId: "workspace-write" });
       expect(inputs).toHaveLength(before);
+      if (process.platform === "linux" && sandbox) {
+        // Exercise the resumed worker's default network isolation without escalating.
+        const result = await limited.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "record network namespace" }] });
+        expect(result.stopReason).toBe("end_turn");
+        expect(limited.events).not.toContain("session/request_permission");
+        const net = readFileSync(join(work, "sandbox-worker.txt"), "utf8").trim();
+        expect(net).toMatch(/^net:\[\d+\]$/);
+        expect(net).not.toBe(readlinkSync("/proc/self/ns/net"));
+        expect(existsSync(join(host, "sandbox-worker.txt"))).toBeFalse();
+      }
     } finally { await limited.close(); }
     const listing = Bun.spawnSync([...entry, "sessions", "--all", "--backend", "codex", "--json"], { cwd: home, env });
     expect(JSON.parse(listing.stdout.toString()).sessions).toContainEqual(expect.objectContaining({ sessionId, cwd: work }));

@@ -225,7 +225,7 @@ Claude 默认遵循上游，启动参数支持 `cli-remote cc --mode auto`，以
 
 在 Paseo 选择 **Auto review (Grok)** 或运行 `cli-remote grok`。Grok 负责选择审查模型，可能产生额外的 Token 消耗。工作机仍会转交 Grok 的确认请求。[Grok 审批与回退](grok.md#官方自动审查)
 
-DSH 0.3.0-rc.2 的官方审查使用当前账号和模型，可能增加 Token 消耗。审查要求人工确认时交给客户端，技术失败时不执行该调用。未接入官方审查的 DSH 版本使用工作机规则，选择器显示 `Auto (worker rules)`。在项目中运行 `cli-remote dsh doctor` 检查实际通道。所有模式都保留中心机工具限制。工作机规则不提供系统沙箱。
+从 CLI v0.2.6 起，DSH 0.3.0-rc.4 和 0.3.0-rc.2 均支持官方审查。审查使用当前账号和模型，可能增加 Token 消耗。审查要求人工确认时交给客户端，技术失败时不执行该调用。未接入官方审查的 DSH 版本使用工作机规则，选择器显示 `Auto (worker rules)`。在项目中运行 `cli-remote dsh doctor` 检查实际通道。所有模式都保留中心机工具限制。工作机规则不提供系统沙箱。
 
 ### 导入工作机会话
 
@@ -409,8 +409,8 @@ cli-remote cleanup --apply
 | `untested` | 版本未知、Claude Code 偏离实测版本，或其他后端版本不同且尚未完成探测。只警告。 |
 | `incompatible` | 缺少 CLI、版本不满足要求，或必要协议能力未通过检查。 |
 
-- 本版仅以 Claude Code `2.1.348` 为验证基线。其他版本标记为未测试，不承诺向下兼容。工作机检查中心机守护进程能否启动 CLI，并通过 SDK 读取订阅。工具替换、审批和恢复由模拟模型回归测试覆盖。
-- Codex 的中心机 App Server 与工作机 Exec Server 使用同一版本。版本不一致或无法确认时，在发送执行端点之前停止连接。请核对中心机 `cli-remote cli list` 和报告中的 `workerCodex`。升级 cli-remote 不会改动已安装的官方 CLI。
+- 本版仅以 Claude Code `2.1.353` 为验证基线。其他版本标记为未测试，不承诺向下兼容。工作机检查中心机守护进程能否启动 CLI，并通过 SDK 读取订阅。工具替换、审批和恢复由模拟模型回归测试覆盖。
+- Codex 的中心机 App Server 与工作机 Exec Server 都使用 `0.178.0`。版本不一致或无法确认时，在发送执行端点之前停止连接。请核对中心机 `cli-remote cli list` 和报告中的 `workerCodex`。升级 cli-remote 不会改动已安装的官方 CLI。
 - DSH 检查中心机工具配置、账号模型、HTTP MCP、恢复能力和余额接口。中心机未安装 DSH 时，综合诊断给出警告，指定 DSH 诊断会失败。
 - Grok Build 检查 ACP 版本、恢复能力、HTTP MCP、可拒绝的阻塞工具钩子和中心机工作目录。发行渠道与程序内部使用两套版本号，诊断显示运行版本，托管升级按公开版本比较。
 
