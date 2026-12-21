@@ -47,6 +47,8 @@ for (const reconnect of [false, true]) test(reconnect
   let dropped: number | undefined;
   let duringTurn: { workers: unknown[]; links: unknown[] } | undefined;
   const team: boolean[][] = [];
+  const reply = "done\n\n```mermaid\nflowchart LR\nA --> B\n```\n\n[试听](./sample.wav)";
+  const prompts: string[][] = [];
   const inputs: any[] = [];
   let onPrompt: (() => void) | undefined;
   const server = Bun.serve({
@@ -55,6 +57,7 @@ for (const reconnect of [false, true]) test(reconnect
       if (!req.url.endsWith("/responses")) return new Response(null, { status: 404 });
       const body = await req.json() as any;
       const last = body.input.at(-1);
+      prompts.push(JSON.stringify(body).match(/PASEO_(NEW|LOAD)/g) ?? []);
       team.push([JSON.stringify(body).includes("TEAM_LEAD_ONLY"), JSON.stringify(body).includes("worker-only-choice"),
         body.tools.some((t: any) => ["spawn_agent", "spawn_agents_on_csv"].includes(t.name))]);
       if (!inputs.length) initialRules = JSON.stringify(body).split("CODEX_WORKER_RULE").length - 1;
@@ -89,7 +92,7 @@ for (const reconnect of [false, true]) test(reconnect
         ? { type: "function_call", namespace: "mcp__fixture", name: reconnect ? "delegate" : "identify", id: "fc_2", call_id: "c2",
           arguments: reconnect ? JSON.stringify({ role: "Review", task: "inspect" }) : "{}" }
         : last.type === "function_call_output"
-        ? { type: "message", role: "assistant", id: "msg_" + id, content: [{ type: "output_text", text: "done" }] }
+        ? { type: "message", role: "assistant", id: "msg_" + id, content: [{ type: "output_text", text: reply }] }
         : { type: "function_call", name: "exec_command", id: "fc_" + id, call_id: "c" + id,
           arguments: JSON.stringify({ cmd: "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: edit-" + id +
             ".txt\n+created by Codex\n*** End Patch\nPATCH" }) };
@@ -217,11 +220,13 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       try {
         const init = await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
         expect(init.agentCapabilities._meta?.cliRemoteSessionPolicy).toBe(reconnect ? 1 : undefined);
+        expect(init.agentCapabilities._meta?.cliRemoteAppendPrompt).toBe(1);
         expect(init.agentCapabilities.sessionCapabilities.fork).toBeUndefined();
         expect(init.agentCapabilities.sessionCapabilities.rewind).toBeUndefined();
         await expect(acp.call("_session/rewind")).rejects.toThrow("Unsupported session operation");
         expect(init.authMethods).toEqual([]);
-        const params = { cwd: work, mcpServers: [{name: "fixture", command: process.execPath,
+        const params = { cwd: work, ...(!reconnect && { _meta: { cliRemoteAppendPrompt: approve ? "PASEO_NEW" : "PASEO_LOAD" } }),
+          mcpServers: [{name: "fixture", command: process.execPath,
           args: ["--no-env-file", join(import.meta.dir, "worker-mcp.ts")], env: [{name:"FIXTURE_ID", value:"worker-only"}]}] };
         if (approve) {
           sessionId = (await acp.call("session/new", params)).sessionId;
@@ -249,6 +254,8 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
           duringTurn = undefined;
         }
         if (reconnect) expect(team.at(-1)).toEqual([true, false, false]);
+        else expect(prompts.at(-1)).toEqual(approve ? ["PASEO_NEW"] : ["PASEO_NEW", "PASEO_LOAD"]);
+        if (approve) expect(acp.messages.join("")).toContain(reply);
         expect(acp.events).toContain("session/request_permission");
         expect(r.stopReason).toBe(approve ? "end_turn" : "cancelled");
         if (approve && reconnect) {

@@ -38,10 +38,22 @@ export function adapterProcess(command: string, args: string[], env: NodeJS.Proc
         const caps = frame.params?.clientCapabilities ?? frame.params?.capabilities;
         if (caps?.session) delete caps.session.rewind;
       }
+      // Adapt Paseo's metadata to the official adapters' ACP append mode.
+      // A native ACP systemPrompt always takes precedence.
+      const params = frame.params;
+      if ((frame.method === "session/new" || frame.method === "session/load") && params?._meta) {
+        const text = params._meta.cliRemoteAppendPrompt;
+        if (typeof text === "string") {
+          delete params._meta.cliRemoteAppendPrompt;
+          if (text.trim()) params.systemPrompt ??= { mode: "append", content: [{ type: "text", text }] };
+        }
+      }
       handle(frame);
     }, shutdown),
     fromAgent: (handle: (frame: Frame) => void) => frames(adapter.stdout, frame => {
       const caps = frame.result?.agentCapabilities ?? frame.result?.capabilities;
+      if (caps?.sessionCapabilities?.systemPrompt || caps?.session?.systemPrompt)
+        caps._meta = { ...caps._meta, cliRemoteAppendPrompt: 1 };
       if (caps && process.env.CLI_REMOTE_SESSION_POLICY) caps._meta = { ...caps._meta, cliRemoteSessionPolicy: 1 };
       if (caps?.sessionCapabilities) delete caps.sessionCapabilities.rewind;
       if (caps?.session) delete caps.session.rewind;

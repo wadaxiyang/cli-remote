@@ -45,6 +45,7 @@ for (const mode of ["direct SSH", "cli-remoted", "linux runtime"]) test(`Claude 
   let workerShell = false;
   let calls = 0, messages = 0;
   const team: boolean[][] = [];
+  const prompts: string[][] = [];
   const rules: number[][] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0, ...native?.listener,
@@ -61,6 +62,7 @@ for (const mode of ["direct SSH", "cli-remoted", "linux runtime"]) test(`Claude 
       const reply = await native?.parallel(body.messages);
       if (reply) return stream(body.model, undefined, reply);
       const system = JSON.stringify(body.system ?? "");
+      prompts.push(system.match(/PASEO_(NEW|LOAD)/g) ?? []);
       team.push([system.includes("TEAM_MEMBER_ONLY"), body.tools.some((t: any) => ["Agent", "Task", "TeamCreate"].includes(t.name))]);
       rules.push(["COMMON_WORKER_RULE", "CLAUDE_WORKER_RULE", "NEW_WORKER_RULE", "CENTER_ONLY_RULE"]
         .map(rule => system.split(rule).length - 1));
@@ -166,9 +168,11 @@ exec ${env.CLI_REMOTE_SSH} "$@"
     try {
       const init = await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
       expect(init.agentCapabilities?._meta?.cliRemoteSessionPolicy).toBe(shared ? 1 : undefined);
+      expect(init.agentCapabilities?._meta?.cliRemoteAppendPrompt).toBe(1);
       expect(init.agentCapabilities?.sessionCapabilities?.rewind).toBeUndefined();
       await expect(acp.call("session/rewind")).rejects.toThrow("Unsupported session operation");
-      const opened = await acp.call("session/new", { cwd: work, mcpServers: [] });
+      const opened = await acp.call("session/new", { cwd: work, mcpServers: [],
+        ...(!shared && { _meta: { cliRemoteAppendPrompt: "PASEO_NEW" } }) });
       sessionId = opened.sessionId;
       if (shared) {
         expect(opened.configOptions.find((o: any) => o.category === "mode").currentValue).toBe("acceptEdits");
@@ -181,6 +185,7 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       history?.check("cc", sessionId, 1);
       expect(calls).toBe(3);
       if (shared) expect(team[0]).toEqual([true, false]);
+      else expect(prompts[0]).toEqual(["PASEO_NEW"]);
       expect(rules[0]).toEqual([1, Number(shared), 0, 0]);
       expect(workerShell).toBeTrue();
       expect(acp.events).toContain("session/request_permission");
@@ -279,10 +284,12 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       await resumed.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
       const list = await resumed.call("session/list", { cwd: work });
       expect(list.sessions.map((s: any) => s.sessionId)).toContain(sessionId);
-      await resumed.call("session/load", { sessionId, cwd: work, mcpServers: [] });
+      await resumed.call("session/load", { sessionId, cwd: work, mcpServers: [],
+        ...(!shared && { _meta: { cliRemoteAppendPrompt: "PASEO_LOAD" } }) });
       await resumed.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "write denied.txt" }] });
       history?.check("cc", sessionId, 2);
       if (shared) expect(team[3]).toEqual([true, false]);
+      else expect(prompts[3]).toEqual(["PASEO_LOAD"]);
       expect(rules[3]).toEqual([1, Number(shared), 1, 0]);
       expect(resumed.events).toContain("session/request_permission");
       expect(existsSync(join(work, "denied.txt"))).toBeFalse();

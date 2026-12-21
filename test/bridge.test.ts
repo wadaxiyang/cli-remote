@@ -89,6 +89,44 @@ test("resume requires the requested thread and binds every turn", () => {
   expect(failures).toEqual(["wrong resumed thread"]);
 });
 
+test("Paseo prompt updates are scoped to a resumed thread and committed only after completion", () => {
+  const { register, send, receive, remote, sessions } = setup();
+  register();
+  const original = process.env.PASEO_AGENT_ID;
+  process.env.PASEO_AGENT_ID = "fixture";
+  try {
+    for (const id of ["a", "b"]) sessions.record(id, { id });
+    const resume = (threadId: string, developerInstructions?: string) => {
+      send({ id: 1, method: "thread/resume", params: { threadId, developerInstructions } });
+      receive({ id: 1, result: { thread: { id: threadId } } });
+    };
+    const other = { kind: "untrusted", value: "existing context" };
+    const turn = (threadId: string, status = "completed") => {
+      send({ id: 2, method: "turn/start", params: { threadId, additionalContext: { other } } });
+      const turn = { id: "t", status };
+      receive({ id: 2, result: { turn } });
+      receive({ method: "turn/completed", params: { threadId, turn } });
+      return remote.at(-1)?.params?.additionalContext;
+    };
+    resume("a", "first");
+    resume("b");
+    expect(turn("b")).toEqual({ other });
+    expect(sessions.metadata("a")).toEqual({});
+    const updated = { other, paseo_instructions: { kind: "application", value: "first" } };
+    expect(turn("a", "interrupted")).toEqual(updated);
+    expect(sessions.metadata("a")).toEqual({});
+    expect(turn("a")).toEqual(updated);
+    expect(JSON.stringify(sessions.metadata("a"))).not.toContain("first");
+    resume("a", "first");
+    expect(turn("a")).toEqual({ other });
+    resume("a", "changed");
+    expect(turn("a").paseo_instructions.value).toBe("changed");
+  } finally {
+    if (original === undefined) delete process.env.PASEO_AGENT_ID;
+    else process.env.PASEO_AGENT_ID = original;
+  }
+});
+
 test("scope includes host, machine and project, filtering both requests and events", () => {
   const { register, send, receive, remote, client, sessions } = setup();
   register();

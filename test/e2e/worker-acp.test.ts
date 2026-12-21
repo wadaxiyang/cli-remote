@@ -65,6 +65,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       const init = await peer.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
       expect(init.agentInfo.version).toBe(backend === "dsh" ? cli.dsh.tested : cli.grok.public);
       expect(init.agentCapabilities._meta.cliRemoteSessionPolicy).toBe(1);
+      expect(init.agentCapabilities._meta.cliRemoteAppendPrompt).toBe(1);
       return peer;
     };
     const params = { cwd: work, _meta: { yoloMode: true }, mcpServers: [{ name: "test", command: process.execPath,
@@ -72,7 +73,8 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     history.empty();
     const first = await open(work, true, ["--mode", "manual"]);
     expect((await first.call("session/list", { cwd: work })).sessions).toEqual([]);
-    const { sessionId, configOptions } = await first.call("session/new", params);
+    const { sessionId, configOptions } = await first.call("session/new", { ...params,
+      _meta: { ...params._meta, cliRemoteAppendPrompt: "PASEO_NEW" } });
     const mode = configOptions.find((o: any) => o.category === "mode");
     expect(mode.currentValue).toBe("manual");
     expect(mode.options.map((o: any) => o.value)).toEqual(["manual", "accept-edits", "auto", "full-access"]);
@@ -114,12 +116,14 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     expect(Date.parse(item.updatedAt)).toBeGreaterThan(0);
     const listing = Bun.spawnSync([...entry, "sessions", "--all", "--json", "--backend", backend], { env, cwd: other });
     expect(JSON.parse(listing.stdout.toString()).sessions).toEqual([{ ...item, backend }]);
-    expect((await next.call("session/load", { ...params, sessionId })).configOptions.at(-1).currentValue).toBe("manual");
+    expect((await next.call("session/load", { ...params, sessionId,
+      _meta: { cliRemoteAppendPrompt: "PASEO_LOAD" } })).configOptions.at(-1).currentValue).toBe("manual");
     if (backend === "dsh") expect(next.messages).toEqual(["run", "complete", "inspect"]);
     expect((await next.call("session/prompt", prompt("run"))).stopReason).toBe("cancelled");
     history.check(backend, sessionId, 2);
     expect(counts().at(-1)).toEqual([0, 0, 0, 0]);
     expect(readFileSync(join(center, "roles"), "utf8")).toBe("101");
+    expect(readFileSync(join(center, "client-prompts"), "utf8")).toBe("PASEO_NEW\n\nPASEO_LOAD\n");
     expect(existsSync(join(work, "output.txt"))).toBe(false);
     const pending = next.call("session/prompt", prompt("wait"));
     for (let i = 0; i < 100 && !existsSync(join(center, "waiting")); i++) await Bun.sleep(30);

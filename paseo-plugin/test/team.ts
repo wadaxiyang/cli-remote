@@ -91,7 +91,9 @@ test("reject stale settings, unknown profiles, wrong parents and workspace subst
   const session = teamConfig({ ...launch, env: { ...launch.env, ...env } });
   const context = { systemPrompt: session.systemPrompt, agentMetadata: null };
   assert.throws(() => teamSupport.sessionOpen!(context), /Update cli-remote/);
-  teamSupport.sessionOpen!({ ...context, agentMetadata: { cliRemoteSessionPolicy: 1 } });
+  assert.deepEqual(teamSupport.sessionOpen!({ ...context, agentMetadata: {
+    cliRemoteSessionPolicy: 1, cliRemoteAppendPrompt: 1,
+  } }), {});
 });
 
 test("ordinary conversations and history readers retain their original provider behavior", async () => {
@@ -99,6 +101,8 @@ test("ordinary conversations and history readers retain their original provider 
   assert.equal(await openTeam({ ...request, purpose: "history" }, load), undefined);
   await assert.rejects(openTeam({ ...request, provider: "codex" }, load), /provider/);
   assert.equal(teamConfig(launch), launch);
+  assert.deepEqual(teamSupport.sessionOpen!({ systemPrompt: "Prompt", agentMetadata: null }), {});
+  assert.deepEqual(teamSupport.sessionOpen!({ systemPrompt: " ", agentMetadata: { cliRemoteAppendPrompt: 1 } }), {});
 });
 
 test("workspace RPC stores only profile references and creates a lead inside the selected workspace", async () => {

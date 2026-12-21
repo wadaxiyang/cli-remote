@@ -148,9 +148,18 @@ export async function openTeam(request: PluginSessionOpenRequest, load: () => Pr
 const required = "cli-remote/session-policy-v1";
 export const teamSupport: AcpTransformer = {
   sessionOpen({ systemPrompt, agentMetadata }) {
-    if (systemPrompt === required && !(agentMetadata && typeof agentMetadata === "object" &&
-        !Array.isArray(agentMetadata) && agentMetadata.cliRemoteSessionPolicy === 1))
-      throw new Error("Update cli-remote on the worker and center for workspace teams.");
+    const caps = agentMetadata && typeof agentMetadata === "object" && !Array.isArray(agentMetadata)
+      ? agentMetadata : undefined;
+    // Team sessions already include Paseo's prompt in the worker policy.
+    if (systemPrompt === required) {
+      if (caps?.cliRemoteSessionPolicy !== 1)
+        throw new Error("Update cli-remote on the worker and center for workspace teams.");
+      return {};
+    }
+    // runAcpProvider 0.22 exposes the combined prompt here, but only passes
+    // transformer metadata through to session/new and session/load.
+    if (caps?.cliRemoteAppendPrompt === 1 && systemPrompt?.trim())
+      return { metadata: { cliRemoteAppendPrompt: systemPrompt } };
     return {};
   },
 };

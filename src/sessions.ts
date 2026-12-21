@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFileSync, createReadStream, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
@@ -5,6 +6,8 @@ import type { WorkerMode } from "./worker-acp/permissions";
 import { shortTitle } from "./history";
 import { atomicWrite } from "./distribution/files";
 import { workspaceState } from "./platform";
+
+type Metadata = { title?: string; instructionHash?: string; clientPromptHash?: string; mode?: WorkerMode };
 
 // Only a thread created in this workspace can be resumed. The remote
 // thread is authoritative; never import arbitrary IDs from the server list.
@@ -22,23 +25,31 @@ export class Sessions {
     return typeof id === "string" && /^[\w-]+$/.test(id) && lstatSync(join(this.dir, id + ".jsonl"), { throwIfNoEntry: false })?.isFile() === true;
   }
 
-  metadata(id: string): { title?: string; instructionHash?: string; mode?: WorkerMode } {
+  metadata(id: string): Metadata {
     if (!this.owns(id)) return {};
     try { return JSON.parse(readFileSync(join(this.dir, "meta", id + ".json"), "utf8")); }
     catch { return {}; }
   }
 
-  // Persist changes immediately, including switches made after the last turn.
-  saveMode(id: string, mode: WorkerMode) {
-    if (!this.owns(id)) throw new Error("unknown session");
-    atomicWrite(join(this.dir, "meta", id + ".json"), JSON.stringify({ ...this.metadata(id), mode }));
+  // Keep only a fingerprint on the worker. Opening history alone must never
+  // mark a new set of instructions as delivered to the model.
+  promptChange(id: string, text: string | undefined) {
+    if (!text) return;
+    const hash = createHash("sha256").update(text).digest("hex");
+    if (hash !== this.metadata(id).clientPromptHash) return { hash, text };
   }
 
-  finish(id: string, user: string, assistant: string | undefined, hash?: string | null) {
+  saveMetadata(id: string, changes: Pick<Metadata, "mode" | "clientPromptHash">) {
+    if (!this.owns(id)) throw new Error("unknown session");
+    atomicWrite(join(this.dir, "meta", id + ".json"), JSON.stringify({ ...this.metadata(id), ...changes }));
+  }
+
+  finish(id: string, user: string, assistant: string | undefined, hash?: string | null, clientPromptHash?: string) {
     if (!this.owns(id)) throw new Error("unknown session");
     const meta = this.metadata(id);
     if (!meta.title) meta.title = shortTitle(user);
     if (hash !== undefined) meta.instructionHash = hash ?? undefined;
+    if (clientPromptHash) meta.clientPromptHash = clientPromptHash;
     // DSH resumes without history. Keep visible text only. Grok replays its own transcript.
     this.record(id, { updatedAt: new Date().toISOString(), ...(assistant !== undefined && { user, assistant }) });
     atomicWrite(join(this.dir, "meta", id + ".json"), JSON.stringify(meta));

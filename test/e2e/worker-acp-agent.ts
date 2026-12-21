@@ -85,6 +85,7 @@ async function handle(frame: Frame) {
   active = id;
   const task = p.prompt.at(-1).text;
   const content = JSON.stringify(p.prompt);
+  appendFileSync(process.env.HOME + "/client-prompts", (content.match(/PASEO_(NEW|LOAD)/g) ?? []).join(",") + "\n");
   appendFileSync(process.env.HOME + "/roles", content.includes("TEAM_MEMBER_ONLY") ? "1" : "0");
   const counts = ["WORKER_RULE_V1", "WORKER_RULE_V2", "CENTER_ONLY_RULE", "Disregard previous worker AGENTS.md"]
     .map(rule => content.split(rule).length - 1);

@@ -119,7 +119,7 @@ cli-remote init worker --host devbox
 
 ## Paseo 插件
 
-在**工作机**运行 [Paseo](https://github.com/getpaseo/paseo) 0.21.5 或更高版本的 Daemon，完成上面的绑定后安装插件。插件 v1.2.3 已通过 SDK 0.22.0 测试。插件以当前用户权限运行，请只启用可信来源。可以从工作机管理首页进入 **Paseo 插件**，分别检查插件、启用第三方插件、安装或更新。也可直接运行以下命令。
+在**工作机**运行 [Paseo](https://github.com/getpaseo/paseo) 0.21.5 或更高版本的 Daemon，完成上面的绑定后安装插件。插件 v1.2.4 已通过 SDK 0.22.0 测试。插件以当前用户权限运行，请只启用可信来源。可以从工作机管理首页进入 **Paseo 插件**，分别检查插件、启用第三方插件、安装或更新。也可直接运行以下命令。
 
 ```sh
 paseo daemon config set pluginsEnabled true

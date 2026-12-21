@@ -139,6 +139,18 @@ Claude Code 验证基线从 2.1.347 前移到 [2.1.348](https://github.com/anthr
 
 `update` 由启动器执行。核对 [v0.2.0](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.0/release.json) 和 [v0.2.1](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.1/release.json) 清单的 Ed25519 签名和版本后，将 Linux x64、ARM64 的未压缩摘要加入旧启动器清单。这两个版本均可传递签名清单。Linux x64 使用临时签名构建验证直接命令、管理首页、管道和缓存命中，另以 OpenSSH 回环验证同步和 Paseo 逐行输出。ARM64 仅交叉编译。
 
+### Paseo 0.22.0 会话指令
+
+[Paseo Provider](https://github.com/getpaseo/paseo/blob/v0.22.0/packages/server/src/server/agent/plugin-provider.ts#L2354-L2358) 将预设、Daemon 和其他插件的追加指令合并为 `systemPrompt`。[SDK 的 ACP 启动流程](https://github.com/getpaseo/paseo/blob/v0.22.0/packages/plugin/src/server/acp-internal/connection.ts) 将其交给 `sessionOpen`，新建和恢复请求只携带转换器返回的扩展元数据。普通会话协商 `_meta.cliRemoteAppendPrompt` 后按会话转交。上游直接传递 ACP `systemPrompt` 后应复核并移除重复转换。编排会话已将合并指令写入角色策略。
+
+Codex 和 Claude 使用官方 ACP `append` 模式。Codex CLI 0.178.0 接收 `thread/resume.developerInstructions` 后，模拟模型的首轮请求仍只有历史开发者消息。普通 Paseo 会话在指令变化时通过 `turn/start.additionalContext` 补充当前指令，保留历史和其他来源的上下文。Grok 和 DSH 在首轮工作机上下文中附加变化的指令。工作机使用按会话保存的摘要去重，读取历史或取消不确认更新。
+
+已通过 Codex 协议检查、桥接测试和四个后端的模拟 SSH 与 OpenSSH 回环测试。Codex 和 Claude 检查模拟模型收到的请求，Grok 和 DSH 检查模拟 ACP 收到的首轮上下文。插件测试使用真实 SDK 和模拟 ACP，验证跨分块的 Markdown 和音频链接进入聊天记录。
+
+另在两台 Linux 主机上通过真实 SSH 验证 Codex Remote。隔离的 Paseo Daemon 0.21.5 加载 GenUI 0.3.3，Codex CLI 0.178.0 连接模拟模型。CLI 0.2.6 与插件 1.2.2 会传递 `render_ui` 工具定义，但缺少 GenUI 自动追加的组件说明。将 `/genui` 生成的说明作为用户消息发送后，模拟模型能收到说明。本次修改后，新建会话和重启 Daemon 后恢复会话的模型请求中各有一份说明。
+
+GenUI 从聊天记录中解析并编译了柱状图、Mermaid 结构图和带音频引用的 `Transcript`。单独调用 GenUI 音频加载器，指定测试工作目录后，解码得到的 WAV 与原文件一致。未验证真实模型主动生成组件、客户端绘制和音频播放。
+
 ### Paseo 0.22.0 工作区派工兼容性
 
 对照本地安装的 `@getpaseo/server@0.22.0` 中的 `loopback-agent-endpoint.js`、`agent/runtime-mcp-config.js` 和 `agent/tools/paseo-tools.js`。0.22 使用回环地址上的 `/_internal/mcp/agents`，创建附属成员时使用 `subscribe`，旧的 `notifyOnFinish` 会被严格参数校验拒绝。插件依据受认证的管理路径预先选定通知字段，旧路径 `/mcp/agents` 保留原参数。两种路径的别名都从编排配置移除。验证见[冲突指令与单层派工复测](plan-orchestration.md#冲突指令与单层派工复测)。

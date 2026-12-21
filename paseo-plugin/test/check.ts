@@ -148,7 +148,19 @@ if (args[0] === "status") {
     const {id,method,params} = JSON.parse(line);
     if (id === undefined) return;
     let result = {};
-    if (method === "initialize") result = {protocolVersion:1,agentCapabilities:{loadSession:true,sessionCapabilities:{list:{}}}};
+    if (method === "initialize") result = {protocolVersion:1,agentCapabilities:{loadSession:true,sessionCapabilities:{list:{}},
+      ...(process.env.PROMPT_TEST ? {_meta:{cliRemoteAppendPrompt:1}} : {})}};
+    if (process.env.PROMPT_TEST && (method === "session/new" || method === "session/load")) {
+      const expected = method === "session/load" ? "Reload instructions" : "Profile\\n\\nPlugin instructions";
+      if (params._meta?.cliRemoteAppendPrompt !== expected || process.env.CLI_REMOTE_SESSION_POLICY) process.exit(3);
+    }
+    if (method === "session/prompt") {
+      for (const text of ["\`\`\`mer", "maid\\nA --> B\\n\`\`\`\\n", "[音频](./demo.wav)"]) {
+        console.log(JSON.stringify({jsonrpc:"2.0",method:"session/update",params:{sessionId:params.sessionId,
+          update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}}));
+      }
+      result={stopReason:"end_turn"};
+    }
     if (method === "session/load") {
       if(params.sessionId!=="session-1" || params.cwd!==process.cwd()) process.exit(2);
       for(const [sessionUpdate,text] of [["user_message_chunk","Question"],["agent_message_chunk","Answer"]]) {
@@ -380,6 +392,31 @@ for (const backend of backends)
       await connection.close();
     }
   });
+
+test("Paseo passes session instructions on open and reload and preserves streamed Markdown", { timeout: 10000 }, async t => {
+  const { command, dir, cleanup } = fixture();
+  t.after(cleanup);
+  const c = connectionSchema.parse({ command });
+  const connection = await provider("codex", async () => c).connect({
+    launch: { command, args: [], env: { TRACE: join(dir, "trace"), PROMPT_TEST: "yes" } },
+    capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION],
+  });
+  t.after(() => connection.close());
+  const config = { cwd: dir, env: {}, mcpServers: {}, settings: {}, persist: true };
+  await request(connection, { type: "session.open", requestId: "new", sessionId: "new", history: "skip",
+    config: { ...config, systemPrompt: "Profile\n\nPlugin instructions" } });
+  let text = "";
+  const turn = new Promise<void>(resolve => connection.onEvent(event => {
+    if (event.type === "timeline.item" && event.item.type === "assistant_message") text = event.item.text;
+    if (event.type === "session.turn" && event.state === "completed") resolve();
+  }));
+  await connection.send({ type: "session.prompt", sessionId: "new",
+    prompt: { clientMessageId: "message", delivery: "auto", input: { type: "message", content: [{ type: "text", text: "Draw" }] } } });
+  await turn;
+  assert.equal(text, "```mermaid\nA --> B\n```\n[音频](./demo.wav)");
+  await request(connection, { type: "session.open", requestId: "load", sessionId: "load", history: "replay",
+    persistence: { version: 1, data: { sessionId: "session-1" } }, config: { ...config, systemPrompt: "Reload instructions" } });
+});
 
 test("Claude catalogs distinguish global and project scope, modes and edited preferences", async t => {
   const { command, cleanup, dir } = fixture();

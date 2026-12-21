@@ -19,7 +19,8 @@ export class Bridge {
   private init?: Id;
   private reply?: Frame;
   private ready = false;
-  private pending = new Map<Id, { method: string; threadId?: string }>();
+  private pending = new Map<Id, { method: string; threadId?: string; instructions?: string }>();
+  private promptChanges = new Map<string, { hash: string; update?: string }>();
   private verifying = new Map<Id, { frame: Frame; commit: () => boolean }>();
   private active = new Set<string>();
   private turns = new Set<string>();
@@ -107,9 +108,14 @@ export class Bridge {
     if (method === "turn/start") {
       if (!this.active.has(p.threadId)) return reject("thread not loaded");
       p.environments = [this.env];
+      const update = this.promptChanges.get(p.threadId)?.update;
+      if (update) p.additionalContext = { ...p.additionalContext,
+        paseo_instructions: { kind: "application", value: update } };
     }
     if (id != null) {
-      this.pending.set(id, { method, threadId: p.threadId });
+      const instructions = process.env.PASEO_AGENT_ID && !policy && (method === "thread/start" || method === "thread/resume")
+        ? p.developerInstructions : undefined;
+      this.pending.set(id, { method, threadId: p.threadId, instructions });
     }
     this.remote(frame.params ? frame : { ...frame, params: p });
   };
@@ -183,6 +189,13 @@ export class Bridge {
           return this.fail(new Error("wrong resumed thread"));
         }
         this.active.add(thread.id);
+        // Codex 0.178 replays the original developer message on resume.
+        // Send changed instructions as application context on the next turn.
+        const change = this.sessions.promptChange(thread.id, request?.instructions);
+        if (change) this.promptChanges.set(thread.id, {
+          hash: change.hash, update: action === "thread/resume" ? change.text : undefined,
+        });
+        else this.promptChanges.delete(thread.id);
         this.channel.registerSession?.(thread.id);
       }
     }
@@ -190,6 +203,11 @@ export class Bridge {
     if (method === "turn/completed" && p.turn?.id) {
       this.turns.delete(p.turn.id);
       if (this.pending.size) this.completedBeforeReply.add(p.turn.id);
+      const change = this.promptChanges.get(p.threadId);
+      if (change && p.turn.status === "completed") {
+        this.sessions.saveMetadata(p.threadId, { clientPromptHash: change.hash });
+        this.promptChanges.delete(p.threadId);
+      }
     }
     if (method === "serverRequest/resolved") this.requests.delete(p.requestId);
     const threadId = p.threadId ?? p.thread?.id;

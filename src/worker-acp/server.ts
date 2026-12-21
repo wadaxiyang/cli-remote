@@ -37,6 +37,7 @@ function external(server: McpServer, signal: AbortSignal, turn: () => AbortSigna
 
 class Session {
   ready = false;
+  clientInstructions?: string;
   turn?: AbortController;
   get active() { return this.turn && !this.turn.signal.aborted; }
   first = true;
@@ -295,13 +296,15 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         const timeout = setTimeout(() => listed.reject(new Error(name + " did not connect to worker MCP")), 15_000);
         try { await listed.promise; } finally { clearTimeout(timeout); }
         session ??= new Session(id, agent, mode);
+        const prompt = p._meta?.cliRemoteAppendPrompt;
+        if (typeof prompt === "string" && prompt.trim()) session.clientInstructions = prompt;
         const configOptions = configure(session, result?.configOptions ?? []);
         if (dsh && restore && replay) {
           for await (const update of sessions.history(id)) await client?.client.notify("session/update", { sessionId: id, update });
         }
         if (!doctor && !restore) {
           sessions.record(id, { created: new Date().toISOString() });
-          sessions.saveMode(id, mode);
+          sessions.saveMetadata(id, { mode });
         }
         live.set(id, session);
         session.ready = true;
@@ -334,7 +337,8 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
     app.onRequest("initialize", () => ({
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: "cli-remote-" + backend, version: String(version ?? "unknown") },
-      agentCapabilities: { ...(policy && { _meta: { cliRemoteSessionPolicy: 1 } }), loadSession: true, sessionCapabilities: { list: {}, ...(dsh && { resume: {} }) },
+      agentCapabilities: { _meta: { cliRemoteAppendPrompt: 1, ...(policy && { cliRemoteSessionPolicy: 1 }) },
+        loadSession: true, sessionCapabilities: { list: {}, ...(dsh && { resume: {} }) },
         mcpCapabilities: { http: true, sse: true }, promptCapabilities: init.agentCapabilities?.promptCapabilities },
     }));
     app.onRequest("session/new", ({ params }) => open(params));
@@ -362,7 +366,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
           });
         } finally { s.switching = false; }
       }
-      sessions.saveMode(s.id, mode);
+      sessions.saveMetadata(s.id, { mode });
       s.mode = mode;
       return [...s.options, modeOption(s.mode, reviewer)];
     }
@@ -397,6 +401,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       try {
         const prompt = [...params.prompt];
         let changed: string | null | undefined;
+        const clientPrompt = s.first ? sessions.promptChange(s.id, s.clientInstructions) : undefined;
         if (s.first) {
           const { common } = projectInstructions(cwd);
           const previous = sessions.metadata(s.id).instructionHash;
@@ -407,6 +412,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
             context += common ? "\n" + common + "\n" : "There are no current worker project rules.\n";
             changed = hash ?? null;
           }
+          if (clientPrompt) context += "\n" + clientPrompt.text + "\n";
           if (policy) context += "\n" + policy.instructions + "\n";
           prompt.unshift({ type: "text", text: context });
         }
@@ -414,7 +420,8 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         s.first = s.first && reply.stopReason === "cancelled";
         if (reply.stopReason !== "cancelled") {
           const text = params.prompt.map(p => p.type === "text" ? p.text : "").join("\n").trim();
-          try { sessions.finish(s.id, text, dsh ? s.text : undefined, reply.stopReason === "end_turn" ? changed : undefined); }
+          const complete = reply.stopReason === "end_turn";
+          try { sessions.finish(s.id, text, dsh ? s.text : undefined, complete ? changed : undefined, complete ? clientPrompt?.hash : undefined); }
           catch { console.error("cli-remote: could not update worker session history"); }
         }
         return { stopReason: reply.stopReason };

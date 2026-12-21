@@ -15,8 +15,9 @@ export function checkSchema(dir: string) {
     EnvironmentAddParams: ["environmentId", "execServerUrl", "authBearerToken"],
     EnvironmentInfoParams: ["environmentId"], EnvironmentInfoResponse: ["cwd"],
     ThreadListParams: ["includedThreadIds", "archived", "cwd", "modelProviders"], ThreadListResponse: ["data"],
-    ThreadStartParams: ["environments", "config", "cwd"],
-    ThreadResumeParams: ["threadId", "config", "cwd"], TurnStartParams: ["environments", "threadId"],
+    ThreadStartParams: ["environments", "config", "cwd", "developerInstructions"],
+    ThreadResumeParams: ["threadId", "config", "cwd", "developerInstructions"],
+    TurnStartParams: ["environments", "threadId", "additionalContext"],
     GetAccountRateLimitsResponse: ["rateLimits"], GetAccountResponse: ["account"],
   };
   for (const [name, properties] of Object.entries(fields)) {
