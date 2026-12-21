@@ -1,4 +1,4 @@
-import { consumePolicy, policy } from "../session-policy";
+import { consumePolicy, isDelegationTool, policy, restrictedTools } from "../session-policy";
 import { createHash } from "node:crypto";
 import { printInstructionCheck, projectInstructions } from "../instructions";
 import { linkState } from "../connections";
@@ -85,6 +85,16 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       { mcp: gateway.port }, signal, stop, { backend, cwd: directory, secondary });
     const relay = await launch(signal);
     const reviewer = !dsh ? "grok" : relay.autoReview ? "dsh" : "worker";
+    // Reject known invalid requests before asking for user approval. The MCP
+    // bridge independently checks the actual call, even in full-access mode.
+    const team = policy && restrictedTools(policy.delegation);
+    function permitsTeamTool(title: string, input: unknown) {
+      if (!policy || !team) return true;
+      const tool = /^worker_([a-zA-Z0-9-]+)__(.+)$/.exec(title);
+      if (!tool) return true;
+      if (tool[1] !== policy.delegation.server.replaceAll("_", "-")) return !isDelegationTool(tool[2]!);
+      return !!team.resolve(tool[2]!, input);
+    }
     // A missing/failed official verdict must never fall through to a local rule.
     let reviewerReady = false;
     if (reviewer === "dsh") gateway.onReview(relay.reviewSecret, async body => {
@@ -96,6 +106,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       if (op === "mode") return { turn: s.turnId };
       if (turn !== s.turnId || (op !== "ask" && op !== "allow") ||
           typeof title !== "string" || !/^worker(?:_[a-zA-Z0-9-]+)?__/.test(title)) return {};
+      if (!permitsTeamTool(title, input)) return {};
       if (op === "ask" && !await ask(s, title, input)) return {};
       if (!s.active || turn !== s.turnId) return {};
       s.approved.push({ title, input });
@@ -140,9 +151,20 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         const s = live.get(params.sessionId);
         if (!s?.active || s.agent !== agent) return cancelled;
         const title = params.toolCall.title?.replace(/^mcp__/, "") ?? "";
-        const raw = params.toolCall.rawInput as { tool_input?: unknown } | undefined;
+        const raw = params.toolCall.rawInput as { tool_input?: unknown; tool_name?: string } | undefined;
         const input = raw?.tool_input ?? raw;
         s.grokReview?.manual(params.toolCall.toolCallId, title, input);
+        if (!permitsTeamTool(title, raw?.tool_name ? raw.tool_input : input)) {
+          // Grok can end the turn on denial. Surface the reason on the call
+          // instead of leaving only a generic cancellation, and never retry.
+          await client?.client.notify("session/update", { sessionId: s.id, update: {
+            sessionUpdate: "tool_call_update", toolCallId: params.toolCall.toolCallId, status: "failed",
+            content: [{ type: "content", content: { type: "text",
+              text: "Workspace team policy blocked this call. Only the lead can delegate to a configured role via Paseo." } }],
+          } });
+          const deny = params.options.find(o => o.kind === "reject_once");
+          return deny ? { outcome: { outcome: "selected" as const, optionId: deny.optionId } } : cancelled;
+        }
         if (!/^worker(?:_[a-zA-Z0-9-]+)?__/.test(title)) return cancelled;
         const turn = s.turn;
         const allow = params.options.find(o => o.kind === "allow_once");
@@ -238,6 +260,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
             }
             if (session.grokReview?.consume(title, args.arguments)) return true;
             if (automatic(session.mode, cwd, title, args.arguments, reviewer)) return true;
+            if (!permitsTeamTool(title, args.arguments)) return false;
             return ask(session, title, args.arguments);
           });
         return { type: "http", name, url: route.url,

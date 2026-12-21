@@ -19,7 +19,7 @@ test("Codex MCP proxy keeps worker secrets local and checks each session's endpo
       if (method === "initialize") result = {
         protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "local", version: "1" },
       };
-      if (method === "tools/list") result = { tools: [{ name: "ping", inputSchema: { type: "object" } }] };
+      if (method === "tools/list") result = { tools: ["ping", "spawn_agent"].map(name => ({ name, inputSchema: { type: "object" } })) };
       if (method === "tools/call") {
         calls++;
         result = { content: [{ type: "text", text: "pong" }] };
@@ -43,9 +43,12 @@ test("Codex MCP proxy keeps worker secrets local and checks each session's endpo
     await client.connect(transport);
     const wrong = await fetch(stdio.url, { headers: { ...stdio.http_headers, "mcp-session-id": transport.sessionId! } });
     expect(wrong.status).toBe(404);
-    expect((await client.listTools()).tools[0]?.name).toBe("ping");
+    // Ordinary sessions keep their original MCP tools, even when a name is
+    // reserved for delegation in a workspace team.
+    expect((await client.listTools()).tools.map(t => t.name)).toEqual(["ping", "spawn_agent"]);
     expect((await client.callTool({ name: "ping", arguments: {} })).content).toEqual([{ type: "text", text: "pong" }]);
-    expect(calls).toBe(1);
+    expect((await client.callTool({ name: "spawn_agent", arguments: {} })).isError).not.toBeTrue();
+    expect(calls).toBe(2);
     await transport.terminateSession();
   } finally {
     await client.close();

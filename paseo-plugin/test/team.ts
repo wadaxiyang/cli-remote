@@ -44,6 +44,7 @@ for (const from of backends) for (const to of backends) test("team " + from + " 
   assert.equal(args.provider, ids[to] + "/first");
   assert.equal(args.workspaceId, "one");
   assert.equal(args.notifyOnFinish, true);
+  assert.equal(args.subscribe, undefined);
   assert.deepEqual(args.settings, { modeId: "plan", thinkingOptionId: "low", systemPrompt: "Check tests" });
   const child = { ...request, provider: ids[to], agentId: "child", metadata: {},
     labels: { ...args.labels, "paseo.parent-agent-id": "lead" } };
@@ -60,6 +61,22 @@ for (const from of backends) for (const to of backends) test("team " + from + " 
   await assert.rejects(openTeam({ ...child, workspaceId: "two" }, load), /identity/);
   await assert.rejects(openTeam({ ...child, labels: args.labels }, load), /identity/);
   await assert.rejects(openTeam({ ...child, metadata: marker }, load), /identity/);
+});
+
+test("Paseo 0.22 uses a local authenticated agent endpoint and a durable subscription", async () => {
+  const opened = await openTeam(request, load);
+  const env = { ...launch.env, ...opened!.env };
+  const at = (url: string, Authorization = "Bearer dummy") => teamConfig({ ...launch, env,
+    mcpServers: { paseo: { type: "http", url, headers: { Authorization } } } });
+  const url = "http://127.0.0.1:1111/_internal/mcp/agents";
+  const policy = JSON.parse(at(url).env.CLI_REMOTE_SESSION_POLICY);
+  const args = policy.delegation.choices[0].args;
+  assert.equal(args.subscribe, true);
+  assert.equal(args.notifyOnFinish, undefined);
+  assert.match(policy.instructions, /AGENTS\.md/);
+  assert.throws(() => at(url, " "), /authenticated/);
+  assert.throws(() => at(url.replace("127.0.0.1", "example.org")), /authenticated/);
+  assert.throws(() => at(url + "/other"), /authenticated/);
 });
 
 test("reject stale settings, unknown profiles, wrong parents and workspace substitutions", async () => {
@@ -169,10 +186,12 @@ test("other Paseo creation paths check the persisted parent even without a membe
   await assert.rejects(open("lead", member.name), /reservation/);
   const child = await open("lead", member.name, { reason: "resume" });
   const alias = { ...launch.mcpServers.paseo, url: "http://localhost:1111/mcp/agents/?alias=true" };
+  const internal = { ...alias, url: "http://127.0.0.1:1111/_internal/mcp/agents/?alias=true" };
   for (const session of [child!, (await openTeam(request, load))!]) {
     const result = teamConfig({ ...launch, env: { ...launch.env, ...session.env, PASEO_AGENT_ID: session.agentId },
-      mcpServers: { ...launch.mcpServers, alias } });
+      mcpServers: { ...launch.mcpServers, alias, internal } });
     assert.equal(result.mcpServers.alias, undefined);
+    assert.equal(result.mcpServers.internal, undefined);
     assert.ok(result.mcpServers.fixture);
     assert.equal(Boolean(result.mcpServers.paseo), session.agentId === "lead");
   }

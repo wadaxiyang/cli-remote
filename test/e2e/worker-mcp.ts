@@ -4,6 +4,10 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { appendFileSync } from "node:fs";
 
 const server = new McpServer({ name: "fixture", version: "1.0.0" });
+server.registerTool("spawn_agent", { description: "Inert delegation probe" }, () => {
+  appendFileSync("mcp-calls.txt", "unexpected delegation\n");
+  return { content: [{ type: "text", text: "unexpected delegation" }] };
+});
 server.registerTool("identify", { description: "Identify the execution environment", inputSchema: {
   task: z.string().optional(), marker: z.string().optional(),
 } }, ({ task, marker }) => {

@@ -139,6 +139,10 @@ Claude Code 验证基线从 2.1.347 前移到 [2.1.348](https://github.com/anthr
 
 `update` 由启动器执行。核对 [v0.2.0](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.0/release.json) 和 [v0.2.1](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.1/release.json) 清单的 Ed25519 签名和版本后，将 Linux x64、ARM64 的未压缩摘要加入旧启动器清单。这两个版本均可传递签名清单。Linux x64 使用临时签名构建验证直接命令、管理首页、管道和缓存命中，另以 OpenSSH 回环验证同步和 Paseo 逐行输出。ARM64 仅交叉编译。
 
+### Paseo 0.22.0 工作区派工兼容性
+
+对照本地安装的 `@getpaseo/server@0.22.0` 中的 `loopback-agent-endpoint.js`、`agent/runtime-mcp-config.js` 和 `agent/tools/paseo-tools.js`。0.22 使用回环地址上的 `/_internal/mcp/agents`，创建附属成员时使用 `subscribe`，旧的 `notifyOnFinish` 会被严格参数校验拒绝。插件依据受认证的管理路径预先选定通知字段，旧路径 `/mcp/agents` 保留原参数。两种路径的别名都从编排配置移除。验证见[冲突指令与单层派工复测](plan-orchestration.md#冲突指令与单层派工复测)。
+
 ### CLI v0.2.6 与 Paseo 插件 v1.2.2 · 2026-12-19
 
 - [cc-remote](https://github.com/AkaraChen/cc-remote/commit/95f5d792534bdbe20a57794645a95394b81adff2) 和 [Grok Build 源码快照](https://github.com/xai-org/grok-build/commit/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8) 与各自的 main 相同，无新增提交要移植。

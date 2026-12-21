@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { readPolicy, restrictedTools } from "../src/session-policy";
+import { isDelegationTool, readPolicy, restrictedTools } from "../src/session-policy";
+
+test("external MCP delegation names include forwarded and mixed-case tools but not unrelated project tools", () => {
+  for (const name of ["spawn_agent", "createAgent", "launch-sub-agent", "mcp__alias__delegate", "team_prepare",
+    "vendor:TeamCreate", "send_agent_prompt", "agent", "Task", "followup_task"])
+    expect(isDelegationTool(name)).toBeTrue();
+  for (const name of ["search_agent_docs", "get_task", "send_message", "identify", "create_issue"])
+    expect(isDelegationTool(name)).toBeFalse();
+});
 
 const delegation = {
   server: "paseo", tool: "create_agent", taskField: "initialPrompt",

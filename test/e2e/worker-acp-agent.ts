@@ -71,7 +71,9 @@ async function handle(frame: Frame) {
         if ((await probe.json() as any).error.code !== -32601) throw Error("MCP discovery");
       }
       await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers } }));
-      await client.listTools();
+      const page = await client.listTools();
+      if (server.name === "worker_test" && page.tools.some(t => t.name === "spawn_agent"))
+        throw Error("member can discover external delegation");
       tools.set(server.name, client);
     }
     return send({ id, result: { sessionId: p.sessionId ?? uid, configOptions, _meta: { currentWorkingDirectory: cwd } } });
@@ -130,6 +132,15 @@ async function handle(frame: Frame) {
   if (!JSON.stringify(read.content).includes("worker-data")) throw Error("wrong read");
   await worker.callTool({ name: "Bash", arguments: { command: "pwd >> cwd.txt; sleep 0.5" } });
   await tools.get("worker_test")!.callTool({ name: "identify", arguments: {} });
+  const denied = await request("session/request_permission", { sessionId: uid,
+    toolCall: { toolCallId: "external", title: "mcp__worker_test__spawn_agent", rawInput: {} },
+    options: [{ optionId: "yes", name: "Once", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }],
+  });
+  if (denied.outcome?.optionId !== "no") throw Error("delegation permission reached the client");
+  const call = await tools.get("worker_test")!.callTool({ name: "spawn_agent", arguments: {} }).catch(error => {
+    if (error.code !== 403) throw error;
+  });
+  if (call && !call.isError) throw Error("member can call external delegation");
   send({ method: "session/update", params: { sessionId: uid, update: {
     sessionUpdate: "agent_message_chunk", content: { type: "text", text: "complete" },
   } } });

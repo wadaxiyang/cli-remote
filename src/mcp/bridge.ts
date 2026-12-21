@@ -1,4 +1,4 @@
-import { policy, restrictedTools } from "../session-policy";
+import { isDelegationTool, policy, restrictedTools } from "../session-policy";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -55,13 +55,19 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
       if (!restricted.targets.every(name => tools.tools.some(tool => tool.name === name))) throw new Error("Delegation tool unavailable");
       return { tools: restricted.list };
     }
-    try { return await (await connect()).listTools(req.params); } catch (e) {
+    try {
+      const page = await (await connect()).listTools(req.params);
+      return policy ? { ...page, tools: page.tools.filter(tool => !isDelegationTool(tool.name)) } : page;
+    } catch (e) {
       if (e instanceof UnauthorizedError) return { tools: [authenticate] };
       throw e;
     }
   });
 
   server.server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    // Cached or guessed tool names must obey the same policy as discovery.
+    if (policy && !restricted && isDelegationTool(req.params.name))
+      return text("External delegation is disabled for this workspace team.", true);
     if (req.params.name === authenticate.name && auth) {
       try {
         await connect();

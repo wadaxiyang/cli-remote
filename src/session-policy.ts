@@ -30,6 +30,20 @@ export function consumePolicy() {
   delete process.env.CLI_REMOTE_SESSION_POLICY;
 }
 
+// Reserve known delegation entry points across MCP servers. A tool name
+// cannot establish what an arbitrary external program actually does.
+const delegationNames = new Set([
+  "agent", "task", "delegate", "delegatetask", "delegatetoagent", "handofftoagent",
+  "teamcreate", "createteam", "teamprepare", "teamstatus", "sendagentprompt",
+  "sendinput", "resumeagent", "followuptask", "sendmessagetoagent",
+]);
+
+export function isDelegationTool(name: string) {
+  // Include forwarded MCP names (mcp__server__tool) and common case/separator variants.
+  const tool = name.split(/__|[.:/]/).at(-1)!.replace(/[-_]/g, "").toLowerCase();
+  return delegationNames.has(tool) || /^(spawn|create|start|run|launch|invoke|call|delegate)(sub)?agents?$/.test(tool);
+}
+
 const request = z.object({ role: z.string(), task: z.string().trim().min(1) }).strict();
 
 const assignmentRequest = request.extend({
