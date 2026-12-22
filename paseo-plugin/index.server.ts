@@ -1,6 +1,6 @@
 import { registerTeams, teamConfig, teamSupport } from "./server/team";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { isAbsolute } from "node:path";
 import { doctor, launch, status, sync } from "./server/launch";
@@ -24,6 +24,18 @@ import {
   type Connection,
 } from "./shared/settings";
 
+// Paseo replays saved settings after selecting the model. Claude can remove
+// Fast at that point. Only a saved Off is already satisfied in its absence.
+const claudeFastMode: AcpTransformer = {
+  async configure(change, { config }) {
+    if (change.target === "setting" && change.id === "fast" &&
+        (change.value === "off" || change.value === false) && !Object.hasOwn(await config.read(), "fast")) {
+      return "handled";
+    }
+    return "pass";
+  },
+};
+
 export function provider(backend: Backend, read: () => Promise<Connection>, active = selections()): ProviderRegistration {
   const acp = runAcpProvider({
     id: ids[backend],
@@ -34,7 +46,7 @@ export function provider(backend: Backend, read: () => Promise<Connection>, acti
     // the launcher so a custom binary outside the daemon PATH can still be selected.
     command: ["/usr/bin/env", "cli-remote", backend],
     catalogRefresh: "on_demand",
-    transformers: [teamSupport],
+    transformers: backend === "cc" ? [teamSupport, claudeFastMode] : [teamSupport],
     acpOptions: { startupTimeoutMs: 120_000 },
   });
   return {

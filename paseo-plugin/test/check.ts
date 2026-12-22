@@ -135,7 +135,7 @@ if (args[0] === "status") {
     process.exitCode = 1;
   }
 } else {
-  let model="first", effort="low", mode="manual";
+  let model="first", effort="low", mode="manual", fast="on";
   if (process.env.LAUNCHES) fs.appendFileSync(process.env.LAUNCHES,JSON.stringify({args,cwd:process.cwd()})+"\\n");
   const options=()=>[
     ...((process.env.LAUNCHES || ["grok","dsh"].includes(args[0])) ? [{id:"mode",name:"Mode",type:"select",category:"mode",currentValue:mode,
@@ -145,6 +145,8 @@ if (args[0] === "status") {
         ...(process.env.ALIAS ? [{value:"default",name:process.env.ALIAS}] : [])]},
     ...(model==="basic" ? [] : [{id:"effort",name:"Effort",type:"select",category:"thought_level",currentValue:effort,
       options:(model==="first"?["low"]:["medium","high"]).map(value=>({value,name:value}))}]),
+    ...(process.env.FAST_TEST && model==="first" ? [{id:"fast",name:"Fast",type:"select",currentValue:fast,
+      options:["off","on"].map(value=>({value,name:value}))}] : []),
   ];
   require("node:readline").createInterface({input:process.stdin}).on("line", line => {
     const {id,method,params} = JSON.parse(line);
@@ -179,6 +181,11 @@ if (args[0] === "status") {
       result = {sessionId:"local",configOptions:options()};
     }
     if (method === "session/set_config_option") {
+      if (process.env.FAST_TEST && !options().some(o=>o.id===params.configId)) {
+        console.log(JSON.stringify({jsonrpc:"2.0",id,error:{code:-32602,message:"Unknown config option: "+params.configId}}));
+        return;
+      }
+      if (params.configId==="fast") fast=params.value;
       if (params.value === "denied") {
         console.log(JSON.stringify({jsonrpc:"2.0",id,error:{code:-32603,message:"rejected"}}));
         return;
@@ -394,6 +401,39 @@ for (const backend of backends)
       await connection.close();
     }
   });
+
+test("Claude skips only stale Fast off after model selection on open, reload and configure", async t => {
+  const { command, dir, cleanup } = fixture();
+  t.after(cleanup);
+  const c = connectionSchema.parse({ command });
+  const connection = await provider("cc", async () => c).connect({
+    launch: { command, args: [], env: { TRACE: join(dir, "trace"), LAUNCHES: join(dir, "starts"), FAST_TEST: "yes" } },
+    capabilities: PROVIDER_CAPABILITIES, versions: [PROVIDER_PROTOCOL_VERSION],
+  });
+  t.after(() => connection.close());
+  const events: ProviderEvent[] = [];
+  connection.onEvent(event => events.push(event));
+  const current = () => events.filter(e => e.type === "session.config").at(-1)?.config;
+  const fast = () => current()?.settings?.find(s => s.id === "fast");
+  const config = { cwd: dir, env: {}, mcpServers: {}, persist: true, model: "second", mode: "auto",
+    thinkingOption: "high", settings: { fast: "off" } };
+  await request(connection, { type: "session.open", sessionId: "new", requestId: "open", history: "skip", config });
+  assert.equal(current()?.model, "second");
+  assert.equal(current()?.mode, "auto");
+  assert.equal(current()?.thinkingOption, "high");
+  assert.equal(fast(), undefined);
+  await request(connection, { type: "session.open", sessionId: "load", requestId: "reload", history: "replay",
+    persistence: { version: 1, data: { sessionId: "session-1" } }, config: { ...config, settings: { fast: false } } });
+  const change = (requestId: string, changes: { model?: string; settings: Record<string, string | boolean> }) =>
+    request(connection, { type: "session.configure", sessionId: "load", requestId, changes });
+  await change("unsupported-off", { settings: { fast: "off" } });
+  await assert.rejects(change("unsupported-on", { settings: { fast: "on" } }), /Unknown config option: fast/);
+  await assert.rejects(change("other", { settings: { other: false } }), /Unknown config option: other/);
+  await change("supported-off", { model: "first", settings: { fast: "off" } });
+  assert.equal(fast()?.value, "off");
+  await change("supported-on", { settings: { fast: "on" } });
+  assert.equal(fast()?.value, "on");
+});
 
 test("Paseo passes session instructions on open and reload and preserves streamed Markdown", { timeout: 10000 }, async t => {
   const { command, dir, cleanup } = fixture();

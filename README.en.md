@@ -123,7 +123,7 @@ For center-only Claude Code tasks, open **[Nightly tasks](history-web/README.md#
 
 ## Paseo plugin
 
-Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. Plugin v1.2.5 was tested with SDK 0.22.0. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions. Choose **Paseo 插件** on the worker menu to check, enable, install or update the plugin, or run the following commands.
+Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. Plugin v1.2.6 was tested with SDK 0.22.0. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions. Choose **Paseo 插件** on the worker menu to check, enable, install or update the plugin, or run the following commands.
 
 ```sh
 paseo daemon config set pluginsEnabled true

@@ -4,7 +4,7 @@ Run Codex, Claude Code, Grok Build or DeepSeek Harness with the login on your ce
 
 ## Install on the worker
 
-Use Paseo 0.21.5 or later. Plugin 1.2.5 was tested with the Paseo 0.22.0 SDK. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
+Use Paseo 0.21.5 or later. Plugin 1.2.6 was tested with the Paseo 0.22.0 SDK. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
 
 On the machine running the Paseo daemon, bind the worker to your center. Skip this step if it is already bound.
 
@@ -31,6 +31,8 @@ You can browse remote models before selecting a project. Pick a model to see its
 With plugin 1.1.3 and CLI 0.1.7, a blue arrow identifies remote providers in the picker and Usage. Claude's Default rows include the model and effort when the SDK can resolve them. For concrete startup choices, Codex, Grok and DSH keep their IDs and show the default next to the selected value. Grok Auto remains separate. The picker shows the last catalog snapshot. Check Session connection for the live selection after switching models or resetting effort.
 
 For Claude Code, the center checks models and thinking levels in one temporary ACP session. The worker resolves project preferences from `.claude/settings.json` and `.claude/settings.local.json` with the Claude Agent SDK. The center caches each worker, project and settings combination separately for five minutes. A change to model preferences invalidates the picker’s cache key. New sessions apply project defaults unless you choose an override. Restored sessions keep their previous selections.
+
+Starting with plugin 1.2.6, if a Claude session no longer offers Fast mode after a model change, reopening the session skips a saved **Off** value. This prevents `Unknown config option: fast` on models such as Opus 5.6. Explicit requests to enable Fast mode still go to Claude for validation.
 
 Run `cli-remote models cc` in the worker’s project directory. Add `--global` to compare the list before project selection or `--refresh` to bypass the center cache.
 

@@ -178,3 +178,9 @@ GenUI 从聊天记录中解析并编译了柱状图、Mermaid 结构图和带音
 - Codex 0.178.0 通过 App Server 的 `willRetry` 事件报告重试。仅在轮次和次数匹配时补充 `codex_core::responses_retry` 诊断中的等待时间。守护连接由工作机显式请求时间信息，兼容未请求该信息的旧工作机。SSH 重连期间优先显示传输状态。连接记录不保存原始错误或轮次 ID。测试覆盖事件先后次序、无时间信息、跨轮过滤、进度清除和执行中断线续跑。
 - Paseo 插件通过 `addChatFooterItem` 和已有的工作区连接订阅展示重试。仅运行中的 Remote 会话订阅，按工作区、中心机、Agent 和后端匹配。使用锁定 SDK 0.22.0 和临时替换的最低 SDK 0.21.5，类型检查与各 81 项测试通过。未验收真实桌面或移动端倒计时显示。
 - Linux x64 使用 Bun 1.4.5 通过依赖、类型和协议检查。常规测试和 OpenSSH 回环测试各通过 202 项，Claude 专项 97 项，临时签名独立版 22 项，History Web 12 项。Claude Code 2.1.354 原生 Linux 隔离测试通过 93 项断言。模型由测试服务模拟，回环测试未覆盖真实双机网络，ARM64 Lite 在本机仅做交叉编译。
+
+### Paseo 插件 v1.2.6 · 2026-12-22
+
+- 使用工作机 Paseo 0.21.5 和插件 v1.2.5，在临时项目选择默认 Opus 5.6、High、Auto。Claude ACP 未提供 `fast`，Paseo 回填 `fast=off` 时收到 `Invalid params: Unknown config option: fast`。仅打开会话即可复现，无需发送提示词。
+- 插件在 Claude 的 `configure` 回调中读取模型切换后的配置。仅当 `fast` 缺失时跳过已保存的 `"off"` 或 `false`。显式开启、支持 Fast 的模型和其他配置仍交给 ACP 校验。其余三个后端保持原有行为。
+- Paseo SDK 0.21.5 与 0.22.0 均通过类型检查和 82 项测试，覆盖新建、恢复、会话中切换模型以及未知配置的错误处理。
