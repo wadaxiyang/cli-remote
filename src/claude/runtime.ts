@@ -155,9 +155,17 @@ export async function verifyRuntime(runtime: ClaudeRuntime) {
   ]);
 }
 
-export async function initializeRuntime() {
+export async function initializeRuntime(syncLauncher?: () => Promise<void>) {
   try {
     if (isolationConfigured()) pinIsolation();
+    if (syncLauncher) {
+      try { await syncLauncher(); }
+      catch {
+        console.error("cli-remoted: Claude launcher synchronization failed. Run cli-remote update in a terminal");
+        pinned = { revision: "unavailable", failure: "launcher-update" };
+        return "unavailable";
+      }
+    }
     const runtime = resolve(home);
     if (runtime) await verifyRuntime(runtime);
     pinned = { revision: runtime?.revision };

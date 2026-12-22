@@ -9,7 +9,7 @@
 - 中心机选择一个独立登录目录。同一环境中的所有进程共用一个稳定的 Linux 主机名和机器 ID。每次新启动会创建用户、挂载、UTS、IPC 和 PID 命名空间。隔离视图提供独立的 `/etc/passwd`、`/etc/group`、主机名和两处 `machine-id`。`/etc/hosts` 保留自定义解析，去除注释和与原主机名完全匹配的别名，加入私有主机名的回环地址。宿主机文件保持原样。没有对网络、MAC、CPU、内核或账号身份做隔离，出口沿用中心机的现有路由。
 - 程序通过只读挂载执行。新根目录包含运行库和工具目录、必要的系统配置、设备和专用 Claude 状态。保留系统 CA 目录和已有的 `/etc/claude-code`。依赖其他系统路径、外部凭据助手、私有插件、设备、桌面总线或额外证书的部署需要另测。没有安装新的信任根。不会转发 SSH Agent。
 - 每个进程使用临时 HOME 和临时文件系统。工作机 ACP 会话使用临时工作目录。专用 `.claude` 挂到 `/home/claude/.claude`，其中 `projects` 只挂载当前获准的项目，`sessions` 与 `backups` 是临时目录。模型列表探测只带入筛选后的临时项目设置。账号文件、插件、用户设置和其他全局文件在环境内共享。不要在其中放工作机私有内容、绕过审批设置或非必要钩子。整个项目下的会话仍对该项目进程可见。
-- [Web 夜间任务](../history-web/README.md#夜间任务)独立于工作机。新版启动器将守护进程核验过的中心机任务目录挂到该进程的工作目录，允许读写文件，挂载禁用程序执行。每个任务有单独的历史范围和写锁。旧版启动器无法提供这个挂载，使用前请更新启动器并重载守护进程。
+- [Web 夜间任务](../history-web/README.md#夜间任务)独立于工作机。新版启动器将守护进程核验过的中心机任务目录挂到该进程的工作目录，允许读写文件，挂载禁用程序执行。每个任务有单独的历史范围和写锁。旧版启动器无法提供这个挂载，请在中心机运行 `cli-remote update`，待服务重载后用 `cli-remote runtime check cc` 验证。
 - 中心机、工作机标识、项目真实路径和运行环境共同决定工作机项目目录。会话 UUID 的归属记录、单写锁和工作机镜像继续生效。同一 UUID 同时只能有一个持久写入者。正常关闭后恢复会重建命名空间并挂回原项目。执行中断线重连仍使用原实例。暂不提供跨环境迁移、分叉或删除。
 - 隔离模式下 `cc doctor`、会话、版本和辅助探测需要服务。登录维护走独立 SSH，先确认服务已验证同一环境。仅允许 `auth login` 和 `auth status`。隔离失败会拒绝 Claude 调用，不会自动转为系统直连。其他后端不进入此环境。
 
@@ -107,7 +107,9 @@ cli-remote runtime check cc --network --ip-url https://echo.example/ip --expect-
 
 - 备份时停止写入，保留中心机和工作机的原标识、完整专用目录（包括外层 `.runtime-id`）、运行配置、`~/.cli-remote/cc-external`、`~/.cli-remote/cc-owners` 和工作机镜像。凭据保留在受控中心机。环境 ID 不随系统或托管程序升级而变化。
 - 目录被替换后默认拒绝。确认同一中心机、同一账号、完整备份和原文件权限后，执行 `cli-remote runtime init cc --rebind`，再运行 `runtime check cc`。该操作只更新磁盘目录绑定，不能替换或重新生成丢失的身份。身份校验不能证明备份内容可信，不能用来跨机器接管会话。
-- 升级前先测候选版本。B 重新执行带新版本的初始化命令。C 使用 `cli-remote cli check cc`、`cli-remote cli update cc` 或 `cli-remote cli rollback cc`。变更后重载 daemon 并复查。Lite 更新不会自动覆盖系统启动器或 AppArmor 规则。升级启动器协议时重新执行相应的安装和初始化命令。程序回退不能撤销数据格式迁移。
+- 升级前先测候选版本。B 重新执行带新版本的初始化命令。C 使用 `cli-remote cli check cc`、`cli-remote cli update cc` 或 `cli-remote cli rollback cc`。变更后重载 daemon 并复查。程序回退不能撤销数据格式迁移。
+- 从 v0.2.11 起，`cli-remote update` 和 `cli-remote update --rollback` 会同步已启用的默认系统启动器或按摘要安装的用户启动器。系统文件变更需要 sudo。自定义路径和 AppArmor 规则继续由管理员维护。首次从旧版升级时，新守护进程会尝试自动补齐，详见[发行与更新](distribution.md)。
+- `cli-remote runtime status cc --json` 的 `launcher` 字段中，`current` 表示与当前 Lite 一致，`custom` 表示自定义路径，`unchecked` 表示没有内嵌摘要可供比对。出现 `missing`、`outdated` 或 `launcher-update` 启动错误时，请等服务空闲，在中心机终端重新执行 `cli-remote update`，随后执行 `cli-remote runtime check cc`。出现 `unsafe` 时先核对所有者、权限和符号链接。
 - 退出隔离须明确执行 `cli-remote runtime disable cc --yes`。配置移至同目录的 `claude-runtime.json.disabled`，移除隔离标记，恢复默认 Claude 登录环境。专用数据和历史继续保留，重新初始化会复用归档。单独移走配置会触发拒绝。卸载管理员授权时先运行 `sudo apparmor_parser -R /etc/apparmor.d/cli-remote-claude`，再移除对应规则和启动器。
 - 旧 `provider: external` 配置不自动迁移。原 cac 用户应先停服务，归档原配置、隔离标记、专用 HOME、归属记录和工作机镜像。新环境使用独立空目录并重新登录。需要旧历史时使用原版本和原绑定。
 

@@ -10,7 +10,8 @@ import { current } from "../managed/selection";
 import { home } from "../platform";
 import { auditSettings, policies } from "./audit";
 import { checkEgress } from "./egress";
-import { installLauncher } from "./launcher";
+import { launcherStatus } from "../distribution/claude-launcher";
+import { embeddedHash, installLauncher } from "./launcher";
 import { configPath, defaultLauncher, directoryId, linuxConfig, marker, pinIsolation, readConfig,
   resolveConfig, verifyNamespace, type LinuxConfig } from "./runtime";
 
@@ -118,8 +119,10 @@ async function report(check: boolean, values: Options) {
   if (cfg) {
     try { runtime = resolveConfig(home, cfg); } catch { /* report below without private diagnostics */ }
   }
+  const launcher = cfg ? await launcherStatus(cfg, embeddedHash()) : undefined;
+  const aligned = !launcher || !["outdated", "unsafe", "missing"].includes(launcher);
   const ready = !!runtime && service?.ccRuntime === runtime.id;
-  if (check && runtime) {
+  if (check && runtime && aligned) {
     namespace = await verifyNamespace(runtime).then(() => "verified", () => "failed");
     if (ready && namespace === "verified") {
       const result = await ask({ versions: "cc" }, centerRoot, 10000).catch(() => undefined);
@@ -127,10 +130,10 @@ async function report(check: boolean, values: Options) {
     }
   }
   const network = values.network ? await checkEgress(values["ip-url"], values["expect-ip"]) : undefined;
-  const ok = check
+  const ok = aligned && (check
     ? ready && namespace === "verified" && version === "verified" && (network?.ok ?? true)
-    : !cfg || (!!runtime && (!service || ready));
-  const data = { ok, provider: cfg ? "linux" : "disabled", privacy: cfg?.privacy, selected: runtime?.version,
+    : !cfg || (!!runtime && (!service || ready)));
+  const data = { ok, launcher, provider: cfg ? "linux" : "disabled", privacy: cfg?.privacy, selected: runtime?.version,
     identity: cfg && (cfg.identity ? "persistent" : "legacy"), configuration: !cfg ? "disabled" : runtime ? "valid" : "invalid",
     daemon: !service ? "offline" : !cfg ? "running" : ready ? "ready" : "unverified",
     startupFailure: service?.ccStartupFailure, namespace, version, findings, network };
@@ -142,7 +145,8 @@ async function report(check: boolean, values: Options) {
       for (const t of network.tls) console.log(t.host, t.reachable ? "reachable" : "failed");
       console.log("IP echo", network.echo, "(Claude egress unverified, check router rules)");
     }
-    if (!ok) console.error("Check the directory binding, settings, launcher, daemon and pinned version.");
+    if (!aligned) console.error("Run cli-remote update to verify and repair the Claude Linux launcher.");
+    else if (!ok) console.error("Check the directory binding, settings, launcher, daemon and pinned version.");
   }
   if (!ok) process.exitCode = 1;
 }

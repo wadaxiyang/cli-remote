@@ -87,13 +87,15 @@ function pointTo(dir: string) {
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
+const unchanged = async (commit: () => void) => commit();
+
 // Only adopt the standard user service. The private SQLite index and access
 // configuration are under centerRoot, never inside the application directory.
-export async function activateWeb(hash: string | undefined, fetchFile: FetchWeb, commit: () => void) {
-  if (!existsSync(join(home, ".config/systemd/user", unit))) return commit();
+export async function prepareWeb(hash: string | undefined, fetchFile: FetchWeb) {
+  if (!existsSync(join(home, ".config/systemd/user", unit))) return unchanged;
   const current = stat(live);
-  if (!current && !stat(original)) return commit();
-  if (!hash && !stat(original)) return commit();
+  if (!current && !stat(original)) return unchanged;
+  if (!hash && !stat(original)) return unchanged;
   mkdir(store);
   const before = current?.isSymbolicLink() ? readlinkSync(live) : original;
   if (current?.isSymbolicLink()) {
@@ -106,22 +108,24 @@ export async function activateWeb(hash: string | undefined, fetchFile: FetchWeb,
     }
   } else pointTo(original); // Interrupted first migration.
   const next = hash ? await prepare(hash, fetchFile) : original;
-  if (before === next) return commit();
-  const state = ctl("show", "--value", "-p", "ActiveState");
-  if (!["active", "inactive", "failed"].includes(state)) throw Error("History Web is changing state, retry");
-  const running = state === "active";
-  if (current?.isDirectory()) renameSync(live, original);
-  try {
-    pointTo(next);
-    if (running) await restart();
-    commit();
-  } catch (error) {
-    pointTo(before);
-    if (running) {
-      try { await restart(); }
-      catch { throw Error("History Web reverted but failed to restart, check " + unit); }
+  if (before === next) return unchanged;
+  return async (commit: () => void) => {
+    const state = ctl("show", "--value", "-p", "ActiveState");
+    if (!["active", "inactive", "failed"].includes(state)) throw Error("History Web is changing state, retry");
+    const running = state === "active";
+    if (current?.isDirectory()) renameSync(live, original);
+    try {
+      pointTo(next);
+      if (running) await restart();
+      commit();
+    } catch (error) {
+      pointTo(before);
+      if (running) {
+        try { await restart(); }
+        catch { throw Error("History Web reverted but failed to restart, check " + unit); }
+      }
+      throw error;
     }
-    throw error;
-  }
-  console.log("History Web updated" + (running ? " and restarted" : " (stopped)"));
+    console.log("History Web updated" + (running ? " and restarted" : " (stopped)"));
+  };
 }

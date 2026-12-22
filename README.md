@@ -25,7 +25,7 @@ cli-remote 通过 SSH 连接两台机器。**中心机**运行已登录的官方
 
 两端都使用 Linux Lite，支持基于 glibc 的 x64 和 ARM64 系统。工作机需要能通过 SSH 非交互登录中心机，无需 root、Bun、Node.js 或厂商账号登录。
 
-> [v0.2.10 升级说明](docs/releases/v0.2.10.md) · 使用 Opus 5.6 和 Sonnet 5.6 时，请在中心机单独更新 Claude Code 到 `2.1.354`。Paseo 插件 v1.2.5 可显示 Codex 上游重试和 SSH 重连倒计时。
+> [v0.2.11 升级说明](docs/releases/v0.2.11.md) · 中心机运行 `cli-remote update` 会同步 Lite、已安装的标准 Web 服务和已启用的托管 Claude 隔离启动器。同版本也能修复旧启动器。厂商 CLI 和 Paseo 插件仍单独更新。
 
 > 从 v0.2.5 升级时，使用 Codex 的中心机还需将官方 CLI 更新到 `0.178.0`。工作机随 Lite 同步执行包。[升级步骤](docs/releases/v0.2.6.md#从旧版升级)
 
@@ -204,7 +204,7 @@ CLI 使用 `0.x.x`，Paseo 插件使用 `1.x.x`，两者独立更新。通过 Gi
 | 查看角色和绑定 | 任一端 | `cli-remote status` |
 | 临时使用另一台中心机 | 工作机 | `cli-remote cc --host otherbox` |
 | 查看正在运行的实例 | 中心机 | `cli-remote daemon status` |
-| 只更新 cli-remote 本体 | 中心机 | `cli-remote update` |
+| 更新 cli-remote 和已启用的托管组件 | 中心机 | `cli-remote update` |
 | 查看各家 CLI 的来源与推荐版本 | 中心机 | `cli-remote cli list` |
 | 刷新签名推荐清单 | 中心机 | `cli-remote cli check` |
 | 托管安装指定 CLI | 中心机 | `cli-remote cli install grok` |

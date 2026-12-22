@@ -1,4 +1,7 @@
-import { activateWeb } from "./history-web";
+import { activateClaudeLauncher, extractLauncher } from "./claude-launcher";
+import { embeddedLauncher } from "../claude/launcher";
+import { isolationConfigured } from "../claude/runtime";
+import { prepareWeb } from "./history-web";
 import { locked, workerDownload } from "./worker-download";
 import { createHash, verify } from "node:crypto";
 import { chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
@@ -27,6 +30,7 @@ export type Manifest = {
   version: string;
   codex?: string;
   web?: string;
+  claudeLauncher?: Partial<Record<Target, string>>;
   id: string;
   files: Partial<Record<Target, string>>;
   gzip: Partial<Record<Target, string>>;
@@ -124,7 +128,11 @@ export function checkSignature(text: string, publicKey: string): Manifest {
       !m.files || !Object.keys(m.files).length || !m.gzip ||
       Object.keys(m.gzip).length !== Object.keys(m.files).length) throw new Error("invalid release manifest");
   if (m.web !== undefined && (typeof m.web !== "string" || !/^[0-9a-f]{64}$/.test(m.web))) throw new Error("invalid History Web digest");
+  if (m.claudeLauncher !== undefined && (!m.claudeLauncher || typeof m.claudeLauncher !== "object" ||
+      Object.keys(m.claudeLauncher).length !== Object.keys(m.files).length)) throw new Error("invalid Claude launcher digests");
   for (const [name, hash] of Object.entries(m.files)) {
+    if (m.claudeLauncher && (typeof m.claudeLauncher[target(name)] !== "string" || !/^[a-f0-9]{64}$/.test(m.claudeLauncher[target(name)]!)))
+      throw new Error("invalid Claude launcher digest");
     for (const value of [hash, m.gzip[target(name)]]) {
       if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) throw new Error("invalid release digest");
     }
@@ -202,16 +210,45 @@ function previousHashes(old: History) {
 
 // Serialize Web switches and CLI activation, including the first update
 // performed by an older launcher which only knew about Lite.
-async function activate(old: History, next: string | null, source: string | undefined, commit: () => void) {
+async function activate(old: History, next: string | null, source: string | undefined, commit: () => void): ReturnType<typeof activateClaudeLauncher> {
   const m = next ? checkSignature(next, key) : undefined;
+  let change: Awaited<ReturnType<typeof activateClaudeLauncher>> = "unchanged";
   await locked(state, async () => {
     const latest = history();
     if (latest.active !== old.active || latest.source !== old.source) throw new Error("another update completed, retry");
     await withLauncher(root, key, previousHashes(old), localHash(m), async swap => {
       const publish = () => { swap(); commit(); };
       if (machine()?.role !== "center") return publish();
-      await activateWeb(m?.web, (name, file, limit) => readAsset(source ?? taggedSource(m!), name, file, limit), publish);
+      const activateWeb = await prepareWeb(m?.web, (name, file, limit) =>
+        readAsset(source ?? taggedSource(m!), name, file, limit));
+      const expected = m?.claudeLauncher?.[target()];
+      change = await activateClaudeLauncher({
+        expected,
+        load: async () => {
+          const hash = localHash(m);
+          const binary = hash ? join(root, hash) : await originalLauncher(root);
+          if (!binary || hash && await digest(binary) !== hash) throw Error("Cannot verify target Lite for Claude isolation");
+          return extractLauncher(binary, expected);
+        },
+      }, () => activateWeb(publish));
     });
+  });
+  return change;
+}
+
+// The first update from an older Lite was performed by an updater that knew
+// nothing about isolation. Repair after its idle reload, before pinning Claude.
+export async function syncStartupLauncher() {
+  if (!key || !existsSync(state) || !isolationConfigured() || machine()?.role !== "center") return;
+  await locked(state, async () => {
+    const active = history().active;
+    if (!active) return;
+    const m = checkSignature(active, key), expected = m.claudeLauncher?.[target()];
+    if (m.id !== build || !expected) return;
+    await activateClaudeLauncher({ expected, startup: true, load: async () => {
+      if (await digest("/proc/self/exe") !== localHash(m)) throw Error("Unexpected daemon binary");
+      return embeddedLauncher();
+    } }, async () => {});
   });
 }
 
@@ -259,16 +296,16 @@ export async function update(args: string[]) {
   const same = old.active === next;
   const unchanged = same && old.source === source;
   if (!unchanged) progress("activate", "Activating the center release");
-  await activate(old, next, source, () => {
+  const isolation = await activate(old, next, source, () => {
     if (!unchanged) atomicWrite(state, JSON.stringify(same ? { ...old, source } :
       { active: next, source, previous: old.active, previousSource: old.source }));
   });
-  if (unchanged) {
+  if (unchanged && isolation === "unchanged") {
     progress("done", "No update needed");
     console.log("already up to date");
     return;
   }
-  if (same) {
+  if (same && isolation === "unchanged") {
     progress("done", "Update complete");
     console.log("release source updated");
     return;
@@ -281,6 +318,7 @@ export async function update(args: string[]) {
   await pruneReleases();
   progress("done", "Release activated");
   console.log("active release:", next ? checkSignature(next, key).version : "original binary");
+  if (isolation === "reloading") return console.log("daemon reload requested");
   const { ask } = await import("../daemon");
   try {
     const reply = await ask<{ pending?: boolean; ok?: boolean }>({ reload: true });

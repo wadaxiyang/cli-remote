@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { readFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, userInfo } from "node:os";
-import { ask } from "../src/daemon";
+import { ask, reserveLauncherChange } from "../src/daemon";
 import { codexPackage, installRuntime } from "../src/distribution/runtime";
 import { PROTOCOL, encodeMsg, quote } from "../src/wire";
 import { digest, target, targets } from "../src/distribution/files";
@@ -42,6 +42,14 @@ if (bin && release) test("signed update drains the daemon, rejects corrupt asset
     expect(run("daemon", "release").stdout.toString().trim()).toBe("null");
     expect(run("daemon", "install").success).toBeTrue();
     const before = await info();
+    const reservation = await reserveLauncherChange(dir);
+    expect(reservation).toBeDefined();
+    try {
+      await expect(reserveLauncherChange(dir)).rejects.toThrow("idle daemon");
+      expect((await ask({ versions: "cc" }, dir)).code).toBe("busy");
+    } finally { reservation?.destroy(); }
+    // The following successful spawn also checks that closing the socket releases the reservation.
+    await Bun.sleep(50);
     const socket = connect(join(dir, "daemon.sock"));
     await once(socket, "connect");
     const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
@@ -49,6 +57,7 @@ if (bin && release) test("signed update drains the daemon, rejects corrupt asset
       spawn: { cwd: ".", argv: ["/bin/cat"], env: {} } }));
     expect(JSON.parse((await lines.next()).value!).type).toBe("ok");
 
+    await expect(reserveLauncherChange(dir)).rejects.toThrow("idle daemon");
     const result = run("update", "--from", release);
     expect(result.stdout.toString()).toContain("when idle");
     expect(result.stderr.toString()).toContain("[=========] Release activated");
@@ -59,6 +68,7 @@ if (bin && release) test("signed update drains the daemon, rejects corrupt asset
     expect(cached.stderr.toString()).toContain("No update needed");
     expect(cached.stderr.toString()).not.toContain("MiB/s");
     const next = JSON.parse(JSON.parse(run("daemon", "release").stdout.toString()).payload);
+    expect(Object.keys(next.claudeLauncher).sort()).toEqual(Object.keys(next.files).sort());
     expect(next.id).not.toBe(before.buildId);
     expect(run("--build-id").stdout.toString().trim()).toBe(next.id);
     expect(JSON.parse(run("status", "--json").stdout.toString()).buildId).toBe(next.id);
@@ -431,6 +441,10 @@ if (bin) test("Lite embeds and verifies the native Linux launcher without networ
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     const file = result.stdout.toString().trim().split(" ").at(-1)!;
     expect(file).toBe(join(home, ".cli-remote/launchers", await digest(file), "claude"));
+    if (release) {
+      const manifest = JSON.parse(JSON.parse(readFileSync(join(release, "release.json"), "utf8")).payload);
+      expect(await digest(file)).toBe(manifest.claudeLauncher[target()]);
+    }
     expect(readFileSync(file).readUInt16LE(18)).toBe(process.arch === "arm64" ? 183 : 62);
     writeFileSync(file, "damaged");
     expect(install().success).toBeTrue();

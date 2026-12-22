@@ -15,7 +15,7 @@ if (release && !privatePath) throw new Error("set CLI_REMOTE_SIGNING_KEY to an E
 const privateKey = release ? createPrivateKey(readFileSync(privatePath!)) : undefined;
 if (privateKey && privateKey.asymmetricKeyType !== "ed25519") throw new Error("expected Ed25519 key");
 const publicKey = privateKey ? createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString() : "";
-const manifest: Manifest = { id: randomUUID(), version: pkg.version, codex: pkg.dependencies["@openai/codex"], files: {}, gzip: {} };
+const manifest: Manifest = { id: randomUUID(), version: pkg.version, codex: pkg.dependencies["@openai/codex"], files: {}, gzip: {}, claudeLauncher: {} };
 const requested = args.filter(arg => arg !== "--release" && arg !== "--all");
 if (requested.length > 1 || (requested.length && args.includes("--all"))) throw new Error("choose one Linux target or --all");
 const platforms = requested.length ? [target(requested[0])] : release || args.includes("--all") ? Object.keys(targets) : [target()];
@@ -39,9 +39,11 @@ for (const name of platforms) {
     if (!compile.success || readFileSync(launcher).readUInt16LE(18) !== (arm ? 183 : 62)) {
       throw new Error("failed to build Claude launcher for " + platform);
     }
+    const launcherHash = await digest(launcher);
+    manifest.claudeLauncher![platform] = launcherHash;
     const entry = join(temp, "entry.ts");
     writeFileSync(entry, `import path from "./launcher.bin" with { type: "file" };
-      globalThis.__claudeLinux = { path, sha256: "${await digest(launcher)}" };
+      globalThis.__claudeLinux = { path, sha256: "${launcherHash}" };
       await import(${JSON.stringify(resolve("src/main.ts"))});`);
     const result = Bun.spawnSync([process.execPath, "build", ...flags, "--target=bun-" + platform + suffix,
       entry, "--outfile", file], { stdout: "inherit", stderr: "inherit" });

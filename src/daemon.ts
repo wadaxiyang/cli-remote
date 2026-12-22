@@ -57,6 +57,32 @@ export async function ask<T = any>(req: Control, dir = daemonDir(), timeoutMs = 
   });
 }
 
+// Hold an idle window until the updater disconnects. A failed or interrupted
+// updater cannot leave the daemon permanently locked.
+export async function reserveLauncherChange(dir = daemonDir()) {
+  const deadline = Date.now() + 6000;
+  for (;;) {
+    const socket = await dial(join(dir, "daemon.sock")).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT" && error.code !== "ECONNREFUSED") throw error;
+    });
+    if (!socket) return;
+    const state = await new Promise<string | null>(resolve => {
+      socket.setTimeout(3000, () => socket.destroy());
+      readLine(socket, line => resolve(line));
+      socket.write('{"launcherChange":true}\n');
+    });
+    if (state === "ready") {
+      socket.setTimeout(0);
+      socket.on("error", () => socket.destroy());
+      return socket;
+    }
+    socket.destroy();
+    if (state !== "draining" || Date.now() >= deadline)
+      throw Error("Cannot reserve an idle daemon for the Claude launcher. Retry update when idle");
+    await Bun.sleep(200);
+  }
+}
+
 // A long-lived service must not lend the installing login's terminal,
 // connection metadata or forwarded agent to unrelated future sessions.
 export function serviceEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -124,8 +150,8 @@ export async function serve(dir = daemonDir()): Promise<void> {
 
   const { openSpool } = await import("./spool");
   const spool = openSpool(join(dir, "daemon.db")), instances = new Map<string, Instance>();
-  const { buildId } = await import("./distribution/release");
-  const ccRuntime = await initializeRuntime();
+  const { buildId, syncStartupLauncher } = await import("./distribution/release");
+  const ccRuntime = await initializeRuntime(syncStartupLauncher);
   const info = { version: pkg.version, protocol: PROTOCOL, pid: process.pid, buildId };
   const version = versionService(serviceEnv());
   const usage = (await import("./usage/center")).usageService(dir);
@@ -134,9 +160,9 @@ export async function serve(dir = daemonDir()): Promise<void> {
   let queries = 0;
   let closing = 0;
   let stopping = false;
-  let reloadPending = false;
+  let reloadPending = false, changingLauncher = false;
   const reloadWhenIdle = () => {
-    if (!reloadPending || stopping || instances.size || queries || closing) return;
+    if (!reloadPending || stopping || changingLauncher || instances.size || queries || closing) return;
     // exec preserves the systemd service PID. Re-enter the original wrapper
     // so rollback also works when the current executable came from the cache.
     const wrapper = join(home, ".local/bin/cli-remoted");
@@ -343,8 +369,24 @@ export async function serve(dir = daemonDir()): Promise<void> {
         return void send(socket, { type: "ack_in", seq: msg.seq });
       }
 
+      if (req.launcherChange === true) {
+        if (changingLauncher || stopping || reloadPending || queries) return endJson({ busy: true });
+        const live = [...instances.values()];
+        if (live.some(i => !i.drain || i.replaying || i.state !== "running" || i.activity !== "idle"))
+          return endJson({ busy: true });
+        parser.stop();
+        if (live.length || closing) {
+          for (const i of live) send(i.client, { type: "drain" });
+          return void socket.end("draining\n");
+        }
+        changingLauncher = true;
+        socket.once("close", () => { changingLauncher = false; setImmediate(reloadWhenIdle); });
+        return void socket.write("ready\n");
+      }
+      if (changingLauncher && (req.versions || req.catalog || req.usage || req.type === "hello"))
+        return fail("busy", "Claude launcher update in progress");
       if (req.nightly) {
-        if (nightly || stopping || reloadPending) return endJson({ blocked: "busy" });
+        if (nightly || changingLauncher || stopping || reloadPending) return endJson({ blocked: "busy" });
         const controller = nightly = new AbortController();
         parser.stop();
         querying = true;

@@ -25,7 +25,7 @@ Multiple workers can share one center. Provider credentials stay on the center. 
 
 Both machines use the same Lite build for their architecture. The Linux builds target x64 and ARM64 with glibc. The worker needs non-interactive SSH access to the center. It can run under a regular user account without Bun, Node.js, or a provider login.
 
-> [Upgrading to v0.2.10](docs/releases/v0.2.10.md) · Update Claude Code separately to `2.1.354` on the center for Opus 5.6 and Sonnet 5.6. Paseo plugin v1.2.5 shows countdowns for Codex retries and SSH reconnects.
+> [Upgrading to v0.2.11](docs/releases/v0.2.11.md) · On the center, `cli-remote update` syncs Lite, the installed standard Web service and the active managed Claude isolation launcher. Repeating the update can repair a stale launcher. Vendor CLIs and the Paseo plugin have separate updates.
 
 > Upgrading from v0.2.5 with Codex? Update the center's Codex CLI to `0.178.0` after updating Lite. For a managed installation, run `cli-remote cli update codex` on the center. Workers sync the matching execution package with Lite.
 
@@ -202,7 +202,7 @@ Choose **Codex (remote)**, **Claude Code (remote)**, **Grok Build (remote)** or 
 | Show the role and saved center | Either | `cli-remote status` |
 | Use another center for one session | Worker | `cli-remote cc --host otherbox` |
 | List active instances | Center | `cli-remote daemon status` |
-| Update cli-remote itself | Center | `cli-remote update` |
+| Update cli-remote and its active managed components | Center | `cli-remote update` |
 | Show CLI sources and cached recommendations | Center | `cli-remote cli list` |
 | Refresh signed recommendations | Center | `cli-remote cli check` |
 | Install a managed CLI alongside the system installation | Center | `cli-remote cli install grok` |

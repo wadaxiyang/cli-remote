@@ -85,7 +85,7 @@ cli-remote codex doctor
 
 ## 中心机托管安装
 
-`cli-remote update` 只更新本体。工作机随本体同步配套的 Codex 执行环境。中心机上的 Claude Code、Codex、Grok Build 和 DSH 分别由 `cli-remote cli` 管理。可以只托管其中一家，其他后端继续使用已有安装。
+中心机运行 `cli-remote update` 统一切换 Lite、默认入口、守护进程、已安装的标准 Web 服务和已启用的托管 Claude Linux 隔离启动器。工作机随本体同步配套的 Codex 执行环境。中心机上的 Claude Code、Codex、Grok Build 和 DSH 分别由 `cli-remote cli` 管理。可以只托管其中一家，其他后端继续使用已有安装。
 
 | 操作 | 中心机命令 |
 | --- | --- |
@@ -181,6 +181,12 @@ A 验证完整签名清单，只安装并试启动本机架构的 Lite。已有�
 已安装 [History Web 用户服务](../history-web/README.md#验证与分发) 的中心机 A 还会按签名清单的可选 `web` 摘要校验独立文件 `cli-remote-history-web.json`。镜像和离线目录应保留该文件。内容相同会复用已校验的目录。工作机和未安装 Web 的中心机均跳过此步骤。`install.sh` 仍只下载本机的 Lite 和校验表。
 
 从 v0.2.4 及更早的官方启动器首次过渡时，旧版先激活 Lite。新版守护进程空闲重载后会替换识别出的旧启动器，并在后台补齐 Web。若补齐失败，原 Web 保留，查看 `journalctl --user -u cli-remoted` 并重新执行相同的更新命令。自定义启动脚本和符号链接不会被替换。此后新版启动器在激活 Lite 前完成 Web 检查。
+
+从 v0.2.11 起，签名清单的 `claudeLauncher` 按架构记录 Lite 内嵌的 Claude 隔离启动器摘要，无需额外下载。启用了 [Linux 隔离](claude-linux.md) 的中心机会核对当前启动器，即使同版本也能修复缺失或过期的文件。回滚到没有该字段的版本时，从已校验的目标 Lite 提取启动器。若无法确认目标程序，更新中止。
+
+- 支持默认系统路径和按摘要保存的用户路径。系统文件有变化时需要 sudo。自定义路径、AppArmor 规则、账号目录和身份标识保持原样。
+- 需要更换启动器时，先排空空闲连接并暂停接收新任务。仍有任务、断线实例或查询时，请等守护进程空闲后重试。替换后验证命名空间，再切换 Web 和 Lite。后续激活失败时尝试恢复原启动器和 Web，并报告恢复失败的环节。
+- 首次从 v0.2.10 或更早版本升级时，旧更新程序只处理它认识的组件。新守护进程在空闲重载后、接受 Claude 任务前补齐启动器。若无法免交互执行 sudo，隔离模式下的 Claude 暂停服务。请在中心机终端再次运行 `cli-remote update`，再用 `cli-remote runtime check cc --json` 检查结果。
 
 升级和回滚都会触发[守护进程重载](usage.md#守护进程与断线重连)。使用 `cli-remote daemon status` 核对运行版本。空闲连接会自动释放，正在执行的任务和查询会继续运行。断线实例仍按原有期限等待重连。首次从旧版升级时，旧进程无法识别重载通知，可能仍需在客户端关闭空闲会话。
 
