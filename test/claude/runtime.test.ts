@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isolatedRuntime, pinIsolation, prepareIsolated, scopeId, verifyRuntime } from "../../src/claude/runtime";
 import { lockedLaunch, sessionArgs } from "../../src/claude/writer";
+import { atomicWrite } from "../../src/distribution/files";
 import { agentTarget } from "../../src/managed/paths";
 import { linuxFixture } from "./linux-fixture";
 
@@ -60,7 +61,8 @@ test("system and managed selection keep one environment and reject a broken sele
   expect(target).toThrow(/unavailable/);
   writeFileSync(managed, readFileSync(bin, "utf8"), { mode: 0o700 });
   await expect(verifyRuntime(target().runtime!)).rejects.toThrow(/mismatch/);
-  writeFileSync(managed, readFileSync(bin, "utf8").replace("2.1.348", version));
+  // The parallel auth probe can still be executing the old file after the version mismatch.
+  atomicWrite(managed, readFileSync(bin, "utf8").replace("2.1.348", version), 0o700);
   const selected = target();
   expect(selected.env.CLI_REMOTE_CC_PROGRAM).toBe(managed);
   expect(selected.runtime!.id).toBe(system.runtime!.id);
