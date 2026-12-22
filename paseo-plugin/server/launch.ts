@@ -39,7 +39,10 @@ export function launch(
     else childEnv.CLI_REMOTE_DAEMON = "off";
     // Old Linux launchers parse argv before selecting the signed worker
     // release. Only Codex understood --mode before v0.1.11.
-    if (backend === "codex" && c.codexMode !== "upstream") args.push("--mode", c.codexMode);
+    if (backend === "codex") {
+      if (c.codexMode !== "upstream") args.push("--mode", c.codexMode);
+      if (c.codexReviewSeconds) childEnv.CLI_REMOTE_CODEX_AUTO_REVIEW_TIMEOUT_MS = String(Number(c.codexReviewSeconds) * 1000);
+    }
   }
   return { command: executable(c.command, env.PATH ?? ""), args, env: childEnv };
 }

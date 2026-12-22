@@ -12,6 +12,8 @@ export function checkSchema(dir: string) {
     if (!methods.has(method)) throw new Error("Codex missing RPC " + method);
   }
   const fields = {
+    ItemGuardianApprovalReviewStartedNotification: ["threadId", "turnId", "reviewId", "review"],
+    ItemGuardianApprovalReviewCompletedNotification: ["threadId", "turnId", "reviewId", "review"],
     EnvironmentAddParams: ["environmentId", "execServerUrl", "authBearerToken"],
     EnvironmentInfoParams: ["environmentId"], EnvironmentInfoResponse: ["cwd"],
     ThreadListParams: ["includedThreadIds", "archived", "cwd", "modelProviders"], ThreadListResponse: ["data"],

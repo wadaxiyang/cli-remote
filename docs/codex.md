@@ -42,6 +42,8 @@ B 上的 shell、工作区和工具链
 
 复用 [codex-acp 的初始模式](https://github.com/agentclientprotocol/codex-acp/blob/v2.16.1/README.md)。工作机清除外部传入的 `INITIAL_AGENT_MODE`，只从显式参数设置它。完全访问映射到 `agent-full-access`。新建和恢复时验证返回的模式。上游负责随后的模式切换和每轮的审批、沙箱参数。升级时核对 `AgentMode.isAllowedBy`、`configRequirements/read` 和会话的 `configOptions`。
 
+工作机在 `thread/start` 和 `thread/resume` 的 `config.auto_review.timeout_ms` 中传入[单次自动审批时限](usage.md#codex-权限)，默认 600000 毫秒。该值覆盖中心机的[上游默认值](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/core/config.schema.json#L457-L462)，保留其余策略。工作机仅跟踪当前已加载线程和运行中轮次的 `item/autoApprovalReview/started` 与 `completed`，按 `reviewId` 配对。连接记录只包含等待时间、数量、时限、过载提示和最近一次结果，不保存命令、审批理由或原始标识。Guardian 的重试使用独立的轮次 ID，不能把连接上的过载提示当成某条命令的重试倒计时。
+
 `doctor` 不调用中心机的 `command/exec`，该接口没有工作机环境参数。完整执行另以模拟模型和真实 Codex 验证，覆盖 SSH 直连与守护模式下的 Shell 写入、只读恢复及切换权限不重放输入。回环测试共享文件系统，仍需独立双机验证完全访问模式。
 
 ## MCP 工具桥接
@@ -74,6 +76,7 @@ A 保存 Codex 原生线程。B 仅索引自身创建的线程，按工作机 UU
 在 Linux x86_64 上运行实际发布的适配器和两个 Codex 进程，隔离 HOME 和 CODEX_HOME，使用本地模拟 Responses 服务。测试不使用真实订阅。
 
 - `bun test` 运行协议与隔离测试、SSH 失败测试以及模拟 SSH 的端到端测试。`CLI_REMOTE_TEST_SSH=1 bun test` 将端到端测试切换为临时 OpenSSH 服务。两种模式都验证了 `doctor` 的握手和沙箱检查结果、新建、审批允许与拒绝、主动取消、文本记录、重启后列举和加载会话。握手期间的断线和转发失败由单独的模拟测试覆盖。
+- 自动审批回归在中心机临时配置中设置 50 毫秒时限，模拟审批服务延迟 350 毫秒。验证新建远程会话采用 600000 毫秒，恢复同一会话时改用工作机指定的 12000 毫秒。两次均检查等待状态、批准结果和工作机实际写入次数。另用隔离的 Codex 0.178.0 App Server 将模拟审批延迟到 95 秒，确认超过上游默认的 90 秒后仍能收到批准且只执行一次。未模拟真实服务的容量恢复时间。
 - 审批测试使用 `read-only` 模式并通过 `exec_command` 调用 `apply_patch`，确保项目内写入需要审批。`workspace-write` 允许这类写入，沙箱正常时可能直接执行。批准补丁、调用一次 MCP 并完成回复共请求模拟模型三次，拒绝补丁和中途取消各一次。模拟模型收到首个请求时中断 SSH，恢复后确认补丁和 MCP 工具完成，工具写入只有一次。`doctor` 没有请求模型。上游自动审批可能产生额外请求。
 - 观察到 `thread/resume` 的 `environments` 为空，因此在每次 `turn/start` 重新指定工作机。Linux 沙箱预检通过时，恢复会话后切换到 `workspace-write`，验证 Shell 无需提权即可写入项目，且网络命名空间与测试进程不同。Ubuntu 24.04 按[沙箱诊断](distribution.md#沙箱诊断)配置后通过。回环测试两端共享文件系统，仍需独立双机验证执行位置。
 

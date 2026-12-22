@@ -52,6 +52,8 @@ for (const reconnect of [false, true]) test(reconnect
   const reply = "done\n\n```mermaid\nflowchart LR\nA --> B\n```\n\n[试听](./sample.wav)";
   const prompts: string[][] = [];
   const inputs: any[] = [];
+  let reviewStart = Infinity;
+  let reviewLink: unknown;
   let onPrompt: (() => void) | undefined;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -94,7 +96,19 @@ for (const reconnect of [false, true]) test(reconnect
         const status = Bun.spawnSync([...entry, "workers", "--json"], { cwd: host, env: { HOME: host, PATH: env.PATH } });
         duringTurn = { workers: JSON.parse(status.stdout.toString()).workers, links: connections(work, env) };
       }
-      const item = id === 6 || id === 8
+      const step = id - reviewStart;
+      if (step === 2) {
+        // Hold the Guardian response until the worker has observed the start.
+        await Bun.sleep(350);
+        reviewLink = connections(work, env)[0];
+      }
+      const item = step === 1
+        ? { type: "function_call", name: "exec_command", id: "fc_review", call_id: "review_" + id,
+          arguments: JSON.stringify({ cmd: "echo once >> approved.txt", sandbox_permissions: "require_escalated",
+            justification: "Test automatic approval" }) }
+        : step === 2
+        ? { type: "message", role: "assistant", id: "decision", content: [{ type: "output_text", text: '{"outcome":"allow"}' }] }
+        : id === 6 || id === 8
         ? { type: "function_call", name: "exec_command", id: "fc_" + id, call_id: "c" + id,
           arguments: JSON.stringify({ cmd: id === 6 ? "pwd > full-access-worker.txt"
             : "readlink /proc/self/ns/net > sandbox-worker.txt" }) }
@@ -120,6 +134,8 @@ for (const reconnect of [false, true]) test(reconnect
   });
   writeFileSync(join(host, "config.toml"), `model="gpt-5.4"
 model_provider="mock"
+[auto_review]
+timeout_ms=50
 [model_providers.mock]
 name="mock"
 base_url="http://127.0.0.1:${server.port}/v1"
@@ -353,6 +369,30 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
         expect(existsSync(join(host, "sandbox-worker.txt"))).toBeFalse();
       }
     } finally { await limited.close(); }
+    // A resumed thread must get the worker override too. The center's own
+    // 50 ms deadline would time out both calls before the mock responds.
+    let reviewed = "";
+    for (const timeoutMs of [600_000, 12_000]) {
+      const reviewEnv = reviewed ? { ...env, CLI_REMOTE_CODEX_AUTO_REVIEW_TIMEOUT_MS: String(timeoutMs) } : env;
+      const acp = client("codex", work, reviewEnv, false, ["--mode", "agent"]);
+      try {
+        await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+        const params = { cwd: work, mcpServers: [] };
+        if (reviewed) await acp.call("session/load", { ...params, sessionId: reviewed });
+        else reviewed = (await acp.call("session/new", params)).sessionId;
+        reviewStart = inputs.length;
+        reviewLink = undefined;
+        await acp.call("session/prompt", { sessionId: reviewed, prompt: [{ type: "text", text: "review" }] });
+        expect(reviewLink).toMatchObject({ autoReview: { count: 1, timeoutMs }, activity: "approval" });
+        expect(JSON.stringify(reviewLink)).not.toContain("approved.txt");
+        const link = connections(work, env)[0];
+        expect(link?.autoReview).toBeUndefined();
+        expect(link?.lastAutoReview).toBe("approved");
+        expect(acp.events).not.toContain("session/request_permission");
+        expect(readFileSync(join(work, "approved.txt"), "utf8")).toBe(timeoutMs === 600_000 ? "once\n" : "once\nonce\n");
+        expect(existsSync(join(host, "approved.txt"))).toBeFalse();
+      } finally { await acp.close(); }
+    }
     const listing = Bun.spawnSync([...entry, "sessions", "--all", "--backend", "codex", "--json"], { cwd: home, env });
     expect(JSON.parse(listing.stdout.toString()).sessions).toContainEqual(expect.objectContaining({ sessionId, cwd: work }));
     const files = [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: home, absolute: true, dot: true })];
@@ -364,4 +404,4 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
-}, 60000);
+}, binary ? 90_000 : 60_000);

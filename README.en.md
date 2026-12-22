@@ -25,7 +25,7 @@ Multiple workers can share one center. Provider credentials stay on the center. 
 
 Both machines use the same Lite build for their architecture. The Linux builds target x64 and ARM64 with glibc. The worker needs non-interactive SSH access to the center. It can run under a regular user account without Bun, Node.js, or a provider login.
 
-> [Upgrading to v0.2.11](docs/releases/v0.2.11.md) · On the center, `cli-remote update` syncs Lite, the installed standard Web service and the active managed Claude isolation launcher. Repeating the update can repair a stale launcher. Vendor CLIs and the Paseo plugin have separate updates.
+> [Upgrading to v0.3.1](docs/releases/v0.3.1.md) · Remote Codex auto reviews now have a 10-minute deadline. Update the Paseo plugin to v1.2.7 to customize it and see pending reviews in the chat footer.
 
 > Upgrading from v0.2.5 with Codex? Update the center's Codex CLI to `0.178.0` after updating Lite. For a managed installation, run `cli-remote cli update codex` on the center. Workers sync the matching execution package with Lite.
 
@@ -123,7 +123,7 @@ For center-only Claude Code tasks, open **[Nightly tasks](history-web/README.md#
 
 ## Paseo plugin
 
-Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. Plugin v1.2.6 was tested with SDK 0.22.0. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions. Choose **Paseo 插件** on the worker menu to check, enable, install or update the plugin, or run the following commands.
+Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. Plugin v1.2.7 was tested with SDK 0.22.0. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions. Choose **Paseo 插件** on the worker menu to check, enable, install or update the plugin, or run the following commands.
 
 ```sh
 paseo daemon config set pluginsEnabled true

@@ -30,3 +30,11 @@ export function allowedMode(requirements: unknown, mode: CodexMode): boolean {
     allows("allowedApprovalPolicies", full ? "never" : "on-request") &&
     allows("allowedApprovalsReviewers", mode === "agent" ? "auto_review" : "user");
 }
+
+// Codex accepts a u32 in milliseconds. Zero explicitly disables the deadline.
+export function autoReviewTimeout(value = process.env.CLI_REMOTE_CODEX_AUTO_REVIEW_TIMEOUT_MS) {
+  if (value === undefined) return 600_000;
+  if (!/^\d+$/.test(value) || Number(value) > 0xffff_ffff)
+    throw new Error("CLI_REMOTE_CODEX_AUTO_REVIEW_TIMEOUT_MS must be an integer from 0 to 4294967295");
+  return Number(value);
+}

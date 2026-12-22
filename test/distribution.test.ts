@@ -1,4 +1,4 @@
-import { allowedMode, parseMode } from "../src/codex/permissions";
+import { allowedMode, autoReviewTimeout, parseMode } from "../src/codex/permissions";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -71,4 +71,12 @@ test("Codex modes reject conflicting flags, unconfirmed and restricted full acce
     expect(allowedMode(policy, "full-access")).toBeFalse();
   }
   expect(allowedMode({ allowedApprovalPolicies: ["on-request"] }, "workspace-write")).toBeTrue();
+});
+
+test("remote Codex accepts only unsigned millisecond review budgets", () => {
+  expect(autoReviewTimeout("0")).toBe(0);
+  expect(autoReviewTimeout("900000")).toBe(900000);
+  expect(autoReviewTimeout("4294967295")).toBe(4294967295);
+  for (const value of ["", "-1", "1.5", "10m", "1e3", "4294967296"])
+    expect(() => autoReviewTimeout(value)).toThrow("CLI_REMOTE_CODEX_AUTO_REVIEW_TIMEOUT_MS");
 });

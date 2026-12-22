@@ -78,7 +78,10 @@ export function LinkDetails({ row, c, t, compact }: { row: Link; c: Colors; t: T
   }[row.reason];
   return <>
     <RetryNotice row={row} c={c} />
-    {row.activity && row.state === "connected" && <Detail c={c} label={t("Task", "任务")}
+    {row.backend === "codex" && row.lastAutoReview && <Detail c={c} label={t("Last auto review", "上次自动审批")}
+      value={{ approved: t("Approved", "通过"), denied: t("Denied", "拒绝"), timedOut: t("Timed out", "超时"),
+        aborted: t("Aborted", "已中止") }[row.lastAutoReview]} />}
+    {row.activity && !row.autoReview && row.state === "connected" && <Detail c={c} label={t("Task", "任务")}
       value={{ idle: t("Idle", "空闲"), running: t("Running", "执行中"), approval: t("Awaiting approval", "等待审批") }[row.activity]} />}
     {reason && <Detail c={c} label={t("Reason", "原因")} value={reason} />}
     {!!since && <Detail c={c} label={t("Reconnecting for", "重连耗时")} value={Math.floor(elapsed / 1000) + " s"} />}

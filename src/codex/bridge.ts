@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Frame } from "../wire";
 import { checkVersion, parseVersion } from "../compatibility";
 import { Sessions } from "../sessions";
+import { AutoReviews } from "./reviews";
 import { legacyThread } from "./legacy";
 
 type Send = (message: Frame) => void;
@@ -23,11 +24,13 @@ export class Bridge {
   private promptChanges = new Map<string, { hash: string; update?: string }>();
   private verifying = new Map<Id, { frame: Frame; commit: () => boolean }>();
   private active = new Set<string>();
-  private turns = new Set<string>();
+  private turns = new Map<string, string>();
+  private reviews: AutoReviews;
   private requests = new Map<Id, string>();
   private completedBeforeReply = new Set<string>();
 
   get activity() {
+    if (this.reviews.waiting) return "approval" as const;
     for (const method of this.requests.values()) if (/approval/i.test(method)) return "approval" as const;
     return this.idle ? "idle" as const : "running" as const;
   }
@@ -38,12 +41,12 @@ export class Bridge {
 
   constructor(
     private sessions: Sessions,
-    private channel: { retries?: import("./retry").CodexRetries; url: string; token: string; registerSession?: (id: string) => void; publish?: (servers: Record<string, any>) => object },
+    private channel: { reviews?: AutoReviews; retries?: import("./retry").CodexRetries; url: string; token: string; registerSession?: (id: string) => void; publish?: (servers: Record<string, any>) => object },
     private remote: Send,
     private client: Send,
     private fail: (e: Error) => void,
     private connected: () => void,
-  ) {}
+  ) { this.reviews = channel.reviews ?? new AutoReviews(); }
 
   fromClient = (frame: Frame) => {
     const { method, id, params: p = {} } = frame;
@@ -90,9 +93,11 @@ export class Bridge {
     }
     if (method === "thread/start" || method === "thread/resume") {
       if (method === "thread/resume" && !this.sessions.owns(p.threadId)) return reject("unknown workspace thread");
+      // Bind the budget to this thread only, including later mode changes.
+      p.config ??= {};
+      p.config.auto_review = { ...p.config.auto_review, timeout_ms: this.reviews.timeoutMs };
       if (policy) {
         p.developerInstructions = [p.developerInstructions, policy.instructions].filter(Boolean).join("\n\n");
-        p.config ??= {};
         p.config.features = { ...p.config.features, multi_agent: false, multi_agent_v2: false };
       }
       if (p.config?.mcp_servers && Object.keys(p.config.mcp_servers).length) {
@@ -102,7 +107,7 @@ export class Bridge {
       }
       // The adapter trusts the selected directory locally. Don't transfer that
       // trust decision to a path with the same spelling on the SSH host.
-      if (p.config) delete p.config.projects;
+      delete p.config.projects;
       if (method === "thread/start") p.environments = [this.env];
     }
     if (method === "turn/start") {
@@ -173,8 +178,8 @@ export class Bridge {
       this.pending.delete(id);
       // turn/start acknowledges acceptance, not completion. Notifications
       // can arrive before the response, including a very short entire turn.
-      if (action === "turn/start" && result?.turn?.status === "inProgress" &&
-          !this.completedBeforeReply.has(result.turn.id)) this.turns.add(result.turn.id);
+      if (action === "turn/start" && request?.threadId && result?.turn?.status === "inProgress" &&
+          !this.completedBeforeReply.has(result.turn.id)) this.turns.set(result.turn.id, request.threadId);
       if (!this.pending.size) this.completedBeforeReply.clear();
       if (result && action === "thread/list") {
         result.data = result.data.filter((thread: { id: string }) => this.sessions.owns(thread.id));
@@ -199,8 +204,10 @@ export class Bridge {
         this.channel.registerSession?.(thread.id);
       }
     }
-    if (method === "turn/started" && p.turn?.id) this.turns.add(p.turn.id);
-    if (method === "turn/completed" && p.turn?.id) {
+    if (method === "turn/started" && p.turn?.id && this.active.has(p.threadId)) this.turns.set(p.turn.id, p.threadId);
+    if (method === "turn/completed" && p.turn?.id && this.active.has(p.threadId) &&
+        (!this.turns.has(p.turn.id) || this.turns.get(p.turn.id) === p.threadId)) {
+      this.reviews.observe(method, p);
       this.turns.delete(p.turn.id);
       if (this.pending.size) this.completedBeforeReply.add(p.turn.id);
       const change = this.promptChanges.get(p.threadId);
@@ -215,7 +222,8 @@ export class Bridge {
       if (id != null) this.remote({ id, error: { code: -32602, message: "unknown workspace thread" } });
       return;
     }
-    if (method && this.active.has(threadId) && (method === "turn/completed" || this.turns.has(p.turnId))) {
+    if (method && this.active.has(threadId) && (method === "turn/completed" || this.turns.get(p.turnId) === threadId)) {
+      if (method.startsWith("item/autoApprovalReview/")) this.reviews.observe(method, p);
       this.channel.retries?.observe(method, p);
     }
     if (method && id != null) this.requests.set(id, method);

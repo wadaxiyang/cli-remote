@@ -4,7 +4,7 @@ Run Codex, Claude Code, Grok Build or DeepSeek Harness with the login on your ce
 
 ## Install on the worker
 
-Use Paseo 0.21.5 or later. Plugin 1.2.6 was tested with the Paseo 0.22.0 SDK. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
+Use Paseo 0.21.5 or later. Plugin 1.2.7 was tested with the Paseo 0.22.0 SDK. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
 
 On the machine running the Paseo daemon, bind the worker to your center. Skip this step if it is already bound.
 
@@ -90,6 +90,10 @@ While a Remote agent runs, the chat footer and **Session connection** show autom
 In a worker project directory, run `cli-remote connections --json --watch` to follow changes for all local ACP clients. Each line contains a complete snapshot.
 
 ## Codex permissions
+
+**Codex auto review timeout (seconds)** applies when a remote Codex process opens or resumes a session. Leave it blank to inherit the worker’s `CLI_REMOTE_CODEX_AUTO_REVIEW_TIMEOUT_MS` (milliseconds, default 600000). Enter `900` for 15 minutes or `0` for no review deadline. The setting preserves the selected permissions and sandbox. Cancellation and transport timeouts still apply.
+
+The chat footer and **Session connection** show pending auto reviews, the longest wait and the per-review limit. A busy warning means the same Codex connection reported overload. The panel also shows the latest review result. Approval alone does not confirm execution.
 
 **Default Codex permissions** in settings controls new sessions on the worker. Leave it at **Codex default** or select read-only, workspace write, auto review or full access. Saving full access requires explicit confirmation. It disables the Codex sandbox and command approvals, allowing access to files and network available to the worker user.
 

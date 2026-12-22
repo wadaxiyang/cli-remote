@@ -35,6 +35,7 @@ export const connectionSchema = z.object({
   threshold: z.number().int().min(1).max(99).default(20),
   codexDaemon: z.boolean().default(true),
   codexMode: codexMode.default("upstream"),
+  codexReviewSeconds: z.string().trim().refine(s => !s || (/^\d+$/.test(s) && Number(s) <= 4_294_967)).default(""),
   ccMode: z.enum(["upstream", "default", "acceptEdits", "auto", "plan", "bypassPermissions"]).default("upstream"),
   grokMode: workerMode.default("auto"),
   dshMode: workerMode.default("auto"),

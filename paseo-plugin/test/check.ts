@@ -50,6 +50,7 @@ if (args[0] === "status") {
   if (args.join(" ") !== (watch ? "connections --json --watch --host default" : "connections --host default --json") || process.cwd() !== require("node:path").dirname(__filename)) process.exit(1);
   const base = {id:"one", agentId:"agent1", workspaceId:"p", workerId:"worker", host:"default", backend:"cc",
     version:"1", transport:"daemon", state:"connected", started:1, changed:1, attempts:0};
+  if (fs.existsSync(__filename+".review")) Object.assign(base,{backend:"codex",autoReview:{count:1,since:1000,timeoutMs:600000,action:"private"}});
   if (fs.existsSync(__filename+".retry")) Object.assign(base,{state:"reconnecting",reason:"ssh",attempts:2,nextAttemptAt:5000});
   console.log(JSON.stringify({ connections:[base, {...base,id:"two",agentId:"agent2"}, {...base,host:"other"},
     {...base,workspaceId:"q"}, {...base,agentId:undefined}]}));
@@ -176,6 +177,7 @@ if (args[0] === "status") {
     if (method === "session/new") {
       fs.appendFileSync(process.env.TRACE,JSON.stringify({
         args, cwd:process.cwd(), requested:params.cwd, ssh:process.env.CLI_REMOTE_SSH,
+        reviewMs:process.env.CLI_REMOTE_CODEX_AUTO_REVIEW_TIMEOUT_MS,
         ...(process.env.PROBE ? {track:process.env.CLI_REMOTE_TRACK,state:process.env.XDG_STATE_HOME}:{})
       })+"\\n");
       result = {sessionId:"local",configOptions:options()};
@@ -379,6 +381,7 @@ for (const backend of backends)
       await assert.rejects(open(connection, "", "no-directory"), /project directory/);
       await open(connection, a, "a");
       c.host = "second";
+      c.codexReviewSeconds = "765";
       await open(connection, b, "b");
       c[backend] = false;
       assert.equal((await agent.status!({ launch: base })).available, false);
@@ -393,6 +396,7 @@ for (const backend of backends)
         [a, b].map((cwd, i) => ({
           cwd,
           requested: cwd,
+          ...(backend === "codex" && i ? { reviewMs: "765000" } : {}),
           ssh: "ssh -p 2222",
           args: [backend, "--host", i ? "second" : "first", "--daemon"],
         })),
@@ -719,6 +723,11 @@ test("subscriptions isolate active agents by workspace and host and report legac
   assert.deepEqual((await snapshot("agent2")).connections.map(row => row.id), ["two"]);
   assert.deepEqual((await snapshot("agent2", true)).connections, []);
   assert.deepEqual(await snapshot("other"), { unavailable: false, connections: [] });
+  writeFileSync(f.command + ".review", "");
+  const review = links.event.parse(await snapshot("agent2", true)).connections[0];
+  assert.equal(review.id, "two");
+  assert.deepEqual(review.autoReview, { count: 1, since: 1000, timeoutMs: 600000 });
+  assert.deepEqual((await snapshot("other", true)).connections, []);
   writeFileSync(f.command + ".retry", "");
   const retry = await snapshot("agent2", true);
   assert.deepEqual(retry.connections.map(row => row.id), ["two"]);
@@ -731,6 +740,15 @@ test("subscriptions isolate active agents by workspace and host and report legac
 test("Codex permission defaults are explicit and scoped to Codex launches", () => {
   const c = connectionSchema.parse({ command: process.execPath });
   assert.equal(c.codexMode, "upstream");
+  const key = "CLI_REMOTE_CODEX_AUTO_REVIEW_TIMEOUT_MS";
+  assert.equal(launch(c, "codex", { [key]: "100" }).env[key], "100");
+  for (const secs of ["0", "900", "4294967"]) {
+    const custom = connectionSchema.parse({ ...c, codexReviewSeconds: secs });
+    assert.equal(launch(custom, "codex", {}).env[key], String(Number(secs) * 1000));
+    assert.equal(launch(custom, "cc", {}).env[key], undefined);
+  }
+  for (const codexReviewSeconds of ["-1", "1.2", "foo", "4294968"])
+    assert.equal(connectionSchema.safeParse({ codexReviewSeconds }).success, false);
   assert.equal(connectionSchema.safeParse({ codexMode: "bogus" }).success, false);
   for (const codexMode of ["read-only", "workspace-write", "agent", "full-access"] as const) {
     assert.deepEqual(launch({ ...c, codexMode }, "codex").args, ["codex", "--daemon", "--mode", codexMode]);
@@ -1065,4 +1083,20 @@ test("chat notices prioritize the disconnected transport and count down to the n
   assert.equal(retryNotice({ ...row, backend: "cc" }), undefined);
   const unknown = retryNotice({ ...base, upstreamRetry: { since: 1000, overloaded: false } })!;
   assert.match(retryText(zh, unknown, 4500), /已等待 3 秒，重试时间未知/);
+});
+
+test("auto review notices show the oldest wait, bounded overload and transport priority", () => {
+  const zh = (_: string, text: string) => text;
+  const en = (text: string) => text;
+  const row = linkSchema.parse({ id: "a", backend: "codex", host: "center", version: "1", workerId: "w",
+    transport: "daemon", started: 0, changed: 0, attempts: 0, state: "connected",
+    autoReview: { count: 1, since: 1000, timeoutMs: 600000, busyUntil: 20000 } });
+  const notice = retryNotice(row)!;
+  assert.equal(retryText(zh, notice, 4500), "等待 Codex 自动审批 · 3 秒 / 上限 600 秒 · Codex 上游繁忙");
+  assert.equal(retryText(en, notice, 22000), "Awaiting Codex auto review · 21s / limit 600s");
+  const many = retryNotice({ ...row, autoReview: { count: 2, since: 1000, timeoutMs: 0 } })!;
+  assert.equal(retryText(zh, many, 500), "2 项自动审批 · 最长等待 · 0 秒 / 不限时");
+  assert.equal(retryNotice({ ...row, state: "reconnecting", reason: "ssh" })?.kind, "ssh");
+  assert.equal(retryNotice({ ...row, backend: "cc" }), undefined);
+  assert.equal(retryNotice({ ...row, autoReview: undefined, lastAutoReview: "timedOut" }), undefined);
 });

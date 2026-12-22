@@ -1,4 +1,5 @@
-import { CodexRetries, retryTiming } from "./retry";
+import { CodexRetries, retryTiming, type RetryTiming } from "./retry";
+import { AutoReviews } from "./reviews";
 import { trackExec } from "./orphans";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -12,6 +13,7 @@ import { codexSsh } from "../ssh";
 
 export type Channel = {
   retries: CodexRetries;
+  reviews: AutoReviews;
   registerSession?: (id: string) => void;
   ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout"> & { drainWhenIdle?: import("../channel").DrainWhenIdle };
   url: string; token: string; publish: (servers: Record<string, any>) => object;
@@ -19,7 +21,12 @@ export type Channel = {
 
 export async function connect(host: string, signal: AbortSignal, fail: (e: Error) => void): Promise<Channel> {
   signal.throwIfAborted();
+  const reviews = new AutoReviews();
   const retries = new CodexRetries();
+  const onRetry = (hint: RetryTiming) => {
+    retries.timing(hint);
+    if (hint.overloaded) reviews.overloaded(hint.retryAt);
+  };
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-exec-"));
   const token = randomBytes(32).toString("hex");
   const file = join(dir, "token");
@@ -67,9 +74,9 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
   const mcp = mcpGateway(signal);
   if (process.env.CLI_REMOTE_DAEMON !== "off") {
     const { connectRelay } = await import("../relay");
-    const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port, onRetry: retries.timing }, signal, fail);
+    const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port, onRetry }, signal, fail);
     return {
-      retries, ssh, registerSession: ssh.registerSession, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,
+      reviews, retries, ssh, registerSession: ssh.registerSession, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,
       publish: servers => mcp.publish(servers, ssh.ports.mcp),
     };
   }
@@ -83,12 +90,12 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
       if (match) {
         ports.set(Number(match[2]), Number(match[1]));
         if (ports.has(port) && ports.has(mcp.port)) resolve({
-          retries, ssh, url: `ws://127.0.0.1:${ports.get(port)}`, token,
+          reviews, retries, ssh, url: `ws://127.0.0.1:${ports.get(port)}`, token,
           publish: servers => mcp.publish(servers, ports.get(mcp.port)!),
         });
       } else if (line.includes("codex_core::responses_retry")) {
         const hint = retryTiming(line);
-        if (hint) retries.timing(hint);
+        if (hint) onRetry(hint);
       } else process.stderr.write(line + "\n");
     });
   });

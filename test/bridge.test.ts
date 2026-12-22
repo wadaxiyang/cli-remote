@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { CodexRetries } from "../src/codex/retry";
+import type { ReviewMetrics } from "../src/connections";
+import { AutoReviews } from "../src/codex/reviews";
 import { Bridge } from "../src/codex/bridge";
 import { Sessions } from "../src/sessions";
 import type { Frame } from "../src/wire";
@@ -12,11 +14,11 @@ import type { Frame } from "../src/wire";
 let dir: string;
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function setup(userAgent?: string, retries?: CodexRetries) {
+function setup(userAgent?: string, retries?: CodexRetries, reviews?: AutoReviews) {
   dir = mkdtempSync(join(tmpdir(), "cli-remote-unit-"));
   const sessions = new Sessions("codex", "center", dir, "worker", dir);
   const remote: Frame[] = [], client: Frame[] = [], failures: string[] = [];
-  const bridge = new Bridge(sessions, { retries, token: "test-secret", url: "ws://127.0.0.1:4321" },
+  const bridge = new Bridge(sessions, { reviews, retries, token: "test-secret", url: "ws://127.0.0.1:4321" },
     f => remote.push(f), f => client.push(f), e => failures.push(e.message), () => {});
   const send = bridge.fromClient, receive = bridge.fromServer;
   send({ id: 0, method: "initialize", params: { capabilities: { other: true } } });
@@ -67,7 +69,7 @@ test("wrong thread environment cannot create a resumable session", () => {
   register();
   send({ id: 1, method: "thread/start", params: { cwd: dir, config: { projects: { x: {} } } } });
   expect(remote.at(-1)?.params?.environments).toEqual([{ environmentId: "work", cwd: dir }]);
-  expect(remote.at(-1)?.params?.config).toEqual({});
+  expect(remote.at(-1)?.params?.config).toEqual({ auto_review: { timeout_ms: 600_000 } });
   receive({ id: 1, result: { thread: { id: "unbound", environments: [] } } });
   expect(failures).toEqual(["wrong thread environment"]);
   expect(sessions.ids()).toBeEmpty();
@@ -210,4 +212,43 @@ test("only live Codex turns on loaded threads can publish a retry notice", () =>
   receive({ method: "error", params });
   expect(notices).toHaveLength(2);
   expect(notices.at(-1)).toBeUndefined();
+});
+
+test("auto review timeout preserves policy and tracks only active approvals for the matching turn", () => {
+  const metrics: ReviewMetrics[] = [];
+  const reviews = new AutoReviews(420_000, m => metrics.push(m));
+  const { register, bridge, sessions, send, receive, remote } = setup(undefined, undefined, reviews);
+  register();
+  const threadId = "mine", turnId = "t1";
+  sessions.record(threadId, {});
+  send({ id: 1, method: "thread/resume", params: { threadId, approvalsReviewer: "user",
+    config: { auto_review: { policy: "preserve" }, features: { other: true } } } });
+  expect(remote.at(-1)?.params).toMatchObject({ approvalsReviewer: "user",
+    config: { auto_review: { policy: "preserve", timeout_ms: 420000 }, features: { other: true } } });
+  receive({ id: 1, result: { thread: { id: threadId } } });
+  const start = { threadId, turnId, reviewId: "private-review", action: { command: "private-command" } };
+  const started = "item/autoApprovalReview/started", completed = "item/autoApprovalReview/completed";
+  receive({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+  receive({ method: started, params: { ...start, threadId: "foreign" } });
+  receive({ method: started, params: { ...start, turnId: "stale" } });
+  reviews.overloaded(Date.now() + 10000);
+  expect(metrics).toBeEmpty();
+  receive({ method: started, params: start });
+  receive({ method: started, params: start });
+  expect(bridge.activity).toBe("approval");
+  expect(metrics).toHaveLength(1);
+  const since = metrics[0].autoReview!.since;
+  receive({ method: started, params: { ...start, reviewId: "second" } });
+  const busyUntil = Date.now() + 5000;
+  reviews.overloaded(busyUntil);
+  expect(metrics.at(-1)?.autoReview).toEqual({ count: 2, since, timeoutMs: 420000, busyUntil });
+  receive({ method: completed, params: { ...start, review: { status: "timedOut", rationale: "private" } } });
+  expect(metrics.at(-1)).toMatchObject({ autoReview: { count: 1 }, lastAutoReview: "timedOut" });
+  expect(bridge.activity).toBe("approval");
+  receive({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "interrupted" } } });
+  expect(metrics.at(-1)?.autoReview).toBeUndefined();
+  expect(bridge.activity).toBe("idle");
+  receive({ method: started, params: start });
+  expect(bridge.idle).toBeTrue();
+  expect(JSON.stringify(metrics)).not.toContain("private");
 });

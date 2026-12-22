@@ -180,6 +180,14 @@ function Form({ theme, saved, saving, saveError, save }: FormProps) {
                 "保存后，此工作机的新 Codex 会话默认关闭沙箱和命令审批，可访问当前用户的所有文件和网络。")
               : t("Applies to new Codex sessions on this worker. A session can select another mode.", "作为本工作机新会话的默认值，单个会话可另选权限。")}
           />
+          {draft.codex && <SettingsInput
+            label={t("Codex auto review timeout (seconds)", "Codex 自动审批超时（秒）")}
+            initialValue={draft.codexReviewSeconds}
+            hint={t("Leave blank for the worker setting (default 600 seconds). Zero removes the deadline.",
+              "留空沿用工作机设置，默认 600 秒。填 0 取消时限。")}
+            error={fieldError("codexReviewSeconds") ? t("Enter a whole number from 0 to 4294967.", "请输入 0 至 4294967 的整数。") : undefined}
+            onChangeText={codexReviewSeconds => setDraft(d => ({ ...d, codexReviewSeconds }))}
+          />}
           {(["grok", "dsh"] as const).map(backend => {
             const field = `${backend}Mode` as const;
             return <SettingsSelect<Connection[typeof field]> key={field}

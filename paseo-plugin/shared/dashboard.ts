@@ -9,6 +9,13 @@ export const linkSchema = z.object({
   reason: z.enum(["ssh", "transport", "replay", "busy", "gone", "refused", "protocol", "identity", "timeout"]).optional(),
   lastContact: z.number().int().nonnegative().optional(),
   nextAttemptAt: z.number().int().nonnegative().optional(),
+  autoReview: z.object({
+    since: z.number().int().nonnegative(),
+    count: z.number().int().positive(),
+    timeoutMs: z.number().int().nonnegative(),
+    busyUntil: z.number().int().nonnegative().optional(),
+  }).optional(),
+  lastAutoReview: z.enum(["approved", "denied", "timedOut", "aborted"]).optional(),
   upstreamRetry: z.object({
     since: z.number().int().nonnegative(),
     retryAt: z.number().int().nonnegative().optional(),

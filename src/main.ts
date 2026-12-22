@@ -1,5 +1,5 @@
 #!/usr/bin/env -S bun --no-env-file
-import { parseMode, type CodexMode } from "./codex/permissions";
+import { autoReviewTimeout, parseMode, type CodexMode } from "./codex/permissions";
 import { category, logEvent, logs } from "./logs";
 import { join } from "node:path";
 import pkg from "../package.json";
@@ -50,6 +50,7 @@ Grok and DSH require cli-remoted. Codex defaults to cli-remoted. Use codex --dir
 Grok and DSH modes: auto (default), manual, accept-edits, full-access. Restored sessions use their saved mode or auto.
 Claude modes: default, acceptEdits, plan, auto, bypassPermissions.
 Codex modes: read-only, workspace-write, agent (auto review), full-access.
+CLI_REMOTE_CODEX_AUTO_REVIEW_TIMEOUT_MS sets the auto review deadline (default 600000, 0 disables the deadline).
 --full-access disables the Codex sandbox and command approvals for this invocation.
 Host: --host, CLI_REMOTE_HOST, configured worker center, or ~/.config/cli-remote/host.
 Set CLI_REMOTE_DOWNLOAD=ssh to skip public worker downloads.
@@ -195,6 +196,7 @@ async function main(args: string[]) {
     else fail("unsupported arguments. See --help");
   }
 
+  if (backend === "codex") autoReviewTimeout();
   const target = await host(flag, cc);
   if (mode === "shim" && !process.env.CLI_REMOTE_CENTER_ID) throw new Error("missing verified center identity");
   if (standalone && !selected && mode === "doctor" && machine()?.role === "worker") {

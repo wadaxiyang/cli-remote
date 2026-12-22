@@ -15,6 +15,13 @@ const record = z.object({
   reason: z.enum(["ssh", "transport", "replay", "busy", "gone", "refused", "protocol", "identity", "timeout"]).optional(),
   lastContact: z.number().int().nonnegative().optional(),
   nextAttemptAt: z.number().int().nonnegative().optional(),
+  autoReview: z.object({
+    since: z.number().int().nonnegative(),
+    count: z.number().int().positive(),
+    timeoutMs: z.number().int().nonnegative(),
+    busyUntil: z.number().int().nonnegative().optional(),
+  }).optional(),
+  lastAutoReview: z.enum(["approved", "denied", "timedOut", "aborted"]).optional(),
   upstreamRetry: z.object({
     since: z.number().int().nonnegative(),
     retryAt: z.number().int().nonnegative().optional(),
@@ -67,7 +74,7 @@ export function beginConnection(backend: Backend, host: string, daemon: boolean)
       try {
         const last = read(id);
         if (last.state === "failed") return;
-        if (code) write({ ...last, changed: Date.now(), state: "failed" });
+        if (code) write({ ...last, autoReview: undefined, changed: Date.now(), state: "failed" });
         else unlinkSync(file(id));
       } catch { /* Already removed */ }
     });
@@ -76,7 +83,8 @@ export function beginConnection(backend: Backend, host: string, daemon: boolean)
 }
 
 export type UpstreamRetry = NonNullable<RecordData["upstreamRetry"]>;
-type Metrics = Pick<RecordData, "upstreamRetry" | "activity" | "lastContact" | "pendingInputs" | "replayBytes" | "lingerMs" | "reason" | "reloadPending">;
+export type ReviewMetrics = Pick<RecordData, "autoReview" | "lastAutoReview">;
+type Metrics = ReviewMetrics & Pick<RecordData, "upstreamRetry" | "activity" | "lastContact" | "pendingInputs" | "replayBytes" | "lingerMs" | "reason" | "reloadPending">;
 export type Activity = NonNullable<RecordData["activity"]>;
 
 export function linkMetrics(metrics: Metrics) {
@@ -114,6 +122,7 @@ export function linkState(state: RecordData["state"], attempts = 0, reason?: Rec
     const now = Date.now();
     const reconnectSince = state === "reconnecting" ? row.reconnectSince ?? now : undefined;
     write({ ...row, changed: now, state, reconnects, reconnectSince, nextAttemptAt,
+      autoReview: state === "failed" || state === "closed" ? undefined : row.autoReview,
       upstreamRetry: state === "failed" || state === "closed" ? undefined : row.upstreamRetry,
       lastContact: state === "connected" ? now : row.lastContact,
       reason: state === "connected" ? undefined : reason ?? row.reason,
@@ -182,6 +191,9 @@ export function connections(args: string[]) {
       row.pendingInputs != null && "pending=" + row.pendingInputs,
       row.replayBytes != null && "replay=" + row.replayBytes + "B",
       "reconnects=" + row.reconnects];
+    if (row.state === "connected" && row.autoReview) {
+      detail.push("auto-review=" + row.autoReview.count, "waiting=" + Math.max(0, Math.floor((Date.now() - row.autoReview.since) / 1000)) + "s");
+    }
     const retry = row.state === "connected" ? row.upstreamRetry : undefined;
     if (retry) detail.push(retry.overloaded ? "upstream-overloaded" : "upstream-retrying");
     const next = retry?.retryAt ?? row.nextAttemptAt;
