@@ -383,6 +383,19 @@ describe("patched claude-agent-acp", () => {
     });
   });
 
+  test("patched ACP probes keep upstream credential helper restrictions", async () => {
+    const entry = join(import.meta.dir, "../../node_modules/@agentclientprotocol/claude-agent-acp/dist/claude-cli.js");
+    const { cliProbeOptions } = await import(entry);
+    const opts = cliProbeOptions(undefined, undefined, { apiKeyHelper: "user-helper" });
+    expect(opts.settings).toMatchObject({
+      apiKeyHelper: "user-helper", customHeadersHelper: "", proxyAuthHelper: "",
+      awsCredentialExport: "", awsAuthRefresh: "", gcpAuthRefresh: "", otelHeadersHelper: "",
+      disableAllHooks: true,
+    });
+    expect(cliProbeOptions().settings.apiKeyHelper).toBe("");
+    expect(opts.managedSettings.allowManagedHooksOnly).toBeTrue();
+  });
+
   test("intercepts v1, v2, and known-models query() calls before writer tracking and forwards effective mode/bypass", () => {
     const pkgRoot = join(import.meta.dir, "../../node_modules/@agentclientprotocol/claude-agent-acp");
     const cliSrc = readFileSync(join(pkgRoot, "dist/claude-cli.js"), "utf8");

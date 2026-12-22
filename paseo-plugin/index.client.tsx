@@ -2,7 +2,7 @@ import { TeamPanel } from "./client/team";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { ConnectionSettings } from "./client/connection-settings";
 import { Sidebar, Preflight } from "./client/overview";
-import { Overview, Dashboard, AgentConnection } from "./client/dashboard";
+import { Overview, Dashboard, AgentConnection, RetryFooter } from "./client/dashboard";
 import { titles } from "./client/locale";
 
 export default function contribute(client: PluginClientContext) {
@@ -12,6 +12,7 @@ export default function contribute(client: PluginClientContext) {
   const agent = titles.message("agent");
   client.addSidebarHeaderItem({ id: "remote", title: "cli-remote", Component: Sidebar });
   client.addScreen({ id: "overview", title: titles.message("overview"), Component: Overview });
+  client.addChatFooterItem({ id: "retry", Component: RetryFooter });
   client.addComposerItem({ id: "preflight", Component: Preflight });
   client.addCommandCenterItem({
     id: "open-overview", title: titles.message("overview"), icon, context: "global",

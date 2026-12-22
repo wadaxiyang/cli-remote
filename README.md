@@ -25,6 +25,8 @@ cli-remote 通过 SSH 连接两台机器。**中心机**运行已登录的官方
 
 两端都使用 Linux Lite，支持基于 glibc 的 x64 和 ARM64 系统。工作机需要能通过 SSH 非交互登录中心机，无需 root、Bun、Node.js 或厂商账号登录。
 
+> [v0.2.9 升级说明](docs/releases/v0.2.9.md) · 使用 Opus 5.6 和 Sonnet 5.6 时，请在中心机单独更新 Claude Code 到 `2.1.354`。Paseo 插件 v1.2.5 可显示 Codex 上游重试和 SSH 重连倒计时。
+
 > 从 v0.2.5 升级时，使用 Codex 的中心机还需将官方 CLI 更新到 `0.178.0`。工作机随 Lite 同步执行包。[升级步骤](docs/releases/v0.2.6.md#从旧版升级)
 
 ### 1. 两端安装
@@ -49,7 +51,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | 后端 | 中心机版本 | 登录命令 |
 | --- | --- | --- |
 | Codex CLI | `0.178.0` | `codex login` |
-| Claude Code | `2.1.353`（实测） | `claude auth login` |
+| Claude Code | `2.1.354`（实测） | `claude auth login` |
 | Grok Build | `1.0.116`（公开托管版）或 `2.0.21`（统一版，已验证） | `grok login` |
 | DeepSeek Harness | `0.3.0-rc.4` | `dsh web` |
 
@@ -119,7 +121,7 @@ cli-remote init worker --host devbox
 
 ## Paseo 插件
 
-在**工作机**运行 [Paseo](https://github.com/getpaseo/paseo) 0.21.5 或更高版本的 Daemon，完成上面的绑定后安装插件。插件 v1.2.4 已通过 SDK 0.22.0 测试。插件以当前用户权限运行，请只启用可信来源。可以从工作机管理首页进入 **Paseo 插件**，分别检查插件、启用第三方插件、安装或更新。也可直接运行以下命令。
+在**工作机**运行 [Paseo](https://github.com/getpaseo/paseo) 0.21.5 或更高版本的 Daemon，完成上面的绑定后安装插件。插件 v1.2.5 已通过 SDK 0.22.0 测试。插件以当前用户权限运行，请只启用可信来源。可以从工作机管理首页进入 **Paseo 插件**，分别检查插件、启用第三方插件、安装或更新。也可直接运行以下命令。
 
 ```sh
 paseo daemon config set pluginsEnabled true

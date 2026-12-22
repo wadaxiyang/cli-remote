@@ -14,6 +14,14 @@ const record = z.object({
   activity: z.enum(["idle", "running", "approval"]).optional(),
   reason: z.enum(["ssh", "transport", "replay", "busy", "gone", "refused", "protocol", "identity", "timeout"]).optional(),
   lastContact: z.number().int().nonnegative().optional(),
+  nextAttemptAt: z.number().int().nonnegative().optional(),
+  upstreamRetry: z.object({
+    since: z.number().int().nonnegative(),
+    retryAt: z.number().int().nonnegative().optional(),
+    attempt: z.number().int().positive().optional(),
+    limit: z.number().int().positive().optional(),
+    overloaded: z.boolean(),
+  }).optional(),
   reconnectSince: z.number().int().nonnegative().optional(),
   pendingInputs: z.number().int().nonnegative().optional(),
   replayBytes: z.number().int().nonnegative().optional(),
@@ -67,7 +75,8 @@ export function beginConnection(backend: Backend, host: string, daemon: boolean)
   } catch { /* Diagnostics must not interrupt an ACP session. */ }
 }
 
-type Metrics = Pick<RecordData, "activity" | "lastContact" | "pendingInputs" | "replayBytes" | "lingerMs" | "reason" | "reloadPending">;
+export type UpstreamRetry = NonNullable<RecordData["upstreamRetry"]>;
+type Metrics = Pick<RecordData, "upstreamRetry" | "activity" | "lastContact" | "pendingInputs" | "replayBytes" | "lingerMs" | "reason" | "reloadPending">;
 export type Activity = NonNullable<RecordData["activity"]>;
 
 export function linkMetrics(metrics: Metrics) {
@@ -94,7 +103,7 @@ export function directActivity(activity: () => Activity) {
   };
 }
 
-export function linkState(state: RecordData["state"], attempts = 0, reason?: RecordData["reason"]) {
+export function linkState(state: RecordData["state"], attempts = 0, reason?: RecordData["reason"], nextAttemptAt?: number) {
   const id = process.env.CLI_REMOTE_LINK_ID;
   if (!id || !z.uuidv4().safeParse(id).success) return;
   try {
@@ -104,7 +113,8 @@ export function linkState(state: RecordData["state"], attempts = 0, reason?: Rec
     const reconnects = row.reconnects + Number(state === "connected" && row.state === "reconnecting");
     const now = Date.now();
     const reconnectSince = state === "reconnecting" ? row.reconnectSince ?? now : undefined;
-    write({ ...row, changed: now, state, reconnects, reconnectSince,
+    write({ ...row, changed: now, state, reconnects, reconnectSince, nextAttemptAt,
+      upstreamRetry: state === "failed" || state === "closed" ? undefined : row.upstreamRetry,
       lastContact: state === "connected" ? now : row.lastContact,
       reason: state === "connected" ? undefined : reason ?? row.reason,
       attempts: state === "failed" ? row.attempts : attempts });
@@ -172,6 +182,10 @@ export function connections(args: string[]) {
       row.pendingInputs != null && "pending=" + row.pendingInputs,
       row.replayBytes != null && "replay=" + row.replayBytes + "B",
       "reconnects=" + row.reconnects];
+    const retry = row.state === "connected" ? row.upstreamRetry : undefined;
+    if (retry) detail.push(retry.overloaded ? "upstream-overloaded" : "upstream-retrying");
+    const next = retry?.retryAt ?? row.nextAttemptAt;
+    if (next) detail.push("retry-in=" + Math.max(0, Math.ceil((next - Date.now()) / 1000)) + "s");
     if (row.reconnectSince) {
       const elapsed = Math.max(0, Date.now() - row.reconnectSince);
       detail.push("retrying=" + Math.floor(elapsed / 1000) + "s");

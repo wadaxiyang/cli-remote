@@ -8,6 +8,14 @@ export const linkSchema = z.object({
   activity: z.enum(["idle", "running", "approval"]).optional(),
   reason: z.enum(["ssh", "transport", "replay", "busy", "gone", "refused", "protocol", "identity", "timeout"]).optional(),
   lastContact: z.number().int().nonnegative().optional(),
+  nextAttemptAt: z.number().int().nonnegative().optional(),
+  upstreamRetry: z.object({
+    since: z.number().int().nonnegative(),
+    retryAt: z.number().int().nonnegative().optional(),
+    attempt: z.number().int().positive().optional(),
+    limit: z.number().int().positive().optional(),
+    overloaded: z.boolean(),
+  }).optional(),
   reconnectSince: z.number().int().nonnegative().optional(),
   pendingInputs: z.number().int().nonnegative().optional(),
   replayBytes: z.number().int().nonnegative().optional(),
@@ -23,8 +31,8 @@ export const linkSchema = z.object({
 export type Link = z.infer<typeof linkSchema>;
 export const links = defineSubscription({
   name: "workspace.connections",
-  input: z.object({ workspaceId: workspace, agentId: z.string().optional() }).strict(),
-  event: z.object({ connections: z.array(linkSchema), unavailable: z.boolean() }),
+  input: z.object({ workspaceId: workspace, agentId: z.string().optional(), retryOnly: z.boolean().optional() }).strict(),
+  event: z.object({ connections: z.array(linkSchema), unavailable: z.boolean(), observedAt: z.number().optional() }),
 });
 export const workerLinks = defineRpc({
   name: "worker.connections", input: z.object({}).strict(),

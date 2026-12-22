@@ -4,7 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import type { SubscriptionEvent } from "@getpaseo/plugin";
 import {
   useAgent, useComposers, useRpc, useSettings, useSubscription, useWorkspace,
-  type PluginScreenProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps,
+  type PluginChatFooterItemProps, type PluginScreenProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps,
 } from "@getpaseo/plugin/client";
 import { canOfferFullAccess, confirmFullAccess, fullMode } from "../shared/permissions";
 import { backends, claudeLoginRpc, codexMode, connectionSettings, ids, type Backend, type Connection } from "../shared/settings";
@@ -13,7 +13,7 @@ import {
 } from "../shared/dashboard";
 import { ConnectionSettings } from "./connection-settings";
 import { useWords } from "./locale";
-import { LinkDetails, Card, Button, Detail, line, name, time, stateText, type Colors, type Texts } from "./widgets";
+import { RetryNotice, LinkDetails, Card, Button, Detail, line, name, time, stateText, type Colors, type Texts } from "./widgets";
 import { WorkerConnections } from "./overview";
 import { useForeground, useHealth } from "./health";
 
@@ -115,6 +115,28 @@ function Connections({ c, workspaceId, agentId, report }: { c: Colors; workspace
           : <CodexPermissions c={c} agentId={row.agentId} report={report} />)}
       </View>)}
   </Card>;
+}
+
+export function RetryFooter({ host, agentId, theme }: PluginChatFooterItemProps) {
+  const agent = useAgent(agentId);
+  const visible = useForeground();
+  const settings = useSettings(connectionSettings);
+  if (!visible || settings.status !== "ready" || agent?.status !== "running") return null;
+  const backend = backends.find(b => ids[b] === agent.provider);
+  if (!backend) return null;
+  return <SessionRetry key={JSON.stringify([host.id, settings.revision, agent.workspaceId, agentId, backend])}
+    c={theme.colors} workspaceId={agent.workspaceId} agentId={agentId} backend={backend} />;
+}
+
+function SessionRetry({ c, workspaceId, agentId, backend }: SessionProps & { backend: Backend }) {
+  const [notice, setNotice] = useState<{ row: Link; offset: number }>();
+  const stream = useSubscription(links, { workspaceId, agentId, retryOnly: true }, event => {
+    const row = event.connections[0];
+    setNotice(!event.unavailable && row?.backend === backend && row.agentId === agentId && row.workspaceId === workspaceId
+      ? { row, offset: event.observedAt ? event.observedAt - Date.now() : 0 } : undefined);
+  });
+  if (!notice || stream.status === "error" || stream.status === "closed") return null;
+  return <RetryNotice c={c} {...notice} />;
 }
 
 export function AgentConnection(props: PluginAgentPanelProps) {

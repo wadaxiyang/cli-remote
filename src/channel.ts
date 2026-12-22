@@ -290,7 +290,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
       const delay = Math.min(3000, 500 * 2 ** attempt++) * (0.75 + Math.random() / 2);
       if (track) {
         report();
-        linkState(connectedOnce ? "reconnecting" : "connecting", attempt, proc.exitCode === 255 ? "ssh" : "transport");
+        linkState(connectedOnce ? "reconnecting" : "connecting", attempt, proc.exitCode === 255 ? "ssh" : "transport", Date.now() + Math.ceil(delay));
       }
       reconnectTimer = setTimeout(connect, delay);
     };

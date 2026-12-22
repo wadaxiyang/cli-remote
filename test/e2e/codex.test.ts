@@ -42,7 +42,9 @@ for (const reconnect of [false, true]) test(reconnect
     FAKE_HOST_HOME: host, ...(reconnect ? {} : { CLI_REMOTE_DAEMON: "off" }),
   };
   const pidFile = join(dir, "ssh.pid");
-  let interrupted: string | undefined;
+  let interrupted: { state: string; nextAttemptAt?: number } | undefined;
+  let retry: { attempt: number; retryAt: number } | undefined;
+  let first = true;
   let reloaded: (() => Promise<void>) | undefined;
   let dropped: number | undefined;
   let duringTurn: { workers: unknown[]; links: unknown[] } | undefined;
@@ -56,6 +58,14 @@ for (const reconnect of [false, true]) test(reconnect
     async fetch(req) {
       if (!req.url.endsWith("/responses")) return new Response(null, { status: 404 });
       const body = await req.json() as any;
+      // The official App Server emits willRetry and a separate backoff diagnostic.
+      if (first) {
+        first = false;
+        const response = { id: "resp_retry", status: "failed", error: { code: "server_error", message: "MOCK_RETRY_DETAIL" } };
+        return new Response("data: " + JSON.stringify({ type: "response.failed", response }) + "\n\n",
+          { headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (!inputs.length) retry = connections(work, env)[0]?.upstreamRetry;
       const last = body.input.at(-1);
       prompts.push(JSON.stringify(body).match(/PASEO_(NEW|LOAD)/g) ?? []);
       team.push([JSON.stringify(body).includes("TEAM_LEAD_ONLY"), JSON.stringify(body).includes("worker-only-choice"),
@@ -73,7 +83,7 @@ for (const reconnect of [false, true]) test(reconnect
         dropped = Number(readFileSync(pidFile, "utf8"));
         if (dropped > 1) process.kill(dropped, "SIGTERM");
         await Bun.sleep(120);
-        interrupted = connections(work, env)[0]?.state;
+        interrupted = connections(work, env)[0];
         reloaded = await requestReload(host);
         await Bun.sleep(3000); // worker reconnects during the silent turn
       }
@@ -255,12 +265,17 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
         }
         if (reconnect) expect(team.at(-1)).toEqual([true, false, false]);
         else expect(prompts.at(-1)).toEqual(approve ? ["PASEO_NEW"] : ["PASEO_NEW", "PASEO_LOAD"]);
-        if (approve) expect(acp.messages.join("")).toContain(reply);
+        if (approve) {
+          expect(retry).toMatchObject({ attempt: 1, retryAt: expect.any(Number) });
+          expect(JSON.stringify(retry)).not.toContain("MOCK_RETRY_DETAIL");
+          expect(connections(work, env)[0]?.upstreamRetry).toBeUndefined();
+          expect(acp.messages.join("")).toContain(reply);
+        }
         expect(acp.events).toContain("session/request_permission");
         expect(r.stopReason).toBe(approve ? "end_turn" : "cancelled");
         if (approve && reconnect) {
           expect(dropped).toBeGreaterThan(1);
-          expect(interrupted).toBe("reconnecting");
+          expect(interrupted).toMatchObject({ state: "reconnecting", nextAttemptAt: expect.any(Number) });
           await reloaded!();
           expect(Number(readFileSync(pidFile, "utf8"))).not.toBe(dropped);
         }

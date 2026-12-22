@@ -62,6 +62,6 @@ export function codexSsh(host: string, ports: number[] = []) {
     ...command, "-T", "-S", "none", "-o", "ControlMaster=no", "-o", "BatchMode=yes",
     "-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=INFO", ...KEEPALIVE,
     ...ports.flatMap(port => ["-R", `127.0.0.1:0:127.0.0.1:${port}`]), host,
-    ...(ports.length ? [centerGuard() + `${agentPath("codex")}; exec env CODEX_EXEC_SERVER_URL=none codex app-server --stdio`] : []),
+    ...(ports.length ? [centerGuard() + `${agentPath("codex")}; exec env CODEX_EXEC_SERVER_URL=none RUST_LOG="\${RUST_LOG:-error},codex_core::responses_retry=warn" codex app-server --stdio`] : []),
   ];
 }

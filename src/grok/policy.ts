@@ -1,11 +1,10 @@
-import type { ChildProcessByStdio } from "node:child_process";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { frames } from "../wire";
 import { autoHook, autoNotification } from "./review";
 
 // Answer Grok's blocking PreToolUse callback on the center, before the SSH
 // channel. An interrupted worker connection must never delay a denial.
-export function guardedOutput(app: ChildProcessByStdio<Writable, Readable, null>, stop: () => void) {
+export function guardedOutput(app: { stdin: Writable; stdout: Readable }, stop: () => void) {
   const output = new PassThrough();
   frames(app.stdout, frame => {
     if (frame.method !== "_x.ai/hooks/run") {

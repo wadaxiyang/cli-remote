@@ -38,7 +38,7 @@ export class Bridge {
 
   constructor(
     private sessions: Sessions,
-    private channel: { url: string; token: string; registerSession?: (id: string) => void; publish?: (servers: Record<string, any>) => object },
+    private channel: { retries?: import("./retry").CodexRetries; url: string; token: string; registerSession?: (id: string) => void; publish?: (servers: Record<string, any>) => object },
     private remote: Send,
     private client: Send,
     private fail: (e: Error) => void,
@@ -214,6 +214,9 @@ export class Bridge {
     if (threadId && !this.active.has(threadId) && !this.sessions.owns(threadId)) {
       if (id != null) this.remote({ id, error: { code: -32602, message: "unknown workspace thread" } });
       return;
+    }
+    if (method && this.active.has(threadId) && (method === "turn/completed" || this.turns.has(p.turnId))) {
+      this.channel.retries?.observe(method, p);
     }
     if (method && id != null) this.requests.set(id, method);
     if (threadId && method === "item/completed" && this.active.has(threadId)) {

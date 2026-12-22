@@ -35,7 +35,7 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 ## 订阅额度
 
-`src/usage/` 和 `paseo-plugin/server/usage.ts` 由本仓库维护。Claude Agent SDK 0.3.347 的用量方法仍为实验接口。升级时核对 `get_usage` 的 `skip_behaviors`、`rate_limits` 与模型周额度。Codex CLI 0.178.0 使用 App Server 的 `account/rateLimits/read`，按 `windowDurationMins` 识别周期。Paseo SDK 0.21.3 的 `registerUsageSource` 支持按后端注册，`fetch` 没有显式刷新参数。插件在成功读取后的缓存期内再次收到获取请求时，会要求中心机刷新。
+`src/usage/` 和 `paseo-plugin/server/usage.ts` 由本仓库维护。Claude Agent SDK 0.3.353 的用量方法仍为实验接口。升级时核对 `get_usage` 的 `skip_behaviors`、`rate_limits` 与模型周额度。Codex CLI 0.178.0 使用 App Server 的 `account/rateLimits/read`，按 `windowDurationMins` 识别周期。Paseo SDK 0.21.3 的 `registerUsageSource` 支持按后端注册，`fetch` 没有显式刷新参数。插件在成功读取后的缓存期内再次收到获取请求时，会要求中心机刷新。
 
 `test/e2e/usage.test.ts` 使用模拟厂商 CLI，验证守护进程、缓存、失败隔离、只返回周额度和同时返回两个周期。另以隔离的未登录环境检查 Claude Code 2.1.340 和 Codex CLI 0.177.4 的返回，以真实 Paseo Daemon 和模拟额度验证 `paseo usage` 和刷新。另以真实 Claude 和 Codex 订阅验证双周期及单周额度，并使用 Paseo Daemon 验证三家用量展示。
 
@@ -170,3 +170,11 @@ GenUI 从聊天记录中解析并编译了柱状图、Mermaid 结构图和带音
 - 四个 x64 目标 CLI 均通过托管安装探测。另以 Node.js 24.24.0 和 `scripts/catalog.ts prepare` 制作 DSH 包，解包后使用真实 DSH、模拟模型和回环 SSH 验证工作机写入、官方审查放行与转人工拒绝、模式切换和重启后的 `session/resume`。恢复保留已选权限，不重复回放。执行中断线续跑由模拟 Grok、DSH 与真实 Codex 配合模拟模型验证。
 - Linux x64、ARM64 的 Codex 执行包均通过锁文件摘要校验。Lite 已交叉编译到 ARM64，未做 ARM64 原生运行。本轮未用真实订阅请求模型，未做双机和 Paseo 桌面、移动端验收。
 - Ubuntu 24.04 x64 上复现 Codex 0.177.4、0.178.0 的 `RTM_NEWADDR: Operation not permitted` 并验证失败诊断。安装系统 `bubblewrap` 0.9.0-1ubuntu0.3 并加载 Ubuntu 的 `bwrap-userns-restrict` 后，两版均通过只读、项目内写入、项目外测试目录拒写及回环网络隔离检查。全局 AppArmor 用户命名空间限制保持开启。0.178.0 另通过模拟 SSH 和 OpenSSH 回环的 `doctor`、审批、恢复及受限 Shell 测试，见[验证记录](codex.md#验证记录和后续工作)。
+
+### CLI v0.2.9 与 Paseo 插件 v1.2.5 · 2026-12-22
+
+- [Claude Code 2.1.354](https://github.com/anthropics/claude-code/releases/tag/v2.1.354) 增加 Opus 5.6 和 Sonnet 5.6。[Claude ACP 0.119.0](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.119.0) 指定 Agent SDK 0.3.353。与 Codex ACP 2.16.1 继续共用 ACP SDK 2.15.0。中心机官方 CLI 和 SDK 版本分别锁定。
+- 对比 0.118.1 和 0.119.0 的发布包，`dist/claude-cli.js` 新增读取最低 CLI 版本的导入，旧补丁首个插入位置的上下文失效。以新包为基准重新生成补丁，实际增删的代码行不变。保留上游在 `session/options` 和模型探测中限制项目凭据辅助命令的逻辑。回归覆盖 v1、v2、模型探测的查询转换、最终权限、模型名称与思考强度。
+- Codex 0.178.0 通过 App Server 的 `willRetry` 事件报告重试。仅在轮次和次数匹配时补充 `codex_core::responses_retry` 诊断中的等待时间。守护连接由工作机显式请求时间信息，兼容未请求该信息的旧工作机。SSH 重连期间优先显示传输状态。连接记录不保存原始错误或轮次 ID。测试覆盖事件先后次序、无时间信息、跨轮过滤、进度清除和执行中断线续跑。
+- Paseo 插件通过 `addChatFooterItem` 和已有的工作区连接订阅展示重试。仅运行中的 Remote 会话订阅，按工作区、中心机、Agent 和后端匹配。使用锁定 SDK 0.22.0 和临时替换的最低 SDK 0.21.5，类型检查与各 81 项测试通过。未验收真实桌面或移动端倒计时显示。
+- Linux x64 使用 Bun 1.4.5 通过依赖、类型和协议检查。常规测试和 OpenSSH 回环测试各通过 202 项，Claude 专项 97 项，临时签名独立版 22 项，History Web 12 项。Claude Code 2.1.354 原生 Linux 隔离测试通过 93 项断言。模型由测试服务模拟，回环测试未覆盖真实双机网络，ARM64 Lite 在本机仅做交叉编译。

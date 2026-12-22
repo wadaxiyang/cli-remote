@@ -104,11 +104,13 @@ test("monitor only stages changed groups and rejects unexpected upstream metadat
 test("joint candidates respect both SDK ranges, exact pins and the tested floor", async () => {
   const claude = "@agentclientprotocol/claude-agent-acp", codex = "@agentclientprotocol/codex-acp";
   const sdk = "@agentclientprotocol/sdk", agent = "@anthropic-ai/claude-agent-sdk";
-  const found = { ...bundled, [claude]: "0.119.0", [codex]: "2.17.0", [sdk]: "2.17.0", [agent]: "0.3.352", [cli.codex.npm]: "0.179.0" };
-  const ranges = { [claude]: { [sdk]: "2.16.0", [agent]: "0.3.350" },
+  const pinnedAgent = bundled[agent];
+  const newerAgent = pinnedAgent.replace(/\d+$/, patch => String(Number(patch) + 1));
+  const found = { ...bundled, [claude]: "0.120.0", [codex]: "2.17.0", [sdk]: "2.17.0", [agent]: newerAgent, [cli.codex.npm]: "0.179.0" };
+  const ranges = { [claude]: { [sdk]: "2.16.0", [agent]: pinnedAgent },
     [codex]: { [sdk]: "~2.16.0", [cli.codex.npm]: "^0.178.0" } };
   const result = await jointCandidates(found, ranges, async () => ["0.178.0", "0.178.1", "0.178.2-beta.1"]);
-  expect(result.selected).toMatchObject({ [sdk]: "2.16.0", [agent]: "0.3.350", [cli.codex.npm]: "0.178.1" });
+  expect(result.selected).toMatchObject({ [sdk]: "2.16.0", [agent]: pinnedAgent, [cli.codex.npm]: "0.178.1" });
   expect(compatible(["2.14.0"], ["^2.0.0"], "2.15.0")).toBeUndefined();
   ranges[codex][sdk] = "~2.17.0";
   expect((await jointCandidates(found, ranges)).selected).toBeUndefined();
@@ -118,7 +120,7 @@ test("a failed lookup leaves unrelated candidates and compatible joint upgrades 
   const sdk = "@agentclientprotocol/sdk", agent = "@anthropic-ai/claude-agent-sdk";
   const pins: Record<string, string> = { ...bundled, ...sources, grok: cli.grok.public,
     [cli.cc.npm]: "2.1.399", [cli.codex.npm]: cli.codex.tested, "@getpaseo/plugin": paseo.tested, "@getpaseo/cli": paseo.tested,
-    "@agentclientprotocol/claude-agent-acp": "0.119.0", "@agentclientprotocol/codex-acp": "2.17.0", [sdk]: "2.16.0" };
+    "@agentclientprotocol/claude-agent-acp": "0.120.0", "@agentclientprotocol/codex-acp": "2.17.0", [sdk]: "2.16.0" };
   const result = await scan(async name => {
     if (name === cli.dsh.npm) throw new Error("offline");
     if (name === "@getpaseo/cli") return "0.1.0";

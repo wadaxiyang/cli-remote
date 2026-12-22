@@ -18,6 +18,7 @@ import { healthMonitor, probe } from "../server/health";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { dashboard, maintenance } from "../server/dashboard";
 import { selections } from "../server/selections";
+import { retryNotice, retryText } from "../shared/retry";
 import { health, remoteDraft } from "../shared/overview";
 import { workerLinks, linkSchema, work, links, transferPercent, type Report } from "../shared/dashboard";
 import { canOfferFullAccess, confirmFullAccess } from "../shared/permissions";
@@ -49,6 +50,7 @@ if (args[0] === "status") {
   if (args.join(" ") !== (watch ? "connections --json --watch --host default" : "connections --host default --json") || process.cwd() !== require("node:path").dirname(__filename)) process.exit(1);
   const base = {id:"one", agentId:"agent1", workspaceId:"p", workerId:"worker", host:"default", backend:"cc",
     version:"1", transport:"daemon", state:"connected", started:1, changed:1, attempts:0};
+  if (fs.existsSync(__filename+".retry")) Object.assign(base,{state:"reconnecting",reason:"ssh",attempts:2,nextAttemptAt:5000});
   console.log(JSON.stringify({ connections:[base, {...base,id:"two",agentId:"agent2"}, {...base,host:"other"},
     {...base,workspaceId:"q"}, {...base,agentId:undefined}]}));
   if (watch) setInterval(()=>{}, 1000);
@@ -661,11 +663,11 @@ test("subscriptions isolate active agents by workspace and host and report legac
     handle(contract: { name: string }, fn: Function) { handlers.set(contract.name, fn); },
   } as unknown as PluginServerContext, async () => connectionSchema.parse({ command: f.command }));
   t.after(stop);
-  const snapshot = async (agentId?: string) => {
+  const snapshot = async (agentId?: string, retryOnly = false) => {
     const controller = new AbortController();
     t.after(() => controller.abort());
     const events: { unavailable: boolean; connections: { id: string }[] }[] = [];
-    await handlers.get(links.name)!({ workspaceId: "p", agentId }, {
+    await handlers.get(links.name)!({ workspaceId: "p", agentId, retryOnly }, {
       signal: controller.signal,
       push: async (e: typeof events[number]) => { events.push(e); controller.abort(); },
       paseo: { workspaces: { ref: () => ({ refresh: async () => ({ id: "p", workspaceDirectory: f.dir }) }) } },
@@ -675,7 +677,13 @@ test("subscriptions isolate active agents by workspace and host and report legac
   };
   assert.deepEqual((await snapshot()).connections.map(row => row.id), ["one", "two"]);
   assert.deepEqual((await snapshot("agent2")).connections.map(row => row.id), ["two"]);
+  assert.deepEqual((await snapshot("agent2", true)).connections, []);
   assert.deepEqual(await snapshot("other"), { unavailable: false, connections: [] });
+  writeFileSync(f.command + ".retry", "");
+  const retry = await snapshot("agent2", true);
+  assert.deepEqual(retry.connections.map(row => row.id), ["two"]);
+  assert.equal(links.event.parse(retry).connections[0].nextAttemptAt, 5000);
+  assert.deepEqual((await snapshot("other", true)).connections, []);
   writeFileSync(f.command + ".legacy", "");
   assert.deepEqual(await snapshot(), { unavailable: true, connections: [] });
 });
@@ -997,4 +1005,24 @@ test("link diagnostics preserve old rows, expose only typed metadata and reject 
     replayBytes: 1024, lingerMs: 120000, reloadPending: true, activity: "approval" };
   assert.deepEqual(linkSchema.parse({ ...metrics, prompt: "private" }), { ...metrics, reconnects: 0 });
   assert.equal(linkSchema.safeParse({ ...metrics, pendingInputs: -1 }).success, false);
+});
+
+test("chat notices prioritize the disconnected transport and count down to the next attempt", () => {
+  const zh = (_: string, text: string) => text;
+  const en = (text: string) => text;
+  const base = linkSchema.parse({ id: "one", backend: "codex", host: "center", version: "1", workerId: "worker",
+    transport: "daemon", started: 0, changed: 0, attempts: 0, state: "connected" });
+  assert.equal(retryNotice(base), undefined);
+  const row = { ...base, upstreamRetry: { since: 1000, retryAt: 352997, overloaded: true, attempt: 1, limit: 5 } };
+  const upstream = retryNotice(row)!;
+  assert.equal(retryText(zh, upstream, 1000), "Codex 上游繁忙 · 352 秒后重试 (1/5)");
+  assert.match(retryText(en, upstream, 350000), /Retry in 3s/);
+  assert.match(retryText(zh, upstream, 353000), /正在重试/);
+  const lost = retryNotice({ ...row, state: "reconnecting", reason: "ssh", attempts: 2, nextAttemptAt: 5010 })!;
+  assert.equal(retryText(zh, lost, 4000), "SSH 已断开 · 2 秒后尝试重连 (2)");
+  assert.match(retryText(zh, lost, 6000), /正在重连/);
+  assert.equal(retryNotice({ ...row, state: "failed" }), undefined);
+  assert.equal(retryNotice({ ...row, backend: "cc" }), undefined);
+  const unknown = retryNotice({ ...base, upstreamRetry: { since: 1000, overloaded: false } })!;
+  assert.match(retryText(zh, unknown, 4500), /已等待 3 秒，重试时间未知/);
 });

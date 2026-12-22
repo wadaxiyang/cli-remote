@@ -1,3 +1,4 @@
+import { CodexRetries, retryTiming } from "./retry";
 import { trackExec } from "./orphans";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -10,6 +11,7 @@ import { codexBinary, codexEnv } from "../distribution/runtime";
 import { codexSsh } from "../ssh";
 
 export type Channel = {
+  retries: CodexRetries;
   registerSession?: (id: string) => void;
   ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout"> & { drainWhenIdle?: import("../channel").DrainWhenIdle };
   url: string; token: string; publish: (servers: Record<string, any>) => object;
@@ -17,6 +19,7 @@ export type Channel = {
 
 export async function connect(host: string, signal: AbortSignal, fail: (e: Error) => void): Promise<Channel> {
   signal.throwIfAborted();
+  const retries = new CodexRetries();
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-exec-"));
   const token = randomBytes(32).toString("hex");
   const file = join(dir, "token");
@@ -64,9 +67,9 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
   const mcp = mcpGateway(signal);
   if (process.env.CLI_REMOTE_DAEMON !== "off") {
     const { connectRelay } = await import("../relay");
-    const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port }, signal, fail);
+    const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port, onRetry: retries.timing }, signal, fail);
     return {
-      ssh, registerSession: ssh.registerSession, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,
+      retries, ssh, registerSession: ssh.registerSession, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,
       publish: servers => mcp.publish(servers, ssh.ports.mcp),
     };
   }
@@ -80,9 +83,12 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
       if (match) {
         ports.set(Number(match[2]), Number(match[1]));
         if (ports.has(port) && ports.has(mcp.port)) resolve({
-          ssh, url: `ws://127.0.0.1:${ports.get(port)}`, token,
+          retries, ssh, url: `ws://127.0.0.1:${ports.get(port)}`, token,
           publish: servers => mcp.publish(servers, ports.get(mcp.port)!),
         });
+      } else if (line.includes("codex_core::responses_retry")) {
+        const hint = retryTiming(line);
+        if (hint) retries.timing(hint);
       } else process.stderr.write(line + "\n");
     });
   });

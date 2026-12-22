@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:
 import { createConnection, createServer, type Socket } from "node:net";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { channel, type DrainWhenIdle } from "./channel";
+import { retryTiming, type RetryTiming } from "./codex/retry";
 import { createLineParser } from "./wire";
 
 const reviewSecret = (key: Buffer) => createHmac("sha256", key).update("dsh-review/v1").digest("hex");
@@ -12,6 +13,7 @@ type Ports = { exec?: number; mcp: number };
 type Packet =
   | { type: "ready"; ports: Ports; cwd?: string; version?: string; autoReview?: boolean }
   | { type: "unavailable"; reason: "missing" | "profile" }
+  | { type: "retry"; timing: RetryTiming }
   | { type: "open"; id: number; service: Service }
   | { type: "data"; id: number; data: string }
   | { type: "close"; id: number };
@@ -27,7 +29,7 @@ function sendPacket(output: Writable, key: Buffer, role: "center" | "worker", pa
 }
 
 function link(input: Readable, output: Writable, key: Buffer, role: "center" | "worker",
-  rpc: Writable, signal: AbortSignal, control: (packet: Extract<Packet, { type: "ready" | "open" | "unavailable" }>) => void,
+  rpc: Writable, signal: AbortSignal, control: (packet: Extract<Packet, { type: "ready" | "open" | "unavailable" | "retry" }>) => void,
   fail: (error: Error) => void) {
   const sockets = new Map<number, Socket>();
   const blocked = new Set<Writable>();
@@ -104,11 +106,16 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
   // DSH's companion uses the existing authenticated MCP tunnel.
   let index = 0, connected = false;
   const reviewPort = dsh?.autoReview ? await listen("mcp") : undefined;
+  // Older workers do not accept timing packets on the encrypted relay.
+  const timing = backend === "codex" && process.env.CLI_REMOTE_RETRY_TIMING === "1";
+  delete process.env.CLI_REMOTE_RETRY_TIMING;
   const app = backend !== "codex" ? spawn(dsh?.bin ?? backend, dsh?.args ?? ["agent", "--no-leader", "stdio"], {
     ...(reviewPort && { env: { ...process.env, CLI_REMOTE_REVIEW_PORT: String(reviewPort), CLI_REMOTE_REVIEW_SECRET: reviewSecret(key) } }),
     stdio: ["pipe", "pipe", "ignore"],
   }) : spawn("codex", ["app-server", "--stdio"], {
-    env: { ...process.env, CODEX_EXEC_SERVER_URL: "none" }, stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, CODEX_EXEC_SERVER_URL: "none",
+      ...(timing && { RUST_LOG: (process.env.RUST_LOG || "error") + ",codex_core::responses_retry=warn" }) },
+    stdio: "pipe",
   });
   function stop() {
     if (controller.signal.aborted) return;
@@ -123,6 +130,15 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
   app.once("error", stop).once("close", stop);
   app.stdin.on("error", stop);
   const mux = link(process.stdin, process.stdout, key, "center", app.stdin, controller.signal, stop, stop);
+  if (app.stderr && !timing) app.stderr.pipe(process.stderr, { end: false });
+  if (timing && app.stderr) {
+    const lines = createLineParser(line => {
+      if (!line.includes("codex_core::responses_retry")) return void process.stderr.write(line + "\n");
+      const hint = retryTiming(line);
+      if (hint) mux.send({ type: "retry", timing: hint });
+    }, undefined, 256 * 1024);
+    app.stderr.on("data", lines.push).on("end", lines.flush);
+  }
   if (backend === "grok") {
     const { guardedOutput } = await import("./grok/policy");
     mux.forward(0, guardedOutput(app, stop));
@@ -154,11 +170,11 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
   } finally { stop(); }
 }
 
-export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, fail: (e: Error) => void, acp?: { backend: "grok" | "dsh"; cwd: string; secondary?: boolean }) {
+export function connectRelay(ssh: string[], local: Ports & { onRetry?: (hint: RetryTiming) => void }, signal: AbortSignal, fail: (e: Error) => void, acp?: { backend: "grok" | "dsh"; cwd: string; secondary?: boolean }) {
   const key = randomBytes(32);
   const remote = channel({
     ssh, workerHost: ssh.at(-1), secondary: acp?.secondary, signal, steal: false,
-    spawn: { argv: ["cli-remoted", (acp?.backend ?? "codex") + "-relay"], cwd: acp?.cwd ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex") } },
+    spawn: { argv: ["cli-remoted", (acp?.backend ?? "codex") + "-relay"], cwd: acp?.cwd ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex"), ...(local.onRetry && { CLI_REMOTE_RETRY_TIMING: "1" }) } },
   });
   const stdin = new PassThrough(), stdout = new PassThrough();
   return new Promise<{
@@ -173,6 +189,7 @@ export function connectRelay(ssh: string[], local: Ports, signal: AbortSignal, f
     remote.on("error", stop);
     remote.on("exit", () => stop(new Error(acp ? acp.backend + " relay exited. Check the center cli-remoted version and login." : "Codex daemon instance exited")));
     const mux = link(remote.stdout!, remote.stdin!, key, "worker", stdout, signal, msg => {
+      if (msg.type === "retry") return local.onRetry?.(msg.timing);
       if (msg.type === "unavailable") return stop(new Error(msg.reason === "missing"
         ? "DSH not installed on the center" : "DSH profile check failed. Verify the center DSH version and ACP profile."));
       if (msg.type === "ready") {

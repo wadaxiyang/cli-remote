@@ -25,6 +25,8 @@ Multiple workers can share one center. Provider credentials stay on the center. 
 
 Both machines use the same Lite build for their architecture. The Linux builds target x64 and ARM64 with glibc. The worker needs non-interactive SSH access to the center. It can run under a regular user account without Bun, Node.js, or a provider login.
 
+> [Upgrading to v0.2.9](docs/releases/v0.2.9.md) · Update Claude Code separately to `2.1.354` on the center for Opus 5.6 and Sonnet 5.6. Paseo plugin v1.2.5 shows countdowns for Codex retries and SSH reconnects.
+
 > Upgrading from v0.2.5 with Codex? Update the center's Codex CLI to `0.178.0` after updating Lite. For a managed installation, run `cli-remote cli update codex` on the center. Workers sync the matching execution package with Lite.
 
 ### 1. Install on both machines
@@ -49,7 +51,7 @@ Install only the official CLIs you intend to use. Make sure the user service and
 | Backend | Version on the center | Sign in |
 | --- | --- | --- |
 | Codex CLI | `0.178.0` | `codex login` |
-| Claude Code | `2.1.353` (tested) | `claude auth login` |
+| Claude Code | `2.1.354` (tested) | `claude auth login` |
 | Grok Build | `1.0.116` (managed public build) or `2.0.21` (tested unified build) | `grok login` |
 | DeepSeek Harness | `0.3.0-rc.4` | `dsh web` |
 
@@ -117,7 +119,7 @@ Run [History Web](history-web/README.md) separately on the center to browse matc
 
 ## Paseo plugin
 
-Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. Plugin v1.2.4 was tested with SDK 0.22.0. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions. Choose **Paseo 插件** on the worker menu to check, enable, install or update the plugin, or run the following commands.
+Run [Paseo](https://github.com/getpaseo/paseo) 0.21.5 or later on the **worker**. Plugin v1.2.5 was tested with SDK 0.22.0. After binding the worker to its center, install the plugin on the running Paseo daemon. Only enable trusted plugins. They run with your user permissions. Choose **Paseo 插件** on the worker menu to check, enable, install or update the plugin, or run the following commands.
 
 ```sh
 paseo daemon config set pluginsEnabled true

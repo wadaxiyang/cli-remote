@@ -332,6 +332,11 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       const [a, b] = await Promise.all([catalog(work), catalog(work)]);
       expect(a).toEqual(b);
       expect(a.defaultModel).toBe("opus");
+      // Older bundled SDK executables still resolve these aliases to 5.5.
+      if (expected === "2.1.354") {
+        expect(a.models).toContainEqual(expect.objectContaining({ id: "opus", label: "Opus 5.6" }));
+        expect(a.models).toContainEqual(expect.objectContaining({ id: "sonnet", label: "Sonnet 5.6" }));
+      }
       expect(a.models.find((m: any) => m.id === "opus").defaultThinkingOptionId).toBe("high");
       expect(await catalog(work)).toEqual(a);
       rmSync(local);

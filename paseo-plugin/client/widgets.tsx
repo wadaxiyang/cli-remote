@@ -3,8 +3,9 @@ import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { labels, type Backend } from "../shared/settings";
+import { retryNotice, retryText } from "../shared/retry";
 import type { Link } from "../shared/dashboard";
-import type { useWords } from "./locale";
+import { useWords } from "./locale";
 
 export type Colors = PluginTheme["colors"];
 export type Texts = ReturnType<typeof useWords>;
@@ -43,6 +44,22 @@ export function stateText(t: Texts, { state, attempts }: Link) {
     closed: t("Closed", "已关闭") }[state];
 }
 
+export function RetryNotice({ row, c, offset = 0 }: { row: Link; c: Colors; offset?: number }) {
+  const t = useWords();
+  const notice = retryNotice(row);
+  const [, tick] = useState(0);
+  const running = !!notice;
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => tick(n => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  if (!notice) return null;
+  return <Text style={{ color: c.statusWarning, fontSize: 13, paddingVertical: 4 }}>
+    {retryText(t, notice, Date.now() + offset)}
+  </Text>;
+}
+
 export function LinkDetails({ row, c, t, compact }: { row: Link; c: Colors; t: Texts; compact?: boolean }) {
   const [now, setNow] = useState(Date.now);
   const since = row.state === "reconnecting" ? row.reconnectSince : undefined;
@@ -60,6 +77,7 @@ export function LinkDetails({ row, c, t, compact }: { row: Link; c: Colors; t: T
     timeout: t("Timeout", "连接超时"),
   }[row.reason];
   return <>
+    <RetryNotice row={row} c={c} />
     {row.activity && row.state === "connected" && <Detail c={c} label={t("Task", "任务")}
       value={{ idle: t("Idle", "空闲"), running: t("Running", "执行中"), approval: t("Awaiting approval", "等待审批") }[row.activity]} />}
     {reason && <Detail c={c} label={t("Reason", "原因")} value={reason} />}

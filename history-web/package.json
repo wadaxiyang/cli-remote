@@ -2,7 +2,7 @@
   "name": "cli-remote-history-web",
   "private": true,
   "type": "module",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "files": ["*.mjs", "worker.sh", "public/", "README.md", "LICENSE"],
   "engines": { "node": ">=22.15.0" },
   "scripts": {

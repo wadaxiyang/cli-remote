@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { CodexRetries } from "../src/codex/retry";
 import { Bridge } from "../src/codex/bridge";
 import { Sessions } from "../src/sessions";
 import type { Frame } from "../src/wire";
@@ -11,11 +12,11 @@ import type { Frame } from "../src/wire";
 let dir: string;
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function setup(userAgent?: string) {
+function setup(userAgent?: string, retries?: CodexRetries) {
   dir = mkdtempSync(join(tmpdir(), "cli-remote-unit-"));
   const sessions = new Sessions("codex", "center", dir, "worker", dir);
   const remote: Frame[] = [], client: Frame[] = [], failures: string[] = [];
-  const bridge = new Bridge(sessions, { token: "test-secret", url: "ws://127.0.0.1:4321" },
+  const bridge = new Bridge(sessions, { retries, token: "test-secret", url: "ws://127.0.0.1:4321" },
     f => remote.push(f), f => client.push(f), e => failures.push(e.message), () => {});
   const send = bridge.fromClient, receive = bridge.fromServer;
   send({ id: 0, method: "initialize", params: { capabilities: { other: true } } });
@@ -187,4 +188,26 @@ test("Codex drains only after the last turn, RPC and approval are settled", () =
   expect(bridge.idle).toBeFalse();
   receive({ id: 4, result: { turn } });
   expect(bridge.idle).toBeTrue();
+});
+
+test("only live Codex turns on loaded threads can publish a retry notice", () => {
+  const notices: unknown[] = [];
+  const { register, sessions, send, receive, client } = setup(undefined, new CodexRetries(r => notices.push(r)));
+  register();
+  const threadId = "loaded", turn = { id: "turn", status: "inProgress" };
+  for (const id of [threadId, "not-loaded"]) sessions.record(id, { id });
+  send({ id: 1, method: "thread/resume", params: { threadId } });
+  receive({ id: 1, result: { thread: { id: threadId } } });
+  receive({ method: "turn/started", params: { threadId, turn } });
+  const params = { threadId, turnId: turn.id, willRetry: true, error: { message: "Reconnecting... 1/5" } };
+  for (const id of ["not-loaded", "foreign"]) receive({ method: "error", params: { ...params, threadId: id } });
+  receive({ method: "error", params: { ...params, turnId: "old" } });
+  expect(notices).toBeEmpty();
+  receive({ method: "error", params });
+  expect(notices).toMatchObject([{ attempt: 1, limit: 5 }]);
+  expect(client.at(-1)).toEqual({ method: "error", params });
+  receive({ method: "turn/completed", params: { threadId, turn: { ...turn, status: "interrupted" } } });
+  receive({ method: "error", params });
+  expect(notices).toHaveLength(2);
+  expect(notices.at(-1)).toBeUndefined();
 });

@@ -9,6 +9,7 @@ import {
   cleanup, cleanupSchema, eventSchema, links, linkSchema, recentLogs, reportSchema, work, workerLinks, type Link,
 } from "../shared/dashboard";
 import { doctor, launch, run, status, sync } from "./launch";
+import { retryNotice } from "../shared/retry";
 import { selections } from "./selections";
 import { quotaAlerts, usageSource } from "./usage";
 
@@ -94,7 +95,7 @@ export function dashboard(server: PluginServerContext, read: Read, active = sele
     return { connections: connections.sort((a, b) => b.started - a.started), incomplete };
   });
 
-  server.handle(links, async ({ workspaceId, agentId }, ctx) => {
+  server.handle(links, async ({ workspaceId, agentId, retryOnly }, ctx) => {
     const { signal, push } = ctx;
     const cwd = await directory(ctx, workspaceId);
     const c = await read();
@@ -112,12 +113,24 @@ export function dashboard(server: PluginServerContext, read: Read, active = sele
     const stop = () => { lines.close(); child.kill(); };
     signal.addEventListener("abort", stop, { once: true });
     child.on("error", stop);
+    let previous: string | undefined;
     let unsubscribe: (() => void) | undefined;
     try {
       for await (const line of lines) {
         if (signal.aborted) return;
         const rows = z.array(linkSchema).parse(JSON.parse(line).connections).filter(row =>
           row.host === host && row.agentId && row.workspaceId === workspaceId && (!agentId || row.agentId === agentId));
+        if (retryOnly) {
+          // Avoid sending token-by-token metrics to the chat footer.
+          const row = rows[0];
+          const notice = row && retryNotice(row);
+          const key = JSON.stringify(notice ?? null);
+          if (key !== previous) {
+            previous = key;
+            await push({ connections: notice ? [row] : [], unavailable: false, observedAt: Date.now() });
+          }
+          continue;
+        }
         unsubscribe?.();
         const publish = async () => {
           if (!signal.aborted) await push({ connections: watch.snapshot(), unavailable: false });

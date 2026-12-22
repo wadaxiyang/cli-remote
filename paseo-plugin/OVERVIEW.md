@@ -4,7 +4,7 @@ Run Codex, Claude Code, Grok Build or DeepSeek Harness with the login on your ce
 
 ## Install on the worker
 
-Use Paseo 0.21.5 or later. Plugin 1.2.4 was tested with the Paseo 0.22.0 SDK. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
+Use Paseo 0.21.5 or later. Plugin 1.2.5 was tested with the Paseo 0.22.0 SDK. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
 
 On the machine running the Paseo daemon, bind the worker to your center. Skip this step if it is already bound.
 
@@ -82,6 +82,8 @@ Search for `cli-remote` in the workspace **Command Center**. The dashboard follo
 - **Dashboard** shows the worker binding, effective center, versions, SSH and daemon status. **Diagnose project** checks enabled providers in the actual workspace directory. **Sync from center** shows progress as the worker verifies and activates the release.
 - **Session connection** shows the selected agent's transport, live status, retry count and successful reconnects. The workspace view lists connections for this workspace and center. Workers through v0.1.3 lack live status. Update the worker CLI and open a new session to start tracking.
 - **Logs** filters the last 100 worker events. **Cleanup** requires a preview and a separate confirmation within 60 seconds. These operations cover the worker user account across projects.
+
+While a Remote agent runs, the chat footer and **Session connection** show automatic retries. Codex reports upstream retries and overload. All four daemon transports report SSH reconnects, which take priority until replay finishes. The countdown shows when the next attempt starts. If the delay is unavailable, the footer shows elapsed time. The notice clears on progress or completion and stays out of the conversation history. Update both CLIs and the plugin to enable timing.
 
 In a worker project directory, run `cli-remote connections --json --watch` to follow changes for all local ACP clients. Each line contains a complete snapshot.
 
