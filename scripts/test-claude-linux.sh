@@ -4,6 +4,7 @@ set -eu
 umask 077
 export PATH=/usr/bin:/bin
 launcher=${1:-/usr/local/libexec/cli-remote-claude}
+launcher=$(realpath "$launcher")
 test -x "$launcher" || { echo "Linux launcher missing or not executable" >&2; exit 1; }
 tmp=$(mktemp -d /tmp/cli-remote-ns.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -34,6 +35,12 @@ grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status
 grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
 data="$CLAUDE_CONFIG_DIR/projects/$1"
 test -f "$data/outside"
+if [ "$4" = nightly ]; then
+    test -z "${CLI_REMOTE_CC_NIGHTLY:-}"
+    test "$(cat input)" = "$1"
+    echo "$1" > report
+    exit 0
+fi
 if [ "$4" = new ]; then echo "$1" > "$data/marker"; else test "$(cat "$data/marker")" = "$1"; fi
 PROBE
 chmod 0700 "$tmp/check"
@@ -51,4 +58,14 @@ for phase in new resume; do
     wait "$second" || rc=1
     test "$rc" = 0 || { echo "FAIL: $phase" >&2; exit 1; }
 done
-echo "PASS: Linux launcher, private files, concurrent scopes and resume"
+mkdir "$tmp/job"
+echo "$a" > "$tmp/job/input"
+(
+    cd "$tmp/job"
+    env -i HOME="$tmp" PATH="$PATH" CLAUDE_CONFIG_DIR="$tmp/state" \
+        CLI_REMOTE_CC_ID=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+        CLI_REMOTE_CC_PROGRAM="$tmp/check" CLAUDE_CODE_PROJECT_DIR_NAME="$a" CLI_REMOTE_CC_NIGHTLY=1 \
+        "$launcher" --cli-remote-nightly "$a" "$b" "$tmp" nightly
+)
+test "$(cat "$tmp/job/report")" = "$a"
+echo "PASS: Linux launcher, private files, concurrent scopes, resume and nightly directory"

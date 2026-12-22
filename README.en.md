@@ -25,7 +25,7 @@ Multiple workers can share one center. Provider credentials stay on the center. 
 
 Both machines use the same Lite build for their architecture. The Linux builds target x64 and ARM64 with glibc. The worker needs non-interactive SSH access to the center. It can run under a regular user account without Bun, Node.js, or a provider login.
 
-> [Upgrading to v0.2.9](docs/releases/v0.2.9.md) · Update Claude Code separately to `2.1.354` on the center for Opus 5.6 and Sonnet 5.6. Paseo plugin v1.2.5 shows countdowns for Codex retries and SSH reconnects.
+> [Upgrading to v0.2.10](docs/releases/v0.2.10.md) · Update Claude Code separately to `2.1.354` on the center for Opus 5.6 and Sonnet 5.6. Paseo plugin v1.2.5 shows countdowns for Codex retries and SSH reconnects.
 
 > Upgrading from v0.2.5 with Codex? Update the center's Codex CLI to `0.178.0` after updating Lite. For a managed installation, run `cli-remote cli update codex` on the center. Workers sync the matching execution package with Lite.
 
@@ -115,7 +115,11 @@ Workers do not run a background service. A worker can stay registered after it d
 
 ## Center history
 
-Run [History Web](history-web/README.md) separately on the center to browse matched sessions by worker, project and Paseo workspace. The read-only service listens on loopback and supports local SSH forwarding. The center’s `cli-remote update` also updates History Web when the standard systemd user service is installed. Workers never download the separate Web bundle. With v0.2.4 or later on both machines, workers register session metadata over the existing daemon connection. Older builds and past sessions support manual import.
+Run [cli-remote Web](history-web/README.md) separately on the center to browse matched sessions by worker, project and Paseo workspace. The service listens on loopback and supports local SSH forwarding. The center’s `cli-remote update` also updates History Web when the standard systemd user service is installed. Workers never download the separate Web bundle. With v0.2.4 or later on both machines, workers register session metadata over the existing daemon connection. Older builds and past sessions support manual import.
+
+Run `cli-remote web passwd` in an interactive terminal on the center to set or reset your [Web account](history-web/README.md#web-账号). Sign-ins last 12 hours across page reloads.
+
+For center-only Claude Code tasks, open **[Nightly tasks](history-web/README.md#夜间任务)** in the Web sidebar. Queue one-off or recurring prompts, run a sequence in a single conversation and read the results. Each task has its own center directory. Schedules use Shanghai time with previews for Los Angeles and Toronto. Automatic scheduling is off by default.
 
 ## Paseo plugin
 

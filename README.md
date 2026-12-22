@@ -25,7 +25,7 @@ cli-remote 通过 SSH 连接两台机器。**中心机**运行已登录的官方
 
 两端都使用 Linux Lite，支持基于 glibc 的 x64 和 ARM64 系统。工作机需要能通过 SSH 非交互登录中心机，无需 root、Bun、Node.js 或厂商账号登录。
 
-> [v0.2.9 升级说明](docs/releases/v0.2.9.md) · 使用 Opus 5.6 和 Sonnet 5.6 时，请在中心机单独更新 Claude Code 到 `2.1.354`。Paseo 插件 v1.2.5 可显示 Codex 上游重试和 SSH 重连倒计时。
+> [v0.2.10 升级说明](docs/releases/v0.2.10.md) · 使用 Opus 5.6 和 Sonnet 5.6 时，请在中心机单独更新 Claude Code 到 `2.1.354`。Paseo 插件 v1.2.5 可显示 Codex 上游重试和 SSH 重连倒计时。
 
 > 从 v0.2.5 升级时，使用 Codex 的中心机还需将官方 CLI 更新到 `0.178.0`。工作机随 Lite 同步执行包。[升级步骤](docs/releases/v0.2.6.md#从旧版升级)
 
@@ -117,7 +117,11 @@ cli-remote init worker --host devbox
 
 ## 中心机会话历史
 
-可选的 [History Web](history-web/README.md) 在中心机单独运行，按工作机、项目和 Paseo 工作区只读浏览已匹配的会话。仅监听本机回环地址，可通过 SSH 本地转发访问。Web 独立打包。中心机已安装标准用户服务时，`cli-remote update` 会一并更新 Web。工作机不下载 Web 包。两端从 v0.2.4 起可通过已有守护连接自动登记会话元数据。旧版和历史记录支持手动补录。
+可选的 [cli-remote Web](history-web/README.md) 在中心机单独运行，按工作机、项目和 Paseo 工作区只读浏览已匹配的会话。仅监听本机回环地址，可通过 SSH 本地转发访问。Web 独立打包。中心机已安装标准用户服务时，`cli-remote update` 会一并更新 Web。工作机不下载 Web 包。两端从 v0.2.4 起可通过已有守护连接自动登记会话元数据。旧版和历史记录支持手动补录。
+
+在中心机终端运行 `cli-remote web passwd` 设置或重置 [Web 账号](history-web/README.md#web-账号)。登录后 12 小时内刷新页面无需重新登录。
+
+在 Web 侧栏的 **[夜间任务](history-web/README.md#夜间任务)** 中，可给中心机 Claude Code 添加一次性或周期任务，安排单轮和连续对话，并查看报告。每个任务有独立的中心机工作目录，无需工作机在线。设置按上海时间调度，同步预览洛杉矶和多伦多时间。自动调度默认关闭。
 
 ## Paseo 插件
 

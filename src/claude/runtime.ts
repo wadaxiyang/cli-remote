@@ -196,7 +196,11 @@ export function scopeDir(binding: ClaudeBinding, center: string) {
 // itself may search sibling projects for an unknown ID.
 export function prepareIsolated(runtime: ClaudeRuntime, binding: ClaudeBinding, args: string[], dir = home, center = nodeId()) {
   if (binding.runtime !== runtime.id) throw new Error("Claude runtime changed");
-  const scope = scopeId(binding, center);
+  return prepareScope(runtime, scopeId(binding, center), args, dir);
+}
+
+export function prepareScope(runtime: ClaudeRuntime, scope: string, args: string[], dir = home) {
+  hash.parse(scope);
   const { resume, create, ephemeral } = sessionArgs(args);
   const helper = args.length === 1 && ["--version", "--cli-remote-check"].includes(args[0]!) || args[0] === "auth" && args[1] === "status";
   if (!helper && !ephemeral && !create && !resume) throw new Error("Claude session ID required");

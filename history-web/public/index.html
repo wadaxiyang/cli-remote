@@ -2,23 +2,36 @@
 <html lang="zh-CN">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>会话历史 · cli-remote</title>
+  <title>cli-remote Web</title>
   <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/nightly.css" />
   <script type="module" src="/app.js"></script>
   <body>
     <div id="gate" hidden>
-      <form id="login">
-        <b>cli-remote</b>
-        <h1>会话历史</h1>
-        <p>在中心机运行 <code>node history-web/main.mjs link</code>，打开返回的完整链接，或粘贴访问密钥。</p>
-        <input
-          type="password"
-          required
-          id="secret"
-          autocomplete="off"
-          aria-label="访问密钥"
-          placeholder="访问密钥"
-        /><button>打开档案</button>
+      <form id="login" method="post">
+        <b>›_ cli-remote</b>
+        <h1 id="login-title">登录中心机 Web</h1>
+        <p id="welcome"></p>
+        <div id="credentials">
+          <label
+            >用户名<input id="username" name="username" autocomplete="username" required maxlength="64"
+          /></label>
+          <label
+            >密码<input
+              type="password"
+              id="secret"
+              name="password"
+              required
+              maxlength="256"
+              autocomplete="current-password"
+          /></label>
+          <button id="sign-in">登录</button>
+          <p class="login-info">本浏览器将保持登录 12 小时。</p>
+          <details id="recovery">
+            <summary>忘记用户名或密码？</summary>
+            <p>在中心机终端运行 <code>cli-remote web passwd</code> 重新设置用户名和密码。</p>
+          </details>
+        </div>
         <p id="error" role="alert"></p>
       </form>
     </div>
@@ -26,14 +39,14 @@
       <aside id="nav">
         <div class="brand"><span>›_</span>cli-remote</div>
         <nav id="tree" aria-label="按工作机、项目和工作区筛选"></nav>
-        <footer><i></i> 中心机 · 只读访问<button id="lock">锁定</button></footer>
+        <footer><i></i> <span id="access-mode">只读访问</span><button id="lock">退出</button></footer>
       </aside>
       <main>
         <header>
-          <button id="menu" aria-label="工作机导航">☰</button><b>会话档案</b><span> / </span
+          <button id="menu" aria-label="工作机导航">☰</button><b id="area">会话档案</b><span> / </span
           ><span id="crumb"></span><button id="refresh">↻　刷新列表</button>
         </header>
-        <section>
+        <section id="archive">
           <h1 id="heading"></h1>
           <p id="subtitle"></p>
           <div id="metrics"></div>
@@ -78,8 +91,27 @@
           </div>
           <p id="note"></p>
         </section>
+        <section id="nightly" hidden>
+          <div class="heading">
+            <div>
+              <h1>夜间任务</h1>
+              <p id="schedule-info"></p>
+            </div>
+            <button class="primary" id="new-task">＋ 新建任务</button>
+          </div>
+          <div id="tabs">
+            <button data-view="once">任务队列</button><button data-view="repeat">周期任务</button>
+            <button data-view="runs">记录与报告</button><button data-view="settings">设置</button>
+          </div>
+          <p id="job-error" role="alert"></p>
+          <div id="jobs"></div>
+        </section>
       </main>
     </div>
+    <dialog id="job-dialog">
+      <div class="top"><b id="job-title"></b><button id="job-close" aria-label="关闭">×</button></div>
+      <div id="job-content"></div>
+    </dialog>
     <dialog id="reader">
       <div class="drawer">
         <div class="top"><b>会话详情</b><button id="close" aria-label="关闭">×</button></div>

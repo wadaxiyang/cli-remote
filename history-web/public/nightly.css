@@ -1,0 +1,211 @@
+#nightly .heading,
+.job,
+.actions,
+#tabs,
+.sheet .turn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#nightly .heading,
+.sheet .turn {
+  justify-content: space-between;
+}
+#nightly .primary,
+.sheet .primary {
+  background: var(--blue);
+  color: white;
+  padding: 10px 18px;
+}
+#tabs {
+  margin: 22px 0 17px;
+  border-bottom: 1px solid var(--border);
+  gap: 4px;
+}
+#tabs button {
+  padding: 10px;
+  border-radius: 0;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+#tabs button[aria-pressed="true"] {
+  color: var(--blue);
+  border-color: var(--blue);
+  font-weight: 600;
+}
+.job,
+.sheet {
+  background: white;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  padding: 20px;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.job > div:first-child {
+  margin-right: auto;
+  min-width: 0;
+}
+.job button,
+.sheet button:not(.primary) {
+  background: #eff4ff;
+  color: #3054bd;
+  width: auto;
+  margin: 0;
+}
+.job button:hover,
+.sheet button:not(.primary):hover {
+  background: #dbe6ff;
+}
+.job[draggable="true"] {
+  cursor: grab;
+}
+.sheet {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  max-width: 930px;
+}
+.sheet h2 {
+  font-size: 16px;
+  margin: 10px 0 0;
+}
+.sheet label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: #43536b;
+  font-size: 13px;
+}
+.sheet .check {
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+}
+.sheet input[type="checkbox"] {
+  accent-color: var(--blue);
+  width: 17px;
+  height: 17px;
+}
+.sheet input:not([type="checkbox"]),
+.sheet textarea,
+.sheet select {
+  width: 100%;
+  min-width: 0;
+  color: #1b2538;
+  font: inherit;
+  border: 1px solid #cdd6e6;
+  padding: 10px;
+  background: white;
+  border-radius: 8px;
+  height: auto;
+}
+.sheet textarea {
+  resize: vertical;
+  font-size: 14px;
+}
+.sheet .fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 14px;
+}
+.sheet .primary {
+  width: fit-content;
+  margin-top: 2px;
+}
+.preview {
+  font-variant-numeric: tabular-nums;
+}
+.zone {
+  display: grid;
+  grid-template-columns: 120px 1fr 1fr;
+  align-items: center;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+  gap: 6px;
+}
+.zone:first-child {
+  background: #eff4ff;
+  border-radius: 8px;
+  color: var(--blue);
+  border: none;
+}
+.zone span small {
+  display: none;
+}
+.zone small {
+  display: block;
+  color: #586880;
+  font-weight: 400;
+}
+#job-dialog .top {
+  position: sticky;
+  top: 0;
+  background: white;
+}
+#job-close {
+  font-size: 24px;
+}
+#job-content {
+  padding: 12px 24px 24px;
+  overflow-wrap: anywhere;
+}
+#job-content form {
+  padding: 0;
+  border: none;
+}
+#job-content .turn + .turn {
+  margin-top: 20px;
+}
+#job-feedback,
+#job-error {
+  color: #a2372b;
+}
+#job-error.saved {
+  color: #087c78;
+}
+#job-feedback:empty,
+#job-error:empty {
+  display: none;
+}
+#job-content .prompt,
+#job-content .answer {
+  white-space: pre-wrap;
+  padding: 14px;
+  border-radius: 9px;
+  background: #edf3ff;
+}
+#job-content .answer {
+  margin-top: 8px;
+  background: #f6f8fb;
+}
+@media (max-width: 800px) {
+  .zone {
+    grid-template-columns: 56px minmax(0, 1fr);
+    padding-inline: 6px;
+    word-break: keep-all;
+    font-size: 13px;
+  }
+  .zone span small {
+    display: inline;
+    margin-right: 5px;
+  }
+  .zone b {
+    grid-row: span 2;
+  }
+  .job,
+  .sheet {
+    padding: 14px;
+  }
+  .actions {
+    gap: 6px;
+  }
+  #tabs button {
+    padding: 10px 5px;
+    font-size: 13px;
+  }
+  #job-content {
+    padding: 12px 16px;
+  }
+}

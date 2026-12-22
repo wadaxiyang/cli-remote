@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { accessToken, web } from "../server.mjs";
+import { openAuth } from "../auth.mjs";
+import { startWeb, credentials } from "./web-fixture.mjs";
 import { fixture } from "./fixture.mjs";
 
 test("only a private access file can explicitly enable loopback access without a token", (t) => {
@@ -11,31 +12,36 @@ test("only a private access file can explicitly enable loopback access without a
   t.after(f.close);
   const dir = f.ctx.dir;
   const file = join(dir, "access");
-  assert.match(accessToken(dir), /^[0-9a-f]{64}$/);
-  assert.throws(() => web(f.ctx, undefined));
-  assert.throws(() => web(f.ctx, ""));
+  const mode = () => {
+    const auth = openAuth(f.ctx);
+    try {
+      return auth.mode();
+    } finally {
+      auth.close();
+    }
+  };
+  assert.equal(mode(), "setup");
   writeFileSync(file, "loopback\n", { mode: 0o600 });
-  assert.equal(accessToken(dir), null);
+  assert.equal(mode(), "guest");
   chmodSync(file, 0o644);
-  assert.throws(() => accessToken(dir));
+  assert.throws(mode);
   chmodSync(file, 0o600);
   writeFileSync(file, "unknown");
-  assert.throws(() => accessToken(dir));
+  assert.throws(mode);
   writeFileSync(file, "token\n");
-  assert.match(accessToken(dir), /^[0-9a-f]{64}$/);
+  assert.equal(mode(), "setup");
   unlinkSync(file);
   symlinkSync(join(dir, "missing"), file);
-  assert.throws(() => accessToken(dir));
+  assert.throws(mode);
 });
 
 test("direct mode opens the list and detail without credentials and keeps request restrictions", async (t) => {
   const f = fixture();
   t.after(f.close);
-  const server = web(f.ctx, null);
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
-  const url = "http://127.0.0.1:" + server.address().port;
-  assert.match(await (await fetch(url)).text(), /<body data-loopback>/);
+  writeFileSync(join(f.ctx.dir, "access"), "loopback\n", { mode: 0o600 });
+  const { url, setup } = await startWeb(t, f.ctx);
+  assert.match(await (await fetch(url)).text(), /<body data-access="guest">/);
+  assert.equal((await fetch(url + "/api/nightly")).status, 403);
   const index = await fetch(url + "/api/index");
   assert.equal(index.status, 200);
   assert.match(index.headers.get("cache-control"), /no-store/);
@@ -58,4 +64,73 @@ test("direct mode opens the list and detail without credentials and keeps reques
     });
     assert.equal(status, 403);
   }
+  const headers = await setup();
+  assert.equal((await fetch(detail)).status, 401);
+  assert.equal((await fetch(url + "/api/nightly", { headers })).status, 200);
+});
+
+test("only local account management can set or rotate credentials, revoking every login", async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const { url, post, login } = await startWeb(t, f.ctx);
+  const local = openAuth(f.ctx);
+  t.after(() => local.close());
+  const status = async (headers) => (await fetch(url + "/api/index", { headers })).status;
+  assert.match(await (await fetch(url)).text(), /data-access="setup"/);
+  assert.equal(await status(), 401);
+  for (const route of ["setup", "password"]) assert.equal((await post(route, credentials)).status, 405);
+  for (const password of ["short", " ".repeat(15)])
+    await assert.rejects(local.setAccount(credentials.username, password));
+  await local.setAccount(credentials.username, credentials.password);
+  assert.equal((await post("login", credentials, { origin: "null" })).status, 403);
+  const first = await login(),
+    second = await login();
+  assert.equal(await status(first), 200);
+  assert.equal(await status({ authorization: first.authorization }), 401);
+  assert.equal(await status({ cookie: first.cookie }), 401);
+  assert.equal(await status({ ...first, cookie: second.cookie }), 401);
+  const file = join(f.ctx.dir, "auth.sqlite");
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  for (const secret of [credentials.password, first.authorization.slice(7), first.cookie.split("=")[1]])
+    assert.ok(!readFileSync(file).includes(secret));
+  await local.setAccount("new", "different test password");
+  assert.equal(await status(first), 401);
+  assert.equal(await status(second), 401);
+  assert.equal((await post("login", credentials)).status, 401);
+  const next = await login({ username: "new", password: "different test password" });
+  assert.equal(await status(next), 200);
+  assert.equal((await post("logout", {}, next)).status, 200);
+  assert.equal(await status(next), 401);
+});
+
+test("reload and restart keep the original 12-hour deadline, with no sliding extension", async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  let now = Date.now();
+  const { url, setup, stop } = await startWeb(t, f.ctx, () => now);
+  const headers = await setup();
+  const index = () => fetch(url + "/api/index", { headers: { ...headers, connection: "close" } });
+  assert.deepEqual((await (await index()).json()).login, {
+    username: credentials.username,
+    remaining: 43200000,
+  });
+  await stop();
+  await startWeb(t, f.ctx, () => now, Number(new URL(url).port));
+  now += 43199999;
+  assert.equal((await (await index()).json()).login.remaining, 1);
+  now++;
+  assert.equal((await index()).status, 401);
+});
+
+test("failed sign-ins are limited and the account recovers after a minute", async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  let now = Date.now();
+  const { post, setup } = await startWeb(t, f.ctx, () => now);
+  await setup();
+  for (let i = 0; i < 5; i++)
+    assert.equal((await post("login", { ...credentials, username: "other" })).status, 401);
+  assert.equal((await post("login", credentials)).status, 429);
+  now += 60000;
+  assert.equal((await post("login", credentials)).status, 200);
 });

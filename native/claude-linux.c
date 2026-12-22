@@ -173,7 +173,7 @@ static void hosts(const char *name) {
 // Use a private tmpfs as a new root. Never recursively bind the host root,
 // the daemon's HOME, or its sockets. No mount points are created on the host.
 static void filesystem(const char *program, const char *config, const char *scope,
-                       const char *id, const char *catalog) {
+                       const char *id, const char *catalog, const char *nightly) {
     char src[PATH_MAX], dest[128], text[256];
     struct stat staging;
     if (lstat("/mnt", &staging) || !S_ISDIR(staging.st_mode)) fail("staging");
@@ -243,6 +243,7 @@ static void filesystem(const char *program, const char *config, const char *scop
         directory("work/.cli-remote/ws/cc");
         snprintf(dest, sizeof dest, "work/.cli-remote/ws/cc/%s", scope);
         directory(dest);
+        if (nightly) bind_path(nightly, dest, DATA);
     }
     if (catalog) {
         directory("work/.claude");
@@ -268,6 +269,15 @@ int main(int argc, char **argv) {
         catalog = realpath(".claude/settings.json", NULL);
         path(catalog, 0);
     }
+    char task[PATH_MAX], *nightly = NULL;
+    if (getenv("CLI_REMOTE_CC_NIGHTLY")) {
+        if (!scope || catalog || argc < 3 || strcmp(argv[1], "--cli-remote-nightly") ||
+            !(nightly = getcwd(task, sizeof task))) fail("nightly directory");
+        path(nightly, 1);
+        ++argv;
+        --argc;
+        CHECK(unsetenv("CLI_REMOTE_CC_NIGHTLY"));
+    }
     umask(077);
     CHECK(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
     // Keep the writer lock (fd 9) in the waiting parent. Nothing except
@@ -275,7 +285,7 @@ int main(int argc, char **argv) {
     CHECK(close_range(3, 8, 0));
     CHECK(close_range(10, UINT_MAX, 0));
     enter(uid, gid);
-    filesystem(program, config, scope, id, catalog);
+    filesystem(program, config, scope, id, catalog, nightly);
     int parent = syscall(SYS_pidfd_open, getpid(), 0);
     CHECK(parent);
     pid_t child = fork();

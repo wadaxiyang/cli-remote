@@ -6,7 +6,7 @@ import { zstdCompressSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { catalog, importWorker, digest } from "../index.mjs";
 import { visible, readMessages } from "../messages.mjs";
-import { web } from "../server.mjs";
+import { startWeb } from "./web-fixture.mjs";
 import { fixture, put } from "./fixture.mjs";
 
 test("sync rejects unknown workers, mismatched scope and incomplete snapshots", (t) => {
@@ -50,14 +50,11 @@ test("rechecks ownership, worker registration and symlinks on every detail reque
   assert.equal(catalog(f.ctx).sessions.length, 0);
 });
 
-test("read-only loopback endpoints require a token, reject cross-origin and accept opaque keys only", async (t) => {
+test("read-only loopback endpoints require login, reject cross-origin and accept opaque keys only", async (t) => {
   const f = fixture();
   t.after(f.close);
-  const server = web(f.ctx, "sample");
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
-  const url = "http://127.0.0.1:" + server.address().port;
-  const headers = { Authorization: "Bearer sample" };
+  const { url, setup } = await startWeb(t, f.ctx);
+  const headers = await setup();
   assert.equal((await fetch(url + "/api/index")).status, 401);
   assert.equal((await fetch(url + "/api/index", { method: "POST", headers })).status, 405);
   assert.equal(

@@ -161,8 +161,15 @@ footer i {
   border-radius: 50%;
   background: #5dddb2;
 }
+#access-mode {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 footer button {
-  margin-left: auto;
+  padding-inline: 5px;
+  flex: none;
 }
 header {
   height: 69px;
@@ -266,7 +273,7 @@ p {
 }
 .search,
 select,
-#secret {
+#login input {
   background: white;
   border: 1px solid #d7dfeb;
   border-radius: 8px;
@@ -456,7 +463,6 @@ form b {
 form h1 {
   margin: 14px 0;
 }
-#secret,
 form button {
   width: 100%;
   margin-top: 15px;
@@ -557,4 +563,36 @@ form button:hover {
   #detail {
     padding: 14px;
   }
+}
+
+#login label {
+  display: block;
+  font-size: 13px;
+  margin-top: 16px;
+}
+#login input {
+  margin-top: 6px;
+  width: 100%;
+  font-size: 16px;
+  height: 43px;
+}
+#login summary {
+  cursor: pointer;
+  color: var(--blue);
+  margin-top: 16px;
+  font-size: 13px;
+}
+#login button {
+  padding: 11px;
+}
+.login-info {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#error {
+  color: #a2372b;
+}
+#error:empty {
+  display: none;
 }

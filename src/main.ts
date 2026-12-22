@@ -26,6 +26,7 @@ const usage = `Usage: cli-remote  (interactive home)
        cli-remote cli update <backend|--all> [--yes] [--from <directory>]
        cli-remote cli rollback <backend> [--yes]
        cli-remote cleanup [--apply] [--json]
+       cli-remote web passwd  (interactive center terminal)
        cli-remote workers [--json | remove <id>]
        cli-remote unbind
        cli-remote models cc [--host <host>] [--global] [--json] [--refresh]
@@ -113,6 +114,7 @@ async function main(args: string[]) {
   if (backend === "cli") return (await import("./managed/manage")).manage(args);
   if (backend === "cleanup") return (await import("./cleanup")).cleanup(args);
   if (backend === "init") return (await import("./distribution/setup")).init(args, selected);
+  if (backend === "web") return (await import("./web")).webCommand(args);
   if (backend === "workers") return (await import("./workers")).workers(args);
   if (backend === "unbind" && !args.length) return (await import("./workers")).unbind();
   if (backend === "status" && !args.length) return (await import("./workers")).printStatus();

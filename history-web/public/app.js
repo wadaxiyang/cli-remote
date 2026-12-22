@@ -1,6 +1,8 @@
+import { nightlyView } from "./nightly.js";
 const $ = (id) => document.getElementById(id);
 const names = { cc: "Claude Code", codex: "Codex", grok: "Grok Build", dsh: "DeepSeek" };
 const paths = {
+  moon: "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z",
   all: "M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z",
   worker: "M3 4h18v6H3zM3 14h18v6H3zM6 7h1M6 17h1",
   project: "M3 6v13h18V7H11L9 4H3z",
@@ -47,10 +49,32 @@ const group = (items, key) => {
   }
   return map;
 };
-const direct = document.body.hasAttribute("data-loopback");
-$("lock").hidden = direct;
-let token = direct ? "" : location.hash.slice(1);
 history.replaceState(null, "", "/");
+const direct = document.body.dataset.access === "guest";
+const storageKey = "cli-remote.web.login";
+let token = "",
+  expiry;
+function savedToken() {
+  try {
+    return localStorage.getItem(storageKey) || "";
+  } catch {
+    return "";
+  }
+}
+$("lock").hidden = direct;
+if (document.body.dataset.access === "setup") {
+  $("credentials").hidden = true;
+  $("login-title").textContent = "首次设置";
+  $("welcome").textContent = "在中心机终端运行 cli-remote web passwd，设置用户名和密码后刷新本页。";
+} else if (!direct) {
+  token = savedToken();
+  window.addEventListener("storage", (event) => {
+    if (event.key && event.key !== storageKey) return;
+    if (!savedToken()) lock();
+    else if (token !== savedToken()) location.reload();
+  });
+}
+const nightly = nightlyView({ $, el, api });
 let sessions = [],
   workers = [],
   page = 0,
@@ -58,10 +82,16 @@ let sessions = [],
   request,
   epoch = 0;
 const size = 12;
-function lock(reason = "") {
+function lock(reason = "", revoke = true) {
+  clearTimeout(expiry);
+  if (revoke && token && savedToken() === token) localStorage.removeItem(storageKey);
   epoch++;
   token = "";
+  $("nav").classList.remove("show");
+  $("access-mode").textContent = $("access-mode").title = "";
+  $("login").reset();
   request?.abort();
+  nightly.clear();
   $("reader").close();
   sessions = [];
   workers = [];
@@ -85,17 +115,28 @@ function lock(reason = "") {
   $("gate").hidden = false;
   $("error").textContent = reason;
 }
-async function api(path, signal) {
+async function api(path, signal, data) {
+  const session = token;
   const response = await fetch("/api/" + path, {
-    headers: direct ? {} : { Authorization: "Bearer " + token },
+    headers: direct
+      ? {}
+      : { Authorization: "Bearer " + session, ...(data && { "Content-Type": "application/json" }) },
+    ...(data && { method: "POST", body: JSON.stringify(data) }),
     cache: "no-store",
     signal,
   });
-  if (response.status === 401) lock("密钥无效或服务已重启，请重新获取链接。");
-  if (!response.ok) throw Error();
+  if (response.status === 401 && session === token) {
+    if (direct) location.reload();
+    else lock("登录已过期，请重新登录。");
+  }
+  if (!response.ok) {
+    if (response.status === 400) throw Error((await response.json()).error);
+    throw Error("服务不可用，请检查中心机和访问权限。");
+  }
   return response.json();
 }
 function choose(selection) {
+  if (nightly.visible() && !nightly.leave()) return;
   filter = selection;
   page = 0;
   $("nav").classList.remove("show");
@@ -113,6 +154,18 @@ function nav(kind, text, count, selection) {
 function navigation() {
   $("tree").replaceChildren();
   nav("all", "全部会话", sessions.length, {});
+  if (!direct) {
+    const btn = el("button");
+    btn.append(icon("moon"), el("span", "夜间任务"));
+    btn.onclick = () => {
+      $("nav").classList.remove("show");
+      if (nightly.visible()) return;
+      $("tree").querySelector(".selected")?.classList.remove("selected");
+      btn.classList.add("selected");
+      nightly.show();
+    };
+    $("tree").append(btn);
+  }
   $("tree").append(el("h4", "工作机与项目"));
   for (const w of workers) {
     const rows = sessions.filter((s) => s.worker === w.worker);
@@ -281,6 +334,11 @@ async function refresh() {
   try {
     const data = await api("index");
     if (epoch !== id) return;
+    if (!direct) {
+      $("access-mode").textContent = $("access-mode").title = data.login.username;
+      clearTimeout(expiry);
+      expiry = setTimeout(() => lock("登录已过期，请重新登录。"), data.login.remaining);
+    }
     workers = data.workers;
     sessions = data.sessions.map((s) => ({
       ...s,
@@ -304,11 +362,11 @@ async function refresh() {
         };
       else filter = { ...filter, label: space(workspace), path: workspace.cwd };
     }
-    render();
+    if (!nightly.visible()) render();
   } catch {
     if (epoch === id) {
       const message = "无法读取索引，请检查服务和 SSH 转发。";
-      if (!direct) lock(message);
+      if (!direct) lock(message, false);
       else {
         $("shell").hidden = false;
         $("subtitle").textContent = message;
@@ -318,14 +376,43 @@ async function refresh() {
     $("refresh").disabled = false;
   }
 }
-$("login").onsubmit = (e) => {
-  e.preventDefault();
-  token = $("secret").value.trim().split("#").pop();
-  $("secret").value = "";
-  refresh();
+$("login").onsubmit = async (event) => {
+  event.preventDefault();
+  $("sign-in").disabled = true;
+  $("error").textContent = "";
+  try {
+    const response = await fetch("/api/login", {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: $("username").value, password: $("secret").value }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || "登录失败，请重试。");
+    token = result.token;
+    try {
+      localStorage.setItem(storageKey, token);
+    } catch {}
+    $("login").reset();
+    await refresh();
+  } catch (error) {
+    $("error").textContent = error.message;
+  } finally {
+    $("sign-in").disabled = false;
+  }
 };
-$("lock").onclick = () => lock();
-$("refresh").onclick = refresh;
+$("lock").onclick = async () => {
+  const session = token;
+  lock();
+  try {
+    await fetch("/api/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + session },
+      body: "{}",
+    });
+  } catch {}
+};
+$("refresh").onclick = () => (nightly.visible() ? nightly.refresh() : refresh());
 $("menu").onclick = () => $("nav").classList.add("show");
 $("nav").onclick = (e) => {
   if (e.clientX > $("nav").offsetWidth) $("nav").classList.remove("show");
@@ -356,6 +443,7 @@ for (const id of ["search", "backend", "order"])
     render();
   };
 function updateList() {
+  if (nightly.visible()) return;
   if ((direct || token) && !document.hidden && !$("reader").open && !$("refresh").disabled) refresh();
 }
 setInterval(updateList, 30000);

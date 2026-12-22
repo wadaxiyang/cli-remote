@@ -4,6 +4,7 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import pkg from "../package.json";
 import { activeRuntimeIdentity, initializeRuntime, prepareIsolated, runtimeIdentity, scopeDir, startupFailure } from "./claude/runtime";
+import { runNightly } from "./claude/nightly";
 import { lockedLaunch, sessionArgs } from "./claude/writer";
 import { agentEnv, agentTarget } from "./managed/paths";
 import { versionService } from "./compatibility";
@@ -129,6 +130,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   const version = versionService(serviceEnv());
   const usage = (await import("./usage/center")).usageService(dir);
   const catalog = (await import("./catalog/catalog")).catalogService(dir);
+  let nightly: AbortController | undefined;
   let queries = 0;
   let closing = 0;
   let stopping = false;
@@ -287,6 +289,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
     if (stopping) return;
     stopping = true;
     logEvent("daemon", "stopped");
+    nightly?.abort("stopped");
     usage.stop();
     catalog.stop();
     for (const inst of [...instances.values()]) stopInstance(inst);
@@ -340,6 +343,27 @@ export async function serve(dir = daemonDir()): Promise<void> {
         return void send(socket, { type: "ack_in", seq: msg.seq });
       }
 
+      if (req.nightly) {
+        if (nightly || stopping || reloadPending) return endJson({ blocked: "busy" });
+        const controller = nightly = new AbortController();
+        parser.stop();
+        querying = true;
+        queries++;
+        const cancel = () => controller.abort("cancelled");
+        socket.once("end", cancel).once("close", cancel).once("error", cancel);
+        void runNightly(req.nightly, controller, serviceEnv(),
+          async () => (await usage.query("cc", true)).cc,
+          () => [...instances.values()].some(i => i.state !== "exited" && i.activity !== "idle"),
+          event => { socket.write(JSON.stringify(event) + "\n"); })
+          .then(result => endJson(result), () => endJson({ failed: "runtime" }))
+          .finally(() => {
+            socket.off("end", cancel).off("close", cancel).off("error", cancel);
+            nightly = undefined;
+            queries--;
+            setImmediate(reloadWhenIdle);
+          });
+        return;
+      }
       if (req.versions === "all" || backends.includes(req.versions)) {
         parser.stop();
         querying = true;

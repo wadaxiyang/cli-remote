@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { mkdirSync, readFileSync, renameSync, writeFileSync, rmSync } from "node:fs";
 import { openIndex, importWorker } from "./index.mjs";
 import { collect } from "./sync.mjs";
-import { accessToken, web } from "./server.mjs";
+import { openAuth } from "./auth.mjs";
+import { web } from "./server.mjs";
 
 process.umask(0o077);
 const [action, arg, node, ...rest] = process.argv.slice(2);
@@ -18,8 +19,8 @@ try {
   } else if (action === "serve") {
     const port = Number(arg ?? 8787);
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error(usage);
-    const token = accessToken(ctx.dir);
-    const server = web(ctx, token);
+    const auth = openAuth(ctx);
+    const server = web(ctx, auth);
     server.on("error", () => {
       console.error("Cannot listen on loopback");
       process.exitCode = 1;
@@ -27,13 +28,15 @@ try {
     server.listen(port, "127.0.0.1", () => {
       mkdirSync(join(ctx.dir, "auto"), { recursive: true, mode: 0o700 });
       const tmp = state + "." + process.pid;
-      writeFileSync(tmp, JSON.stringify({ port, token, pid: process.pid }), { flag: "wx", mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ port, pid: process.pid }), {
+        flag: "wx",
+        mode: 0o600,
+      });
       renameSync(tmp, state);
-      console.log(
-        token === null
-          ? "History Web on http://127.0.0.1:" + port + "/ without a token. Local users can read history."
-          : "History Web on 127.0.0.1:" + port + ". Run node main.mjs link in a private terminal.",
-      );
+      console.log("cli-remote Web on http://127.0.0.1:" + port + "/");
+      if (auth.mode() === "guest") console.log("Local users can read history until you set a password.");
+      if (auth.mode() !== "login")
+        console.log("Run cli-remote web passwd on the center to set your Web account.");
     });
     function stop() {
       try {
@@ -44,10 +47,10 @@ try {
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
   } else if (action === "link") {
-    const { port, token } = JSON.parse(readFileSync(state));
+    const { port } = JSON.parse(readFileSync(state));
     const local = Number(arg ?? port);
     if (!Number.isInteger(local) || local < 1 || local > 65535) throw Error(usage);
-    console.log("http://127.0.0.1:" + local + "/" + (token === null ? "" : "#" + token));
+    console.log("http://127.0.0.1:" + local + "/");
     ctx.db.close();
   } else throw Error(usage);
 } catch (error) {
