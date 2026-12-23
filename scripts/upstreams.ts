@@ -160,7 +160,7 @@ export function candidates(versions: Versions) {
 }
 
 // Only called in the disposable Actions checkout. The release job always uses
-// the frozen lockfile. Retarget the existing ACP patch to catch patch drift.
+// the frozen lockfile. Retarget both ACP patches to catch patch drift.
 export function stage(group: string, versions: Versions) {
   if (group !== "joint" && !Object.hasOwn(groups, group)) throw new Error("unknown candidate group");
   const names = group === "joint" ? joint : groups[group as keyof typeof groups];
@@ -176,9 +176,10 @@ export function stage(group: string, versions: Versions) {
   for (const n of names) if (Object.hasOwn(candidate.dependencies, n)) {
     (candidate.dependencies as Versions)[n] = versions[n];
   }
-  const acp = "@agentclientprotocol/claude-agent-acp";
-  const path = Object.values(pkg.patchedDependencies)[0];
-  candidate.patchedDependencies = { [acp + "@" + candidate.dependencies[acp]]: path } as typeof pkg.patchedDependencies;
+  candidate.patchedDependencies = Object.fromEntries(Object.entries(pkg.patchedDependencies).map(([key, path]) => {
+    const name = key.slice(0, key.lastIndexOf("@")) as keyof typeof pkg.dependencies;
+    return [name + "@" + candidate.dependencies[name], path];
+  })) as typeof pkg.patchedDependencies;
   writeFileSync("package.json", JSON.stringify(candidate, null, 2));
 }
 

@@ -43,11 +43,13 @@ export const mirror: SessionStore = {
 };
 
 /** The local transcript of a session, preferring the one under this directory's project. */
-export function localTranscript(sessionId: string, cwd: string): string | undefined {
+export function localTranscript(sessionId: string, cwd: string, exact = false): string | undefined {
   if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) return;
   const own = join(projectsDir(), projectKey(cwd), `${sessionId}.jsonl`);
-  if (process.env.CLI_REMOTE_CC_RUNTIME) return lstatSync(own, { throwIfNoEntry: false })?.isFile() &&
-    realpathSync(own) === own ? own : undefined;
+  if (exact || process.env.CLI_REMOTE_CC_RUNTIME) {
+    const file = lstatSync(own, { throwIfNoEntry: false });
+    return file?.isFile() && (!exact || file.size > 0) && realpathSync(own) === own ? own : undefined;
+  }
   if (existsSync(own)) return own;
   try { for (const file of new Bun.Glob(`*/${sessionId}.jsonl`).scanSync({ cwd: projectsDir(), absolute: true })) return file; } catch {}
   return undefined;

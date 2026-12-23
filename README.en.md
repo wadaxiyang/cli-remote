@@ -25,7 +25,7 @@ Multiple workers can share one center. Provider credentials stay on the center. 
 
 Both machines use the same Lite build for their architecture. The Linux builds target x64 and ARM64 with glibc. The worker needs non-interactive SSH access to the center. It can run under a regular user account without Bun, Node.js, or a provider login.
 
-> [Upgrading to v0.3.1](docs/releases/v0.3.1.md) · Remote Codex auto reviews now have a 10-minute deadline. Update the Paseo plugin to v1.2.7 to customize it and see pending reviews in the chat footer.
+> [Upgrading to v0.3.2](docs/releases/v0.3.2.md) · All four providers can restore the original session after a center restart without resending submitted messages.
 
 > Upgrading from v0.2.5 with Codex? Update the center's Codex CLI to `0.178.0` after updating Lite. For a managed installation, run `cli-remote cli update codex` on the center. Workers sync the matching execution package with Lite.
 
@@ -219,7 +219,7 @@ Workers sync when starting an agent. `doctor` checks the current installation wi
 - **Project tools** run on the worker, including file operations, shell commands, Git, and client-provided MCP tools. MCP servers and hooks configured on the center may still run there.
 - **Model requests** originate from the official CLI on the center. Prompts, code excerpts, and tool results pass through the center and may reach the model provider.
 - **Sessions** are scoped to the backend, SSH destination, worker, and project. Resume on the original worker. Local records are plain text. The center may also retain native sessions.
-- **Reconnect** requires both processes to stay alive. The daemon keeps disconnected instances for 30 minutes by default. See [reconnect behavior](docs/usage.md#守护进程与断线重连) and [session storage](docs/usage.md#会话与数据).
+- **Reconnect** can continue an active turn while both processes stay alive. The daemon keeps disconnected instances for 30 minutes by default. After a center restart, all four Remote providers in Paseo can restore the conversation on the next prompt if the worker ACP process and original history are still available. Submitted messages are never sent again by the reconnect logic. See [reconnect behavior](docs/usage.md#守护进程与断线重连) and [session storage](docs/usage.md#会话与数据).
 
 ## Build from source
 

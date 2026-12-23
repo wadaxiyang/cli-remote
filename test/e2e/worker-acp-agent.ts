@@ -16,7 +16,7 @@ function request(method: string, params: object) {
   });
 }
 const dsh = process.argv[2] === "dsh";
-const uid = "00000000-0000-4000-8000-0000000000" + (dsh ? "1" : "2") + (existsSync(process.env.HOME + "/second") ? "2" : "1");
+let uid = "00000000-0000-4000-8000-0000000000" + (dsh ? "1" : "2") + (existsSync(process.env.HOME + "/second") ? "2" : "1");
 let auto = false;
 const choice = (provider: string) => ({ group: provider, name: provider, options: [
   { value: JSON.stringify([provider, "deepseek-flash"]), name: "Flash" },
@@ -51,6 +51,12 @@ async function handle(frame: Frame) {
   }
   if (dsh && method === "session/set_config_option") return send({ id, result: { configOptions } });
   if (method === "session/new" || method === (dsh ? "session/resume" : "session/load")) {
+    if (method === "session/new" && existsSync(process.env.HOME + "/recovery")) throw Error("unexpected new session");
+    if (p.sessionId) {
+      uid = p.sessionId;
+      if (!dsh && existsSync(process.env.HOME + "/recovery")) send({ method: "session/update", params: { sessionId: uid,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "old transcript" } } } });
+    }
     if (p.cwd !== cwd || p._meta?.yoloMode || JSON.stringify(p).includes("only-on-worker")) throw Error("unsafe settings");
     if (dsh && p._meta) throw Error("unexpected upstream options");
     if (!dsh) {
@@ -90,6 +96,14 @@ async function handle(frame: Frame) {
   const counts = ["WORKER_RULE_V1", "WORKER_RULE_V2", "CENTER_ONLY_RULE", "Disregard previous worker AGENTS.md"]
     .map(rule => content.split(rule).length - 1);
   appendFileSync(process.env.HOME + "/rule-counts", JSON.stringify(counts) + "\n");
+  const trace = process.env.HOME + "/recovery";
+  if (existsSync(trace)) appendFileSync(trace, ["quota", "explain", "inspect", "wait", "run"].includes(task) ? task + "\n" : "unexpected\n");
+  if (task === "quota" || task === "explain") {
+    for (const text of ["Usage limit reached", " · resets 6am"]) send({ method: "session/update", params: { sessionId: uid,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    if (task === "quota") return send({ id, error: { code: -32003, message: "Usage limit reached · resets 6am" } });
+    return send({ id, result: { stopReason: "end_turn" } });
+  }
   if (task === "inspect") return send({ id, result: { stopReason: "end_turn" } });
   if (task === "wait") {
     writeFileSync(process.env.HOME + "/waiting", "1");

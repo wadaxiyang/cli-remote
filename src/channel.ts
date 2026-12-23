@@ -22,7 +22,12 @@ export type SpawnLike = {
   onLine?: (cb: (line: string) => void, onFlush: () => Writable | undefined, onEnd: () => void) => void;
 };
 
+// A caller may hold *new* work outside the channel until reattachment
+// settles. Never expose the input queue to a replacement process.
+export type Reattachment = { pending?: PromiseWithResolvers<void>; missing?: boolean };
 export type ChannelOptions = {
+  reattachment?: Reattachment;
+  onReconnecting?: (pending: boolean) => void;
   ssh: string[]; workerHost?: string; secondary?: boolean; spawn: SpawnSpec; signal?: AbortSignal; steal?: boolean;
   remoteCommand?: string; killCommand?: (id: string) => string; onReject?: () => void;
 };
@@ -40,6 +45,12 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   const dataMaxBytes = Math.max(Number(Bun.env.CLI_REMOTE_SPOOL_BYTES) || 0, DEFAULT_SPOOL_BYTES);
   const stdin = new PassThrough(), stdout = new PassThrough(), events = new EventEmitter();
   const track = opts.workerHost && !opts.secondary;
+  const attachment = opts.reattachment;
+  const settled = () => {
+    if (!attachment?.pending) return;
+    attachment.pending.resolve();
+    attachment.pending = undefined;
+  };
   const inQueue = new Map<number, string>();
   // Optional control frames have their own acknowledgements. They cannot advance
   // the input cursor or block replay, draining, or closing the vendor channel.
@@ -153,6 +164,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     signalCode = signal;
     sink.end();
     err ? events.emit("error", err) : events.emit("exit", code, signal);
+    settled();
   };
   const stop = (sig: NodeJS.Signals = "SIGTERM", err?: Error) => {
     if (finished) return false;
@@ -230,6 +242,10 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
           return reject(handshaked ? "invalid daemon message" : `invalid daemon response${installHint}`, 1);
         }
         if (m?.type === "error" && typeof m.code === "string" && typeof m.message === "string") {
+          // Other "gone" replies include replay gaps and exits. None of those
+          // confirms that a previously attached instance is absent.
+          if (attachment && resumed && !handshaked && m.code === "gone" && m.message === "session not found")
+            attachment.missing = true;
           return reject(`remote session ${m.code}: ${m.message}`, 1);
         }
         if (!handshaked) {
@@ -253,6 +269,8 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
           lastActivity = undefined;
           attempt = 0;
           sent = acknowledged;
+          settled();
+          if (resumed) opts.onReconnecting?.(false);
           if (track && (resumed || opts.spawn.argv[0] === "claude")) linkState("connected");
           flushInput();
           if (indexing) for (const line of history.values()) sendHistory(line);
@@ -287,6 +305,8 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
       if (!connectedOnce && proc.exitCode === 127) return reject("cli-remoted missing" + installHint, 127);
       detach();
       if (err && !connectedOnce && (err as NodeJS.ErrnoException).code === "ENOENT") return finish(null, null, err);
+      if (attachment && connectedOnce) attachment.pending ??= Promise.withResolvers<void>();
+      if (connectedOnce && !attempt) opts.onReconnecting?.(true);
       const delay = Math.min(3000, 500 * 2 ** attempt++) * (0.75 + Math.random() / 2);
       if (track) {
         report();

@@ -19,7 +19,7 @@ export type Channel = {
   url: string; token: string; publish: (servers: Record<string, any>) => object;
 };
 
-export async function connect(host: string, signal: AbortSignal, fail: (e: Error) => void): Promise<Channel> {
+export async function connect(host: string, signal: AbortSignal, fail: (e: Error) => void, onReconnecting?: (pending: boolean) => void): Promise<Channel> {
   signal.throwIfAborted();
   const reviews = new AutoReviews();
   const retries = new CodexRetries();
@@ -74,7 +74,7 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
   const mcp = mcpGateway(signal);
   if (process.env.CLI_REMOTE_DAEMON !== "off") {
     const { connectRelay } = await import("../relay");
-    const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port, onRetry }, signal, fail);
+    const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port, onRetry, onReconnecting }, signal, fail);
     return {
       reviews, retries, ssh, registerSession: ssh.registerSession, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,
       publish: servers => mcp.publish(servers, ssh.ports.mcp),

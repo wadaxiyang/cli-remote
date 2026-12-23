@@ -23,14 +23,14 @@ test("CLI stays on 0.x.x and the independently versioned Paseo plugin stays on 1
   expect(pluginLock.packages[""].version).toBe(pluginPackage.version);
 });
 
-test("release dependencies and Claude patch track the compatibility manifest", () => {
+test("release dependencies and ACP patches track the compatibility manifest", () => {
   const candidate = JSON.parse(process.env.CANDIDATE_VERSIONS || "{}");
   for (const [name, version] of Object.entries(bundled)) {
     expect((pkg.dependencies as Record<string, string>)[name]).toBe(candidate[name] ?? version);
   }
   expect(workerCodex).toBe(candidate[cli.codex.npm] ?? cli.codex.tested);
-  const acp = "@agentclientprotocol/claude-agent-acp";
-  expect(Object.keys(pkg.patchedDependencies)).toContain(acp + "@" + pkg.dependencies[acp]);
+  for (const acp of ["@agentclientprotocol/claude-agent-acp", "@agentclientprotocol/codex-acp"] as const)
+    expect(Object.keys(pkg.patchedDependencies)).toContain(acp + "@" + pkg.dependencies[acp]);
   expect(plugin.requirements.paseo).toBe(">=" + paseo.minimum);
   const pluginSdk = candidate["@getpaseo/plugin"] ?? paseo.tested;
   expect(pluginPackage.devDependencies["@getpaseo/plugin"]).toBe(pluginSdk);

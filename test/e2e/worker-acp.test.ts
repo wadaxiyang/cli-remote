@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cli } from "../../src/compatibility";
@@ -191,6 +191,10 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       const second = await auto.call("session/new", params);
       expect(second.sessionId).not.toBe(sessionId);
       await auto.call("session/set_mode", { sessionId, modeId: "manual" });
+      // Reopen the second session first. Neither one may inherit the
+      // other session's permission mode or its worker tool grants.
+      expect(daemonControl(center, path, "install").success).toBeTrue();
+      await run("auto-read", "end_turn", 0, second.sessionId);
       await run("auto-read", "cancelled", 1);
       await run("auto-read", "end_turn", 0, second.sessionId);
       await auto.call("session/set_config_option", { sessionId, configId: "mode", value: "auto" });
@@ -207,6 +211,37 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       expect((await again.call("session/prompt", prompt("auto-ask"))).stopReason).toBe("end_turn");
       expect(again.events.filter(e => e === "session/request_permission")).toHaveLength(1);
     }
+    const recovering = await open(work, true);
+    await recovering.call("session/load", { ...params, sessionId });
+    await recovering.call("session/set_mode", { sessionId, modeId: "manual" });
+    const trace = join(center, "recovery");
+    writeFileSync(trace, "");
+    recovering.messages.length = 0;
+    const send = (task: string) => recovering.call("session/prompt", prompt(task));
+    await expect(send("quota")).rejects.toThrow(/Usage limit reached.*resets 6am/);
+    expect(recovering.messages).toEqual([]);
+    expect((await send("explain")).stopReason).toBe("end_turn");
+    expect(recovering.messages.join("")).toBe("Usage limit reached · resets 6am");
+    recovering.messages.length = 0;
+    const restart = () => expect(daemonControl(center, path, "install").success).toBeTrue();
+    restart();
+    expect((await send("run")).stopReason).toBe("end_turn");
+    expect(recovering.events.filter(e => e === "session/request_permission")).toHaveLength(4);
+    expect(recovering.messages).toEqual(["complete"]);
+    expect(connections(work, env)[0]?.state).toBe("connected");
+    rmSync(join(center, "waiting"));
+    const interrupted = send("wait").catch((e: Error) => e.message);
+    for (let i = 0; i < 100 && !existsSync(join(center, "waiting")); i++) await Bun.sleep(30);
+    expect(existsSync(join(center, "waiting"))).toBeTrue();
+    restart();
+    expect(await interrupted).toContain("not resent");
+    const record = metadata[0].replace("/meta/" + sessionId + ".json", "/" + sessionId + ".jsonl");
+    renameSync(record, record + ".hidden");
+    await expect(send("run")).rejects.toThrow("unknown " + (backend === "grok" ? "Grok" : "DSH"));
+    renameSync(record + ".hidden", record);
+    expect((await send("inspect")).stopReason).toBe("end_turn");
+    expect(readFileSync(trace, "utf8")).toBe("quota\nexplain\nrun\nwait\ninspect\n");
+    expect(recovering.messages).toEqual(["complete"]);
   } finally {
     try { await peer?.close(); } finally {
       daemonControl(center, path, "stop");

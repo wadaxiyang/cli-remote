@@ -9,10 +9,18 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 | `src/options.ts`、`proxy.ts`、`tools.ts`、`names.ts`、`sessions.ts`、`prompt.ts`、`mcp.ts` | `src/claude/`。保留原生工具、会话和审批行为。 |
 | `src/bridge.ts`、`oauth.ts` | `src/mcp/`。两个后端共享本地 MCP 客户端和工具桥接。 |
 | `src/channel.ts`、`daemon*.ts`、`spool.ts` | 同名公共模块。程序、控制套接字、服务单元、工作目录使用 cli-remote 名称。Codex 和 Grok 复用 `src/relay.ts`。 |
-| `patches/` | 根目录保留查询转换补丁，Bun 按锁定版本应用。 |
+| `patches/` | 根目录维护 Claude 和 Codex 的 ACP 补丁，Bun 按锁定版本应用。 |
 | `test/*.test.ts`、`test/e2e/` | `test/claude/` 和 `test/e2e/`，适配本项目路径和命令，两个后端共享模拟 ACP 客户端和 SSH 回环环境。 |
 
 工作机项目指令由 `src/instructions.ts` 读取。Claude 在恢复时设置 SDK 的 `systemPrompt.snapshot: false`，避免旧快照覆盖本次工作机规则。升级 SDK 时用 `test/e2e/claude.test.ts` 核对新建和恢复后的实际系统提示词。Codex 保留原生加载，用 `test/e2e/codex.test.ts` 核对工作机标记只出现一次。Grok 和 DSH 的首轮传递及恢复去重见 `test/e2e/worker-acp.test.ts`。
+
+Claude ACP 0.119.0 的 v1 补丁还处理两种情况。顶层合成限额消息由本轮错误返回，保留重置时间和错误数据。工作机收到守护进程明确的实例缺失响应后，在下一次输入前复用上游 `replaceSessionQuery`，禁用历史缺失时创建空会话的回退。升级时运行 `test/channel.test.ts` 和 `test/e2e/claude.test.ts`，检查限额去重、普通断线续跑、空闲及执行中重启、历史归属和请求次数。
+
+Codex ACP 2.16.1 的 v1 补丁保留上游限额错误码和数据，省去相同的正文提示。工作机 `CODEX_PATH` 包装进程只向本地适配器发送 `cliRemote/reconnecting` 通知。新轮次等待传输回放完成或旧进程退出，随后交给官方适配器检查和恢复原线程。升级时运行 `test/e2e/codex.test.ts`，检查 429、执行环境、消息次数和历史上下文。候选版试装同时检查两份适配器补丁。
+
+Grok 与 DSH 的会话恢复由本仓库维护。只有重新附着时明确返回 `gone / session not found` 才允许按原 ID 加载。每次替换连接都销毁旧工具路由，重新协商能力、校验目录、绑定工作机 MCP 并恢复配置。`test/e2e/worker-acp.test.ts` 覆盖限额去重、审批、重启和缺失历史。`test/e2e/dsh-review.test.ts` 使用真实 DSH 与模拟模型验证重启后的自动审批。
+
+本轮在 Linux x64 上通过 210 项常规测试、98 项 Claude 专项、8 项 OpenSSH 回环端到端测试。临时签名独立版通过 23 项测试，另用同一构建单独通过双端角色、绑定与更新测试。模型响应由隔离服务模拟，Grok 使用模拟 ACP 进程。ARM64 仅交叉编译，未做真实双机和订阅限额验收。
 
 ## Paseo 插件
 

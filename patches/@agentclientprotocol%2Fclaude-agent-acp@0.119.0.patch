@@ -129,7 +129,7 @@ index f6e2ee5a763233ca9e3a26a09325824734cefd13..5854f3b4cac371fd588d076ffd5859d8
              };
          }
 diff --git a/dist/v1/acp-agent.js b/dist/v1/acp-agent.js
-index fb29aaab98dd114c31a875aa657b16af8cb59958..293798cff2ed4944fd29ac4c065420213fcc27cd 100644
+index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb95275ffcbd73 100644
 --- a/dist/v1/acp-agent.js
 +++ b/dist/v1/acp-agent.js
 @@ -21,7 +21,7 @@ import { AUTH_STATUS_UPDATE_METHOD, authStatusCapability, fromAccountInfo, gatew
@@ -141,7 +141,113 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..293798cff2ed4944fd29ac4c06542021
  import { randomUUID } from "node:crypto";
  import { steeringPriority } from "../steering-priority.js";
  import * as fs from "node:fs/promises";
-@@ -7991,6 +7991,8 @@ export class ClaudeAcpAgent {
+@@ -1327,6 +1327,17 @@ export class ClaudeAcpAgent {
+         if (origin === "client")
+             this.sessions[params.sessionId]?.idleCompaction?.disarm("prompt");
+         const received = ++this.promptsReceived;
++        // Hold only a new client prompt, before it has a UUID or enters the
++        // query. A failed or interrupted turn never comes back through here.
++        const ready = origin === "client" && this.remoteReady(params.sessionId);
++        if (ready) {
++            const previous = this.sessions[params.sessionId];
++            await ready;
++            if (!previous || this.endedBeforeStart(params.sessionId, previous, received)) {
++                events.ended({ stopReason: "cancelled" });
++                return;
++            }
++        }
+         // Also a model list refresh that waits for a cycle of Claude Code in this
+         // session: its `config_option_update` must not land in this prompt's turn.
+         for (;;) {
+@@ -1843,6 +1854,8 @@ export class ClaudeAcpAgent {
+             if (!(error instanceof RequestError && error.code === RequestError.sessionNotFound(sessionId).code)) {
+                 throw error;
+             }
++            if (options.replacingSession?.remoteSession?.missing)
++                throw RequestError.internalError(undefined, "Could not resume the original Claude session. Check the center and session history.");
+             this.logger.log(`session ${sessionId} has no stored conversation; starting a fresh query`);
+             return await this.createSession(params, {
+                 // A probe doesn't claim the id of the session it is describing.
+@@ -5446,6 +5459,12 @@ export class ClaudeAcpAgent {
+                             await failActiveWithSessionFailure("auth_required", RequestError.authRequired(), messageText(message.message));
+                             break;
+                         }
++                        // The prompt error carries the CLI quota banner, including
++                        // the reset time. Keep it out of the assistant text on v1.
++                        if (message.type === "assistant" && message.parent_tool_use_id === null &&
++                            session.activeTurn && message.message.model === "<synthetic>" &&
++                            (message.error === "rate_limit" || lastAssistantWasUsageLimit))
++                            break;
+                         // AIR receives this provider condition on the terminal prompt
+                         // response as a typed failure whose title is the exact assistant
+                         // error text captured above. Do not duplicate that text as an
+@@ -5737,7 +5756,9 @@ export class ClaudeAcpAgent {
+             // can answer with a clear "session ended" error.
+             if (processDied) {
+                 this.logger.error(`Session ${params.sessionId}: Claude Agent process died: ${message}`);
+-                failAllTurns(RequestError.internalError(undefined, "The Claude Agent process exited unexpectedly. Please start a new session."));
++                failAllTurns(RequestError.internalError(undefined, session.remoteSession?.missing
++                    ? "The remote Claude process was lost. This turn was not resent. Check the workspace before continuing."
++                    : "The Claude Agent process exited unexpectedly. Please start a new session."));
+                 this.closeQueryStream(session);
+                 session.eagerToolCallSessions?.clear();
+                 session.toolCallFields?.clear();
+@@ -5745,7 +5766,8 @@ export class ClaudeAcpAgent {
+                 session.nativeSubagentRuntime?.clear();
+                 session.asyncTaskRuntime?.clear();
+                 this.replayedChildModels.delete(params.sessionId);
+-                delete this.sessions[params.sessionId];
++                if (!session.remoteSession?.missing)
++                    delete this.sessions[params.sessionId];
+             }
+             else {
+                 this.logger.error(`Session ${params.sessionId}: query stream error: ${message}`);
+@@ -6367,10 +6389,42 @@ export class ClaudeAcpAgent {
+     async deleteSession(params) {
+         return this.sessionReads.transition(params.sessionId, "close", () => this.inLifecycleQueue(params.sessionId, () => this.sessionIndex.deleteSession(params)));
+     }
+-    setSessionMode(params) {
++    // The transport reconnects to a live instance itself. Only a confirmed
++    // missing instance permits a new query for the same saved conversation.
++    remoteResumes = new Map();
++    remoteReady(sessionId) {
++        const existing = this.remoteResumes.get(sessionId);
++        if (existing)
++            return existing;
++        const session = this.sessions[sessionId];
++        const remote = session?.remoteSession;
++        if (!remote?.pending && !remote?.missing)
++            return;
++        const ready = this.serializeConfigurationChange(sessionId, async () => {
++            await remote.pending?.promise;
++            if (remote.missing)
++                await session.consumer; // settle every old turn before replacing the reader
++            if (this.disposed || session.tornDown || this.sessions[sessionId] !== session)
++                throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
++            if (!remote.missing)
++                return;
++            if (!remote.canResume(sessionId))
++                throw RequestError.internalError(undefined, "Cannot verify the original Claude session. Check the worker and project history.");
++            await this.replaceSessionQuery(sessionId, session, session.creationParams);
++        }).finally(() => this.remoteResumes.delete(sessionId));
++        this.remoteResumes.set(sessionId, ready);
++        return ready;
++    }
++    async setSessionMode(params) {
++        const ready = this.remoteReady(params.sessionId);
++        if (ready)
++            await ready;
+         return this.serializeConfigurationChange(params.sessionId, () => this.sessionModes.setSessionMode(params));
+     }
+-    setSessionConfigOption(params) {
++    async setSessionConfigOption(params) {
++        const ready = this.remoteReady(params.sessionId);
++        if (ready)
++            await ready;
+         return this.serializeConfigurationChange(params.sessionId, () => this.selectSessionConfigOption(params));
+     }
+     /**
+@@ -7991,6 +8045,8 @@ export class ClaudeAcpAgent {
              // value ahead of the SDK flag layer.
              await session.query.applyFlagSettings(effortFlagSettings(value, session.ultracodeEnabled));
              session.configOptions = session.configOptions.map((o) => o.id === configId && typeof o.currentValue === "string" ? { ...o, currentValue: value } : o);
@@ -150,7 +256,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..293798cff2ed4944fd29ac4c06542021
              session.appliedEffortLevel = value !== "default" ? value : undefined;
              // "Default" clears the flag layer (toSdkEffortLevel → null), handing
              // effort back to the CLI's persisted per-model resolution — so it
-@@ -8643,7 +8645,8 @@ export class ClaudeAcpAgent {
+@@ -8643,7 +8699,8 @@ export class ClaudeAcpAgent {
          }
          // Each Claude Code process of this agent, a `session/options` probe too,
          // is never another writer of its session.
@@ -160,7 +266,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..293798cff2ed4944fd29ac4c06542021
          // Handle abort controller from meta options
          if (abortController?.signal.aborted) {
              throw new Error("Cancelled");
-@@ -8652,7 +8655,7 @@ export class ClaudeAcpAgent {
+@@ -8652,7 +8709,7 @@ export class ClaudeAcpAgent {
          try {
              q = query({
                  prompt: input,
@@ -169,7 +275,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..293798cff2ed4944fd29ac4c06542021
              });
          }
          catch (error) {
-@@ -8693,10 +8696,12 @@ export class ClaudeAcpAgent {
+@@ -8693,10 +8750,12 @@ export class ClaudeAcpAgent {
              // flag stays as it was decided before the CLI started. The mode is
              // decided again: `sessionModes.initialize` sets it on the query below.
              const cliSettings = await followQueryPolicy(q, settingsManager, this.logger);
@@ -184,7 +290,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..293798cff2ed4944fd29ac4c06542021
                  builtInDefault: builtInPermissionMode,
              }, { explicit: creationOpts.permissionMode, resumed: resumedPermissionMode }, { atStart: spawnSettings, withPolicy: settingsManager.getSettings() }, this.logger);
              timing.phase("cli-settings");
-@@ -8751,7 +8756,7 @@ export class ClaudeAcpAgent {
+@@ -8751,7 +8810,7 @@ export class ClaudeAcpAgent {
                  query: q,
                  requestedMode: startMode.mode,
                  builtInDefault: startMode.builtInDefault,
@@ -193,6 +299,28 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..293798cff2ed4944fd29ac4c06542021
                  currentModelInfo,
                  currentModelId: models.currentModelId,
                  allowBypass: startMode.allowBypass,
+@@ -8846,6 +8905,7 @@ export class ClaudeAcpAgent {
+                 cwd: params.cwd,
+                 sessionFingerprint: computeSessionFingerprint(params),
+                 creationParams: params,
++                remoteSession: effectiveOptions.spawnClaudeCodeProcess?.remoteSession,
+                 unservedMcpServers,
+                 settingsManager,
+                 effortSettingsOverride: configuredSettingsObject,
+@@ -9075,6 +9135,13 @@ export class ClaudeAcpAgent {
+         await this.restoreSessionChoices(sessionId, recreated, session);
+         if (recreated.tornDown)
+             return;
++        // A provider change may fall back to a different mode. An automatic
++        // resume must never silently change the user's approvals.
++        if (session.remoteSession?.missing && recreated.modes.currentModeId !== session.modes.currentModeId) {
++            this.closeQueryStream(recreated);
++            this.sessions[sessionId] = session;
++            throw RequestError.internalError(undefined, "Cannot restore Claude permissions. Reopen the session and check its mode.");
++        }
+         // The recreated session works without this update, so a failed send is only logged.
+         await this.client
+             .sessionUpdate({
 diff --git a/dist/v2/agent.js b/dist/v2/agent.js
 index 368c709ba860842bbe2a06407a270017b7690ccd..956874805939c79b678c2aa8ff8f3cb39c45307e 100644
 --- a/dist/v2/agent.js

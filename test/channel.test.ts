@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { channel } from "../src/channel";
+import { channel, type Reattachment } from "../src/channel";
 
-async function mockAttach(handler: string, input = "") {
+async function mockAttach(handler: string, input = "", reattachment?: Reattachment) {
   const command = `
     const send = msg => console.log(JSON.stringify(msg));
     const lines = console[Symbol.asyncIterator]();
@@ -14,6 +14,7 @@ async function mockAttach(handler: string, input = "") {
     ${handler}
   `;
   const child = channel({
+    reattachment,
     ssh: [process.execPath, "--no-env-file", "-e", command],
     spawn: { argv: ["fixture"], cwd: ".", env: {} }, remoteCommand: "attach",
   });
@@ -29,6 +30,22 @@ async function mockAttach(handler: string, input = "") {
     return { code: await done, output };
   } finally { clearTimeout(timer); }
 }
+
+test("only an absent previously attached instance allows history recovery", async () => {
+  const missing = 'send({type:"error",code:"gone",message:"session not found"})';
+  const reconnect = 'if (hello.spawn) { ok(0); replayed(0); } else ';
+  for (const [handler, expected] of [
+    [missing, false],
+    [reconnect + 'send({type:"error",code:"gone",message:"output sequence out of range or trimmed"})', false],
+    [reconnect + 'send({type:"error",code:"refused",message:"center identity changed"})', false],
+    [reconnect + missing, true],
+  ] as const) {
+    const state: Reattachment = {};
+    expect((await mockAttach(handler + "; process.exit(0);", "", state)).code).toBe(1);
+    expect(!!state.missing).toBe(expected);
+    expect(state.pending).toBeUndefined();
+  }
+}, 8000);
 
 test("a clean exit requires both the replay confirmation and the final output cursor", async () => {
   for (const handler of [

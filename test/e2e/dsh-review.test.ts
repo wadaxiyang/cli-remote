@@ -74,6 +74,14 @@ exec ${quote(bin!)} "$@" --patch ${quote(join(dir, "mock.yml"))}
     expect(peer.messages).toEqual([]);
     expect(existsSync(join(center, "result1"))).toBeFalse();
     expect(readFileSync(join(center, "dsh/reviews"), "utf8")).toBe("11");
+    // The new center process must authenticate its own reviewer and MCP route.
+    await peer.call("session/set_mode", { sessionId, modeId: "auto" });
+    rmSync(join(work, "result1"));
+    expect(daemonControl(center, path, "install").success).toBeTrue();
+    expect((await turn()).stopReason).toBe("end_turn");
+    expect(peer.messages.join("")).toBe("done");
+    expect(readFileSync(join(work, "result1"), "utf8")).toBe("checked");
+    expect(readFileSync(join(center, "dsh/reviews"), "utf8")).toBe("111");
   } finally {
     try { await peer?.close(); } finally {
       daemonControl(center, path, "stop");

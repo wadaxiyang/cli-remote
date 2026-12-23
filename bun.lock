@@ -28,6 +28,7 @@
   },
   "patchedDependencies": {
     "@agentclientprotocol/claude-agent-acp@0.119.0": "patches/@agentclientprotocol%2Fclaude-agent-acp@0.119.0.patch",
+    "@agentclientprotocol/codex-acp@2.16.1": "patches/@agentclientprotocol%2Fcodex-acp@2.16.1.patch",
   },
   "packages": {
     "@agentclientprotocol/claude-agent-acp": ["@agentclientprotocol/claude-agent-acp@0.119.0", "", { "dependencies": { "@agentclientprotocol/sdk": "2.15.0", "@anthropic-ai/claude-agent-sdk": "0.3.353", "diff": "9.0.0", "zod": "4.6.7" }, "bin": { "claude-agent-acp": "dist/index.js" } }, "sha512-WNUv2JCsADNzQMbjTCGmmVc+ToMwQ3onGBgIIEs4Jbg7hlpmi5KkJensVFef8rHbwNfGYmuyH3INEWPZgBfJ5g=="],

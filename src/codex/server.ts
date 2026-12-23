@@ -32,7 +32,11 @@ export async function serve(host: string, doctor: boolean, permission?: CodexMod
   if (!doctor) process.stdin.once("end", () => stop());
   try {
     const sessions = new Sessions("codex", host, process.cwd());
-    const channel = await connect(host, controller.signal, stop);
+    // Local CODEX_PATH notification. The adapter waits before accepting a
+    // new turn. On loss its normal process supervisor resumes the thread.
+    const channel = await connect(host, controller.signal, stop, doctor ? undefined : pending => {
+      process.stdout.write(JSON.stringify({ method: "cliRemote/reconnecting", params: { pending } }) + "\n");
+    });
     const bridge = new Bridge(sessions, channel,
       frame => channel.ssh.stdin.write(JSON.stringify(frame) + "\n"),
       doctor ? report : frame => process.stdout.write(JSON.stringify(frame) + "\n"),

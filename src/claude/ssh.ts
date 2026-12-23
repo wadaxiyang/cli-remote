@@ -1,10 +1,10 @@
 import { linkState } from "../connections";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { checkVersion, parseVersion } from "../compatibility";
-import { channel } from "../channel";
+import { channel, type Reattachment } from "../channel";
 import { home, nodeId } from "../platform";
 import { bindingFor, scopeDir } from "./runtime";
 import { lockScript, sessionArgs } from "./writer";
@@ -168,7 +168,10 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
 
 /** Spawns claude on the remote host over ssh (via daemon channel or direct ssh). */
 export function spawner(host: string, cwd: string, env: Record<string, string>, useDaemon: boolean, uploadedResume?: string, stash?: ToolStash) {
-  return (options: SpawnOptions): SpawnedProcess => {
+  // This hook belongs to one SDK query. Only a persistent writer can be
+  // resumed, with the same worker, directory and local history as before.
+  const remoteSession: Reattachment & { canResume(id: string): boolean } = { canResume: () => false };
+  const spawnClaude = (options: SpawnOptions): SpawnedProcess => {
     const added = Object.fromEntries(Object.entries(options.env).filter(
       (e): e is [string, string] => e[1] !== undefined && process.env[e[0]] !== e[1] && e[0] !== "CLAUDE_CONFIG_DIR",
     ));
@@ -185,7 +188,14 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
     const remoteDir = claude ? scopeDir(claude, process.env.CLI_REMOTE_CENTER_ID!) : hostDir(cwd);
     const mergedEnv = { ...added, ...env }, session = { cwd, hostDir: remoteDir, mode: argument(options.args, "--permission-mode") ?? "default" };
     if (useDaemon) {
+      const { writer } = sessionArgs(options.args);
+      if (writer) {
+        const worker = nodeId(), project = realpathSync(cwd);
+        remoteSession.canResume = id => writer === id && worker === nodeId() && project === realpathSync(cwd) &&
+          !!localTranscript(id, cwd, true);
+      }
       return proxy(channel({
+        reattachment: writer ? remoteSession : undefined,
         ssh: base, workerHost: host, spawn: { claude, argv: ["claude", ...options.args], cwd: remoteDir, env: claude ? env : mergedEnv },
         signal: options.signal, onReject: () => invalidateProbeCache(host),
       }), session, stash);
@@ -196,4 +206,5 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
     child.stderr!.on("data", (chunk) => process.stderr.write(chunk));
     return proxy(child, session, stash);
   };
+  return Object.assign(spawnClaude, { remoteSession: useDaemon ? remoteSession : undefined });
 }

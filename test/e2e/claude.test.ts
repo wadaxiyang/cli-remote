@@ -1,7 +1,7 @@
 // Based on cc-remote/test/e2e/acp-parity.ts (MIT). Use the real SDK binary
 // with an isolated home and a loopback-only Anthropic Messages fixture.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseVersion } from "../../src/compatibility";
@@ -26,9 +26,12 @@ for (const mode of ["direct SSH", "cli-remoted", "linux runtime"]) test(`Claude 
   const target = "cc-" + crypto.randomUUID();
   let daemon: Awaited<ReturnType<typeof loopback>> | undefined;
   const ssh = join(dir, "ssh-test");
-  const marker = crypto.randomUUID(), transport = join(dir, "transport.pid");
+  const marker = crypto.randomUUID(), transport = join(dir, "transport.pid"), offline = join(dir, "offline");
   let workerShell = false;
   let calls = 0, messages = 0;
+  const recovery: string[] = [];
+  const inFlight = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
   const team: boolean[][] = [];
   const prompts: string[][] = [];
   const rules: number[][] = [];
@@ -44,6 +47,21 @@ for (const mode of ["direct SSH", "cli-remoted", "linux runtime"]) test(`Claude 
       if (!body.stream) return Response.json({ id: "msg_aux", type: "message", role: "assistant", model: body.model,
         content: [{ type: "text", text: "Fixture" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
       if (!body.tools?.length || body.output_config?.format) return stream(body.model);
+      // Claude can combine adjacent user turns in the model context. Count
+      // requests by the newest marker, not mentions in the restored history.
+      const turn = JSON.stringify(body.messages.findLast((m: any) => m.role === "user") ?? "").match(/TEST_RECOVERY_\w+/g)?.at(-1);
+      if (turn) {
+        recovery.push(turn);
+        if (turn === "TEST_RECOVERY_QUOTA") return Response.json({
+          type: "error", error: { type: "rate_limit_error", message: "You've hit your 5-hour limit · resets 6am" },
+        }, { status: 429, headers: { "x-should-retry": "false" } });
+        if (turn === "TEST_RECOVERY_BUSY") {
+          inFlight.resolve();
+          await release.promise;
+        }
+        const history = JSON.stringify(body.messages.slice(0, -1));
+        return stream(body.model, undefined, history.includes("write worker.txt") ? "continued" : "lost history");
+      }
       const reply = await native?.parallel(body.messages);
       if (reply) return stream(body.model, undefined, reply);
       const system = JSON.stringify(body.system ?? "");
@@ -104,9 +122,10 @@ exec ${quote(cli)} "$@"
       daemon = await loopback(dir, host, process.env.PATH!);
       env.CLI_REMOTE_SSH = daemon.ssh + " -S none -o HostName=127.0.0.1";
     }
-    if (external) {
+    if (shared) {
       const wrapper = join(dir, "transport");
       writeFileSync(wrapper, `#!/bin/sh
+test -f ${quote(offline)} && exit 255
 case "$*" in *"cli-remoted attach") echo $$ >> ${quote(transport)} ;; esac
 exec ${env.CLI_REMOTE_SSH} "$@"
 `, { mode: 0o700 });
@@ -118,10 +137,18 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
       writeFileSync(join(host, ".local/bin/cli-remoted"), `#!/bin/sh\nexec ${entry.map(quote).join(" ")} daemon "$@"\n`, { mode: 0o700 });
     }
-    if (shared) {
+    const daemonPids = new Set<string>();
+    const start = () => {
       const install = daemonControl(host, env.PATH!, "install");
       expect(install.exitCode, install.stderr.toString()).toBe(0);
-    }
+      daemonPids.add(readFileSync(join(host, ".cli-remote/daemon.pid"), "utf8").trim());
+    };
+    const restart = () => {
+      writeFileSync(offline, "");
+      start();
+      rmSync(offline);
+    };
+    if (shared) start();
     const history = external ? historyFixture(host, home, target, work) : undefined;
     const doctor = Bun.spawnSync([...entry, "claude", "doctor"], {
       cwd: work, env,
@@ -236,6 +263,27 @@ exec ${env.CLI_REMOTE_SSH} "$@"
           .rejects.toThrow(/session busy|lock unavailable|exited with code 75/i);
         expect(calls).toBe(3);
       } finally { await competitor.close(); }
+      if (shared && !external) {
+        // No explicit session/load. A missing local mirror must block resume
+        // even if the center knows this UUID. Never create an empty session.
+        const prompt = () => acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "TEST_RECOVERY_FIRST" }] });
+        const file = records[0]!;
+        restart();
+        renameSync(file, file + ".hidden");
+        await expect(prompt()).rejects.toThrow(/Cannot verify the original Claude session/);
+        expect(recovery).toEqual([]);
+        renameSync(file + ".hidden", file);
+        acp.messages.length = 0;
+        // Cancelling while the query is being restored must prevent delivery.
+        // The same text submitted deliberately afterwards is a new turn.
+        const cancelled = prompt();
+        acp.send({ method: "session/cancel", params: { sessionId } });
+        expect((await cancelled).stopReason).toBe("cancelled");
+        expect(recovery).toEqual([]);
+        expect((await prompt()).stopReason).toBe("end_turn");
+        expect(recovery).toEqual(["TEST_RECOVERY_FIRST"]);
+        expect(acp.messages).toEqual(["continued"]);
+      }
     } finally {
       await acp.close();
     }
@@ -278,6 +326,28 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       expect(rules[3]).toEqual([1, Number(shared), 1, 0]);
       expect(resumed.events).toContain("session/request_permission");
       expect(existsSync(join(work, "denied.txt"))).toBeFalse();
+      if (external && !native) {
+        const prompt = (text: string) => resumed.call("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+        resumed.messages.length = 0;
+        await expect(prompt("TEST_RECOVERY_QUOTA")).rejects.toThrow(/5-hour limit.*resets 6am/);
+        expect(resumed.messages).toEqual([]);
+        // Only the worker ACP process and the native history survive.
+        restart();
+        for (let i = 0; i < 60 && connections(work, env)[0]?.reason !== "gone"; i++) await Bun.sleep(75);
+        expect(connections(work, env)[0]?.reason).toBe("gone");
+        expect((await prompt("TEST_RECOVERY_NEW")).stopReason).toBe("end_turn");
+        expect(resumed.messages).toEqual(["continued"]);
+        expect(connections(work, env)[0]?.state).toBe("connected");
+        const busy = prompt("TEST_RECOVERY_BUSY").catch((e: Error) => e.message);
+        await inFlight.promise;
+        restart();
+        expect(await busy).toContain("not resent");
+        release.resolve();
+        expect((await prompt("TEST_RECOVERY_NEXT")).stopReason).toBe("end_turn");
+        expect(recovery).toEqual(["TEST_RECOVERY_QUOTA", "TEST_RECOVERY_NEW", "TEST_RECOVERY_BUSY", "TEST_RECOVERY_NEXT"]);
+        expect(resumed.messages).toEqual(["continued", "continued"]);
+        history?.check("cc", sessionId, 4);
+      }
       if (shared) await (await requestReload(host))();
     } finally {
       await resumed.close();
@@ -290,10 +360,9 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       expect(existsSync(join(external.env, "inherited-login"))).toBeFalse();
       native?.check();
     } else if (shared) {
-      const pid = readFileSync(join(host, ".cli-remote/daemon.pid"), "utf8").trim();
       const parents = readFileSync(join(host, "claude-parents"), "utf8").trim().split("\n");
       expect(parents.length).toBeGreaterThanOrEqual(3);
-      expect([...new Set(parents)]).toEqual([pid]);
+      expect(new Set(parents)).toEqual(daemonPids);
       expect(existsSync(join(host, "inherited-login"))).toBeFalse();
 
     }
@@ -340,6 +409,7 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       expect(existsSync(join(host, "inherited-login"))).toBeFalse();
     }
   } finally {
+    release.resolve();
     if (shared) daemonControl(host, process.env.PATH!, "stop");
     await daemon?.stop();
     server.stop(true);

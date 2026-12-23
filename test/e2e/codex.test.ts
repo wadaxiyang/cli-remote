@@ -45,6 +45,8 @@ for (const reconnect of [false, true]) test(reconnect
   let interrupted: { state: string; nextAttemptAt?: number } | undefined;
   let retry: { attempt: number; retryAt: number } | undefined;
   let first = true;
+  const recovery: string[] = [];
+  const busy = Promise.withResolvers<void>();
   let reloaded: (() => Promise<void>) | undefined;
   let dropped: number | undefined;
   let duringTurn: { workers: unknown[]; links: unknown[] } | undefined;
@@ -69,6 +71,18 @@ for (const reconnect of [false, true]) test(reconnect
       }
       if (!inputs.length) retry = connections(work, env)[0]?.upstreamRetry;
       const last = body.input.at(-1);
+      const marker = JSON.stringify(last).match(/TEST_RECOVERY_([A-Z]+)/)?.[1];
+      if (marker) {
+        recovery.push(marker);
+        if (marker === "QUOTA") {
+          return Response.json({ error: { type: "usage_limit_reached", message: "Usage limit reached", plan_type: "plus",
+            resets_at: Math.floor(Date.now() / 1000) + 300 } }, { status: 429, headers: { "x-should-retry": "false" } });
+        }
+        if (marker === "BUSY") {
+          busy.resolve();
+          return new Response(new ReadableStream(), { headers: { "Content-Type": "text/event-stream" } });
+        }
+      }
       prompts.push(JSON.stringify(body).match(/PASEO_(NEW|LOAD)/g) ?? []);
       team.push([JSON.stringify(body).includes("TEAM_LEAD_ONLY"), JSON.stringify(body).includes("worker-only-choice"),
         body.tools.some((t: any) => ["spawn_agent", "spawn_agents_on_csv"].includes(t.name))]);
@@ -102,7 +116,10 @@ for (const reconnect of [false, true]) test(reconnect
         await Bun.sleep(350);
         reviewLink = connections(work, env)[0];
       }
-      const item = step === 1
+      const item = marker
+        ? { type: "message", role: "assistant", id: "msg_" + id, content: [{ type: "output_text",
+          text: JSON.stringify(body.input).includes("approved.txt") ? "continued" : "lost history" }] }
+        : step === 1
         ? { type: "function_call", name: "exec_command", id: "fc_review", call_id: "review_" + id,
           arguments: JSON.stringify({ cmd: "echo once >> approved.txt", sandbox_permissions: "require_escalated",
             justification: "Test automatic approval" }) }
@@ -391,6 +408,33 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
         expect(acp.events).not.toContain("session/request_permission");
         expect(readFileSync(join(work, "approved.txt"), "utf8")).toBe(timeoutMs === 600_000 ? "once\n" : "once\nonce\n");
         expect(existsSync(join(host, "approved.txt"))).toBeFalse();
+      } finally { await acp.close(); }
+    }
+    if (reconnect) {
+      const acp = client("codex", work, env, false);
+      try {
+        await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+        await acp.call("session/load", { cwd: work, sessionId: reviewed, mcpServers: [] });
+        const prompt = (task: string) => acp.call("session/prompt", { sessionId: reviewed,
+          prompt: [{ type: "text", text: "TEST_RECOVERY_" + task }] });
+        acp.messages.length = 0;
+        await expect(prompt("QUOTA")).rejects.toThrow(/usage limit/i);
+        expect(acp.messages.join("")).not.toMatch(/usage limit/i);
+        // The official ACP adapter restarts the app-server and resumes the
+        // same thread lazily. Never issue an extra prompt on its behalf.
+        expect(daemonControl(host, env.PATH, "install").success).toBeTrue();
+        // Submit while reattachment is pending, before the old relay reports gone.
+        acp.messages.length = 0;
+        expect((await prompt("NEW")).stopReason).toBe("end_turn");
+        expect(connections(work, env)[0]?.state).toBe("connected");
+        const pending = prompt("BUSY").then(() => false, () => true);
+        await busy.promise;
+        expect(daemonControl(host, env.PATH, "install").success).toBeTrue();
+        expect(await pending).toBeTrue();
+        expect((await prompt("NEXT")).stopReason).toBe("end_turn");
+        expect(recovery).toEqual(["QUOTA", "NEW", "BUSY", "NEXT"]);
+        expect(acp.messages.join("").match(/continued/g)).toHaveLength(2);
+        expect(readFileSync(join(work, "approved.txt"), "utf8")).toBe("once\nonce\n");
       } finally { await acp.close(); }
     }
     const listing = Bun.spawnSync([...entry, "sessions", "--all", "--backend", "codex", "--json"], { cwd: home, env });

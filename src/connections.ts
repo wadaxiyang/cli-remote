@@ -116,9 +116,10 @@ export function linkState(state: RecordData["state"], attempts = 0, reason?: Rec
   if (!id || !z.uuidv4().safeParse(id).success) return;
   try {
     const row = read(id);
-    if (row.state === "failed" || processStart(row.pid) !== row.start) return;
+    const resumed = row.transport === "daemon" && row.state === "failed" && row.reason === "gone" && state === "connected";
+    if ((row.state === "failed" && !resumed) || processStart(row.pid) !== row.start) return;
     if (state === "closed" && row.state === "reconnecting") state = "failed";
-    const reconnects = row.reconnects + Number(state === "connected" && row.state === "reconnecting");
+    const reconnects = row.reconnects + Number(resumed || (state === "connected" && row.state === "reconnecting"));
     const now = Date.now();
     const reconnectSince = state === "reconnecting" ? row.reconnectSince ?? now : undefined;
     write({ ...row, changed: now, state, reconnects, reconnectSince, nextAttemptAt,

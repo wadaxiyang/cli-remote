@@ -16,10 +16,13 @@ import {
 import { hasRunningCommands, killAll, localTools } from "../claude/tools";
 import { bridge } from "../mcp/bridge";
 import { mcpGateway } from "../mcp/gateway";
+import type { Reattachment } from "../channel";
 import { connectRelay } from "../relay";
 import { checkVersion, parseVersion } from "../compatibility";
 import { summaries } from "../history";
 import { automatic, modeOption, workerMode, workerModes, type WorkerMode } from "./permissions";
+import { QuotaNotice } from "./quota";
+import { nodeId } from "../platform";
 import { Sessions } from "../sessions";
 import { rsh } from "../ssh";
 
@@ -44,10 +47,12 @@ class Session {
   options: SessionConfigOption[] = [];
   turnId = "";
   text = "";
+  notice?: QuotaNotice;
   approved: { title: string; input: unknown }[] = [];
   grokReview?: GrokReview;
   switching = false;
-  constructor(readonly id: string, readonly agent: ClientConnection["agent"], public mode: WorkerMode) {}
+  constructor(readonly id: string, readonly agent: ClientConnection["agent"], public mode: WorkerMode,
+    readonly request: NewSessionRequest, readonly attachment: Reattachment) {}
 }
 
 export async function serve(backend: "grok" | "dsh", host: string, doctor: boolean, initial: WorkerMode = "auto") {
@@ -59,10 +64,10 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
   const controller = new AbortController();
   const { signal } = controller;
   const cwd = process.cwd();
+  const worker = nodeId();
   const sessions = new Sessions(backend, host, cwd);
   const directory = ".cli-remote/" + backend + "/" + basename(sessions.dir);
   const live = new Map<string, Session>();
-  const gateway = mcpGateway(signal);
   let client: AgentConnection | undefined;
   function stop(error?: Error) {
     if (signal.aborted) return;
@@ -82,9 +87,26 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
   const timer = setTimeout(() => stop(new Error(name + " handshake timed out")), 45_000);
   process.once("SIGTERM", () => stop()).once("SIGINT", () => stop());
   try {
-    const launch = (signal: AbortSignal, secondary = false) => connectRelay([...rsh(false), "-o", "BatchMode=yes", "-T", host],
-      { mcp: gateway.port }, signal, stop, { backend, cwd: directory, secondary });
-    const relay = await launch(signal);
+    // Bind the MCP routes, review token and pending requests to one relay.
+    // A missing instance retires only that relay, never another Grok session.
+    async function launch(secondary = false) {
+      const controller = new AbortController();
+      const lifetime = AbortSignal.any([signal, controller.signal]);
+      const attachment: Reattachment = {};
+      const gateway = mcpGateway(lifetime);
+      const fail = (error: Error) => {
+        if (!client || !attachment.missing) return stop(error);
+        for (const s of live.values()) if (s.attachment === attachment) s.turn?.abort();
+        controller.abort();
+      };
+      try {
+        const link = await connectRelay([...rsh(false), "-o", "BatchMode=yes", "-T", host],
+          { mcp: gateway.port }, lifetime, fail, { backend, cwd: directory, secondary, reattachment: attachment });
+        return { link, lifetime, controller, attachment, gateway, secondary };
+      } catch (error) { controller.abort(); throw error; }
+    }
+    const first = await launch();
+    const relay = first.link;
     const reviewer = !dsh ? "grok" : relay.autoReview ? "dsh" : "worker";
     // Reject known invalid requests before asking for user approval. The MCP
     // bridge independently checks the actual call, even in full-access mode.
@@ -98,7 +120,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
     }
     // A missing/failed official verdict must never fall through to a local rule.
     let reviewerReady = false;
-    if (reviewer === "dsh") gateway.onReview(relay.reviewSecret, async body => {
+    async function review(body: unknown) {
       if (!body || typeof body !== "object") return {};
       const { op, id, turn, title, input } = body as Record<string, unknown>;
       if (op === "ready") { reviewerReady = true; return {}; }
@@ -112,7 +134,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       if (!s.active || turn !== s.turnId) return {};
       s.approved.push({ title, input });
       return { approved: true };
-    });
+    }
     function configure(s: Session, options: SessionConfigOption[]) {
       s.options = dsh ? accountOptions(options) : options.filter(o => ["model", "reasoning_effort"].includes(o.id));
       return [...s.options, modeOption(s.mode, reviewer)];
@@ -145,7 +167,13 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       });
       return answer.outcome.outcome === "selected";
     }
-    async function connect(link: typeof relay, lifetime: AbortSignal) {
+    async function connect(transport: Awaited<ReturnType<typeof launch>>) {
+      const { link, lifetime, gateway } = transport;
+      if (link.autoReview !== relay.autoReview) throw new Error(name + " review configuration changed");
+      if (reviewer === "dsh") {
+        reviewerReady = false;
+        gateway.onReview(link.reviewSecret, review);
+      }
       if (!center || link.cwd !== center) throw new Error(name + " workspace mismatch");
       const remote = new ClientApp();
       remote.onRequest("session/request_permission", async ({ params }) => {
@@ -194,7 +222,8 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
           try { update.configOptions = configure(s, update.configOptions); }
           catch { return stop(new Error("DSH account model unavailable")); }
         }
-        await client?.client.notify("session/update", { sessionId: params.sessionId, update });
+        if (s.notice) s.notice.update(update);
+        else await client?.client.notify("session/update", { sessionId: params.sessionId, update });
       });
       if (!dsh) remote.onNotification(autoNotification, hookSchema, ({ params }) => {
         const s = live.get(params.sessionId);
@@ -209,46 +238,87 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       else requireGrok(init, center);
       const version = dsh ? link.version : init._meta?.agentVersion;
       checkVersion(backend, parseVersion(version));
-      return { agent, init, version, port: link.ports.mcp, registerSession: link.registerSession };
+      return { ...transport, agent, init, version };
     }
-    const primary = await connect(relay, signal);
+    let primary = await connect(first);
     const { init, version } = primary;
     let primaryInUse = false;
-    // The primary connection owns the whole ACP adapter, including any
-    // extra Grok relays. An aborted turn is busy until its request settles.
+    // An aborted turn is busy until its request settles.
     let operations = 0;
     const extraRelays = new Set<() => boolean>();
     const idle = () => operations === 0 && !hasRunningCommands() &&
       [...extraRelays].every(canDrain => canDrain()) &&
       [...live.values()].every(s => s.ready && !s.turn && !s.switching);
-    if (!doctor) relay.drainWhenIdle(idle, stop, () => pendingApprovals ? "approval" : idle() ? "idle" : "running");
+    const track = (link: typeof relay) =>
+      link.drainWhenIdle(idle, stop, () => pendingApprovals ? "approval" : idle() ? "idle" : "running");
+    if (!doctor) track(relay);
     if (!doctor) { clearTimeout(timer); linkState("connected"); }
 
     function check(p: { cwd?: string | null; additionalDirectories?: string[] }) {
       if ((p.cwd != null && p.cwd !== cwd) || p.additionalDirectories?.length) invalid(unknown);
     }
-    function current(id: string) {
+    type Peer = typeof primary;
+    let replacing: Promise<Peer> | undefined;
+    async function replace(secondary: boolean) {
+      const transport = await launch(secondary);
+      try {
+        const peer = await connect(transport);
+        if (secondary) {
+          extraRelays.add(peer.link.canDrain);
+          peer.lifetime.addEventListener("abort", () => extraRelays.delete(peer.link.canDrain), { once: true });
+        } else {
+          track(peer.link);
+          primary = peer;
+          primaryInUse = true;
+        }
+        return peer;
+      } catch (error) { transport.controller.abort(); throw error; }
+    }
+    async function acquire() {
+      while (primary.attachment.pending) await primary.attachment.pending.promise;
+      if (primary.attachment.missing) {
+        if (!replacing) {
+          replacing = replace(false).finally(() => { replacing = undefined; });
+          return replacing;
+        }
+        await replacing;
+      }
+      // Grok broadcasts mode changes. Each resident session needs its own process.
+      if (!dsh && primaryInUse) return replace(true);
+      primaryInUse = true;
+      return primary;
+    }
+    const restoring = new Map<string, Promise<void>>();
+    async function current(id: string) {
       const session = live.get(id);
       if (!session?.ready) return invalid(unknown);
-      return session;
+      while (session.attachment.pending) await session.attachment.pending.promise;
+      if (!session.attachment.missing) return session;
+      if (session.turn || session.switching) return invalid(name + " request interrupted. Input was not resent.");
+      if (!restoring.has(id)) {
+        const restore = open(session.request, id, false, session).then(() => {});
+        restoring.set(id, restore.finally(() => restoring.delete(id)));
+      }
+      await restoring.get(id);
+      const restored = live.get(id);
+      if (!restored?.ready || restored.attachment.missing) return invalid(unknown);
+      return restored;
     }
-    async function open(p: NewSessionRequest, restore?: string, replay = false) {
+    async function open(p: NewSessionRequest, restore?: string, replay = false, previous?: Session) {
       check(p);
-      if (restore !== undefined && (!sessions.owns(restore) || live.has(restore))) invalid(unknown);
+      const verify = () => {
+        if (previous && (nodeId() !== worker || process.cwd() !== cwd)) invalid(unknown);
+        if (restore !== undefined && (!sessions.owns(restore) || live.get(restore) !== previous)) invalid(unknown);
+      };
+      verify();
       const listed = Promise.withResolvers<void>();
-      let session: Session | undefined;
-      // Grok 2.0.21 broadcasts mode changes to resident sessions, even
-      // with clientIdentifier. Give each open Grok session its own process.
-      const extra = !dsh && primaryInUse ? new AbortController() : undefined;
-      primaryInUse = true;
-      const lifetime = extra ? AbortSignal.any([signal, extra.signal]) : signal;
-      let port = primary.port;
+      let session: Session | undefined, peer: Peer | undefined;
       const names = new Set<string>();
-      function expose(name: string, spec?: McpServer): McpServer {
+      function expose(peer: Peer, name: string, spec?: McpServer): McpServer {
         if (!/^worker(?:_[a-zA-Z0-9-]+)?$/.test(name) || names.has(name)) return invalid("invalid or duplicate MCP name");
         names.add(name);
         const turn = () => session?.turn?.signal ?? AbortSignal.abort();
-        const route = gateway.expose(port, s => spec ? external(spec, s, turn) : localTools(cwd, undefined, turn).instance,
+        const route = peer.gateway.expose(peer.link.ports.mcp, s => spec ? external(spec, s, turn) : localTools(cwd, undefined, turn).instance,
           async (method, args) => {
             if (method === "tools/list" && !spec) listed.resolve();
             if (method !== "tools/call") return true;
@@ -269,36 +339,45 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       }
       operations++;
       try {
-        let peer = primary;
-        if (extra) {
-          const link = await launch(lifetime, true);
-          extraRelays.add(link.canDrain);
-          lifetime.addEventListener("abort", () => extraRelays.delete(link.canDrain), { once: true });
-          peer = await connect(link, lifetime);
-        }
-        const { agent } = peer;
-        port = peer.port;
+        peer = await acquire();
+        const { agent, attachment } = peer;
         let mode = initial;
         if (restore) {
-          if (live.has(restore)) return invalid(unknown);
+          verify();
           const saved = sessions.metadata(restore)?.mode;
-          mode = saved && workerModes.includes(saved) ? saved : "auto";
-          session = new Session(restore, agent, mode);
-          live.set(restore, session);
+          if (previous && saved && saved !== previous.mode) return invalid(unknown);
+          mode = previous?.mode ?? (saved && workerModes.includes(saved) ? saved : "auto");
+          session = new Session(restore, agent, mode, p, attachment);
+          // The original client already has the transcript. Keep the old
+          // binding until load finishes so Grok replay cannot reach it.
+          if (!previous) live.set(restore, session);
         }
-        const mcpServers = [expose("worker"), ...p.mcpServers.map(m => expose("worker_" + m.name.replaceAll("_", "-"), m))];
+        const mcpServers = [expose(peer, "worker")];
+        for (const m of p.mcpServers) mcpServers.push(expose(peer, "worker_" + m.name.replaceAll("_", "-"), m));
         const params = { cwd: center, mcpServers, _meta: dsh ? undefined : grokProfile(instructions, mode === "auto") };
         const result = restore ? await agent.request<LoadSessionResponse>(dsh ? "session/resume" : "session/load", { ...params, sessionId: restore })
           : await agent.request<NewSessionResponse>("session/new", params);
+        if (restore && result && "sessionId" in result && result.sessionId !== restore) return invalid(unknown);
         const id = restore ?? (result && "sessionId" in result ? result.sessionId : undefined);
         if (typeof id !== "string" || !/^[\w-]+$/.test(id) || (!restore && live.has(id))) return invalid(unknown);
         if (result && result._meta?.currentWorkingDirectory && result._meta.currentWorkingDirectory !== center) return invalid(unknown);
         const timeout = setTimeout(() => listed.reject(new Error(name + " did not connect to worker MCP")), 15_000);
         try { await listed.promise; } finally { clearTimeout(timeout); }
-        session ??= new Session(id, agent, mode);
+        session ??= new Session(id, agent, mode, p, attachment);
         const prompt = p._meta?.cliRemoteAppendPrompt;
         if (typeof prompt === "string" && prompt.trim()) session.clientInstructions = prompt;
-        const configOptions = configure(session, result?.configOptions ?? []);
+        let configOptions = configure(session, result?.configOptions ?? []);
+        if (previous) {
+          for (const { id: configId, currentValue: value } of previous.options) {
+            if (session.options.some(o => o.id === configId && o.currentValue === value)) continue;
+            const changed = await agent.request<SetSessionConfigOptionResponse>("session/set_config_option", { sessionId: id, configId, value });
+            configOptions = configure(session, changed.configOptions);
+          }
+          if (previous.options.some(old => !session?.options.some(o => o.id === old.id && o.currentValue === old.currentValue)))
+            return invalid("could not restore session configuration");
+          verify();
+        }
+        peer.lifetime.throwIfAborted();
         if (dsh && restore && replay) {
           for await (const update of sessions.history(id)) await client?.client.notify("session/update", { sessionId: id, update });
         }
@@ -308,11 +387,14 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         }
         live.set(id, session);
         session.ready = true;
-        if (!doctor) peer.registerSession(id);
+        if (!doctor) {
+          peer.link.registerSession(id);
+          if (!peer.secondary) linkState("connected");
+        }
         return { sessionId: id, configOptions };
       } catch (error) {
-        extra?.abort();
-        if (restore && session) live.delete(restore);
+        if (peer?.secondary) peer.controller.abort();
+        if (restore && session && live.get(restore) === session) live.delete(restore);
         if (error instanceof RequestError && error.code === -32602) throw new RequestError(-32602, unknown);
         throw new RequestError(-32603, name + " session unavailable. Check " + login + " and worker MCP connectivity.");
       } finally { operations--; }
@@ -371,11 +453,11 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       return [...s.options, modeOption(s.mode, reviewer)];
     }
     app.onRequest("session/set_mode", async ({ params }) => {
-      await select(current(params.sessionId), params.modeId);
+      await select(await current(params.sessionId), params.modeId);
       return {};
     });
     app.onRequest("session/set_config_option", async ({ params }) => {
-      const s = current(params.sessionId);
+      const s = await current(params.sessionId);
       if (params.configId === "mode") return { configOptions: await select(s, params.value) };
       if (!["model", "reasoning_effort"].includes(params.configId)) return invalid("unsupported " + name + " setting");
       if (dsh && params.configId === "model" && !accountModel(params.value)) return invalid("DSH account model required");
@@ -390,12 +472,22 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         return invalid("DSH account model unavailable");
       }
     });
+    const waiting = new Map<string, AbortController>();
     app.onRequest("session/prompt", async ({ params }) => {
-      const s = current(params.sessionId);
-      if (s.turn) return invalid(name + " turn already running");
+      const id = params.sessionId;
+      if (waiting.has(id) || live.get(id)?.turn) return invalid(name + " turn already running");
+      const turn = new AbortController();
+      waiting.set(id, turn);
+      let s: Session;
+      try { s = await current(id); }
+      finally { waiting.delete(id); }
+      if (turn.signal.aborted) return { stopReason: "cancelled" };
       if (s.switching) return invalid("permission change pending");
       if (!dsh && s.mode === "auto") s.grokReview = new GrokReview();
-      s.turn = new AbortController();
+      s.turn = turn;
+      s.notice = new QuotaNotice(update => {
+        void client?.client.notify("session/update", { sessionId: id, update }).catch(() => stop());
+      });
       s.turnId = crypto.randomUUID();
       s.text = "";
       try {
@@ -425,9 +517,22 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
           catch { console.error("cli-remote: could not update worker session history"); }
         }
         return { stopReason: reply.stopReason };
-      } finally { s.turn.abort(); s.turn = undefined; s.approved = []; s.grokReview = undefined; s.text = ""; }
+      } catch (error) {
+        s.notice.finish(error);
+        if (s.attachment.missing) throw new RequestError(-32603, name + " turn interrupted. Input was not resent. Check the workspace before continuing.");
+        throw error;
+      } finally {
+        s.notice.finish();
+        s.notice = undefined;
+        s.turn.abort();
+        s.turn = undefined;
+        s.approved = [];
+        s.grokReview = undefined;
+        s.text = "";
+      }
     });
     app.onNotification("session/cancel", async ({ params }) => {
+      waiting.get(params.sessionId)?.abort();
       const s = live.get(params.sessionId);
       if (!s?.active) return;
       s.turn?.abort();

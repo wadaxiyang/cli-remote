@@ -1,0 +1,45 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -39188,6 +39188,13 @@
+     this.gatewayConfig = null;
+     this.gatewayConfigSource = null;
+     this.subagents = new CodexSubagentSubscriptions(codexClient);
++    codexClient.connection.onNotification("cliRemote/reconnecting", ({ pending }) => {
++      if (pending) this.cliRemoteReady ??= Promise.withResolvers();
++      else {
++        this.cliRemoteReady?.resolve();
++        this.cliRemoteReady = void 0;
++      }
++    });
+   }
+   mcpOverAcpToHttp;
+   codexClient;
+@@ -46702,7 +46709,11 @@
+       return null;
+     }
+     if (this.session.protocolVersion === 1 && params.threadId === this.sessionState.sessionId) this.terminalTurnError = params;
+-    if (isQuotaExceeded(error62)) this.failure = this.quotaError(params.error);
++    if (isQuotaExceeded(error62)) {
++      this.failure = this.quotaError(params.error);
++      // ACP v1 delivers this same quota error as the prompt response.
++      if (this.session.protocolVersion === 1) return null;
++    }
+     if (this.failure !== null) {
+       failuresShownAsMessages.add(this.failure);
+     }
+@@ -49956,7 +49967,13 @@
+    * and resumes the thread again when it was loaded in a dead one. Returns `undefined` when it is ready already.
+    */
+   ensureSessionReady(session) {
+-    if (this.sessionIsLive(session)) return void 0;
++    if (this.sessionIsLive(session)) {
++      const pending = this.host.currentClient().cliRemoteReady;
++      if (!pending) return void 0;
++      // Recheck readiness after replay or process death, before turn/start.
++      const dispose = this.onGenerationLost(this.generation, pending.resolve);
++      return pending.promise.finally(dispose).then(() => this.ensureSessionReady(session));
++    }
+     const inFlight = this.resumes.get(session);
+     if (inFlight !== void 0) {
+       return inFlight.then(() => this.ensureSessionReady(session));

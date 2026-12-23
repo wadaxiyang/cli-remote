@@ -1,6 +1,6 @@
 {
   "name": "cli-remote",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -38,6 +38,7 @@
     "typescript": "7.0.2"
   },
   "patchedDependencies": {
-    "@agentclientprotocol/claude-agent-acp@0.119.0": "patches/@agentclientprotocol%2Fclaude-agent-acp@0.119.0.patch"
+    "@agentclientprotocol/claude-agent-acp@0.119.0": "patches/@agentclientprotocol%2Fclaude-agent-acp@0.119.0.patch",
+    "@agentclientprotocol/codex-acp@2.16.1": "patches/@agentclientprotocol%2Fcodex-acp@2.16.1.patch"
   }
 }

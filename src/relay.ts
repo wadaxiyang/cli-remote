@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { createConnection, createServer, type Socket } from "node:net";
 import { PassThrough, type Readable, type Writable } from "node:stream";
-import { channel, type DrainWhenIdle } from "./channel";
+import { channel, type DrainWhenIdle, type Reattachment } from "./channel";
 import { retryTiming, type RetryTiming } from "./codex/retry";
 import { createLineParser } from "./wire";
 
@@ -170,10 +170,14 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
   } finally { stop(); }
 }
 
-export function connectRelay(ssh: string[], local: Ports & { onRetry?: (hint: RetryTiming) => void }, signal: AbortSignal, fail: (e: Error) => void, acp?: { backend: "grok" | "dsh"; cwd: string; secondary?: boolean }) {
+export function connectRelay(ssh: string[],
+  local: Ports & { onRetry?: (hint: RetryTiming) => void; onReconnecting?: (pending: boolean) => void },
+  signal: AbortSignal, fail: (e: Error) => void,
+  acp?: { backend: "grok" | "dsh"; cwd: string; secondary?: boolean; reattachment: Reattachment }) {
   const key = randomBytes(32);
   const remote = channel({
     ssh, workerHost: ssh.at(-1), secondary: acp?.secondary, signal, steal: false,
+    reattachment: acp?.reattachment, onReconnecting: local.onReconnecting,
     spawn: { argv: ["cli-remoted", (acp?.backend ?? "codex") + "-relay"], cwd: acp?.cwd ?? ".", env: { CLI_REMOTE_RELAY_KEY: key.toString("hex"), ...(local.onRetry && { CLI_REMOTE_RETRY_TIMING: "1" }) } },
   });
   const stdin = new PassThrough(), stdout = new PassThrough();
