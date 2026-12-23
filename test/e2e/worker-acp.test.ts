@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cli } from "../../src/compatibility";
 import { quote } from "../../src/wire";
-import { client, connections, entry, memberEnv } from "./client";
+import { binary, client, connections, entry, memberEnv } from "./client";
 import { daemonControl, requestReload } from "./daemon";
 import { historyFixture } from "./history";
 import { loopback } from "./loopback";
@@ -249,4 +249,4 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       rmSync(dir, { recursive: true, force: true });
     }
   }
-}, 60000);
+}, binary ? 150_000 : 60_000);

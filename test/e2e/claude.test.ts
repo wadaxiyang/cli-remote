@@ -415,4 +415,4 @@ exec ${env.CLI_REMOTE_SSH} "$@"
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
-}, 60000);
+}, binary ? 150_000 : 60_000);

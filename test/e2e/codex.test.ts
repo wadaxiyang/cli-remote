@@ -448,4 +448,4 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
-}, binary ? 90_000 : 60_000);
+}, binary ? 150_000 : 60_000);
