@@ -25,7 +25,7 @@ Multiple workers can share one center. Provider credentials stay on the center. 
 
 Both machines use the same Lite build for their architecture. The Linux builds target x64 and ARM64 with glibc. The worker needs non-interactive SSH access to the center. It can run under a regular user account without Bun, Node.js, or a provider login.
 
-> [Upgrading to v0.3.3](docs/releases/v0.3.3.md) · Web passwords can now be as short as 5 characters. Existing passwords and the 12-hour sign-in period stay valid.
+> [Upgrading to v0.3.4](docs/releases/v0.3.4.md) · Choose a center working directory and enable web research per nightly task.
 
 > Upgrading from v0.2.5 with Codex? Update the center's Codex CLI to `0.178.0` after updating Lite. For a managed installation, run `cli-remote cli update codex` on the center. Workers sync the matching execution package with Lite.
 
@@ -119,7 +119,7 @@ Run [cli-remote Web](history-web/README.md) separately on the center to browse m
 
 Run `cli-remote web passwd` in an interactive terminal on the center to set or reset your [Web account](history-web/README.md#web-账号). Sign-ins last 12 hours across page reloads.
 
-For center-only Claude Code tasks, open **[Nightly tasks](history-web/README.md#夜间任务)** in the Web sidebar. Queue one-off or recurring prompts, run a sequence in a single conversation and read the results. Each task has its own center directory. Schedules use Shanghai time with previews for Los Angeles and Toronto. Automatic scheduling is off by default.
+For center-only Claude Code tasks, open **[Nightly tasks](history-web/README.md#夜间任务)** in the Web sidebar. Queue one-off or recurring prompts, run a sequence in a single conversation and read the results. Each task gets a private directory by default. Choose an existing center directory or enable web research per task in the editor. Schedules use Shanghai time with previews for Los Angeles and Toronto. Automatic scheduling is off by default.
 
 ## Paseo plugin
 

@@ -173,8 +173,12 @@ static void hosts(const char *name) {
 // Use a private tmpfs as a new root. Never recursively bind the host root,
 // the daemon's HOME, or its sockets. No mount points are created on the host.
 static void filesystem(const char *program, const char *config, const char *scope,
-                       const char *id, const char *catalog, const char *nightly) {
+                       const char *id, const char *catalog, int nightly) {
     char src[PATH_MAX], dest[128], text[256];
+    // Pin the inherited working directory before /mnt is covered by the private root.
+    // This also works for a project on a volume mounted beneath /mnt.
+    int task = -1;
+    if (nightly) CHECK(task = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC));
     struct stat staging;
     if (lstat("/mnt", &staging) || !S_ISDIR(staging.st_mode)) fail("staging");
     CHECK(mount("tmpfs", "/mnt", "tmpfs", SAFE, "size=16m,mode=0700"));
@@ -243,7 +247,11 @@ static void filesystem(const char *program, const char *config, const char *scop
         directory("work/.cli-remote/ws/cc");
         snprintf(dest, sizeof dest, "work/.cli-remote/ws/cc/%s", scope);
         directory(dest);
-        if (nightly) bind_path(nightly, dest, DATA);
+        if (nightly) {
+            snprintf(src, sizeof src, "/proc/self/fd/%d", task);
+            bind_path(src, dest, DATA);
+            CHECK(close(task));
+        }
     }
     if (catalog) {
         directory("work/.claude");
@@ -269,11 +277,11 @@ int main(int argc, char **argv) {
         catalog = realpath(".claude/settings.json", NULL);
         path(catalog, 0);
     }
-    char task[PATH_MAX], *nightly = NULL;
-    if (getenv("CLI_REMOTE_CC_NIGHTLY")) {
+    int nightly = getenv("CLI_REMOTE_CC_NIGHTLY") != NULL;
+    if (nightly) {
+        struct stat cwd;
         if (!scope || catalog || argc < 3 || strcmp(argv[1], "--cli-remote-nightly") ||
-            !(nightly = getcwd(task, sizeof task))) fail("nightly directory");
-        path(nightly, 1);
+            stat(".", &cwd) || cwd.st_uid != uid || (cwd.st_mode & S_IWOTH)) fail("nightly directory");
         ++argv;
         --argc;
         CHECK(unsetenv("CLI_REMOTE_CC_NIGHTLY"));

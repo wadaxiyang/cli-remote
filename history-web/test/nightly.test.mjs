@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fixture } from "./fixture.mjs";
@@ -252,4 +253,54 @@ test("missing daemon defers without direct execution, cancellation and shutdown 
   assert.equal(restored.snapshot().runs[0].state, "interrupted");
   assert.equal(restored.tick(), undefined);
   assert.ok(restored.snapshot().tasks.every((t) => t.paused));
+});
+
+test("custom directories persist, reset history on change, and never move or delete inputs", async (t) => {
+  const f = fixture(), calls = [];
+  let now = instant("2026-12-25", "02:00");
+  const external = mkdtempSync(join(tmpdir(), "daily news-"));
+  const s = openNightly(f.ctx, async (_, job) => {
+    calls.push(job);
+    return { session: randomUUID() };
+  }, () => now);
+  t.after(async () => {
+    await s.close();
+    rmSync(external, { recursive: true, force: true });
+    f.close();
+  });
+  const home = f.ctx.home, project = join(home, "project");
+  mkdirSync(project);
+  symlinkSync(external, join(home, "link"));
+  for (const directory of [true, ".", "/", home, f.root, "~/link", "~/link/sub", "~/../x", "~/absent"])
+    assert.throws(() => add(s, { directory }), /中心机/);
+  assert.throws(() => add(s, { search: "true" }));
+  assert.equal(s.snapshot().tasks.length, 0);
+  const draft = { ...task, keep: true, frequency: "daily", prompts: ["report-{{date}}"], search: true };
+  add(s, { ...draft, directory: "~/project/" });
+  enable(s);
+  const [first] = s.snapshot().tasks;
+  assert.equal(first.directory, project);
+  assert.equal(first.directoryId, undefined);
+  const edit = (directory) => change(s, { action: "edit", id: first.id, task: { ...draft, directory } });
+  const run = async () => { await s.tick(); now += dayMs; return calls.at(-1); };
+  const a = await run();
+  assert.equal(a.directory, project);
+  assert.equal(a.search, true);
+  assert.deepEqual(a.prompts, ["report-2026-12-25"]);
+  assert.deepEqual(s.report(s.snapshot().runs[0].id).prompts, a.prompts);
+  edit(project);
+  assert.ok((await run()).resume);
+  edit(external);
+  assert.equal((await run()).resume, null);
+  writeFileSync(join(external, "keep.txt"), "ok");
+  renameSync(project, project + "-old");
+  edit("");
+  const auto = await run();
+  assert.equal(auto.directory, undefined);
+  assert.equal(auto.resume, null);
+  assert.ok(statSync(join(f.root, "nightly", f.ctx.center, first.id)).isDirectory());
+  edit(external);
+  edit("");
+  change(s, { action: "delete", id: first.id });
+  assert.equal(readFileSync(join(external, "keep.txt"), "utf8"), "ok");
 });

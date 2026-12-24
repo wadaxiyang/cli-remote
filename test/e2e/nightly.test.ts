@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stream } from "./claude-stream";
 import { daemonControl } from "./daemon";
 import { quote } from "../../src/wire";
+import { workspace } from "../../history-web/workspace.mjs";
 import { waitDaemon } from "../../src/daemon";
 
 test("nightly uses the daemon, real Claude CLI and isolated native history with a loopback model", async () => {
@@ -127,6 +128,22 @@ exec env -i PATH="$PATH" HOME="$HOME" CLAUDE_CONFIG_DIR="$HOME/.claude" CLAUDE_C
     );
     expect(readFileSync(join(root, task, "summary.md"), "utf8")).toBe("own workspace");
     expect(existsSync(join(root, second, "summary.md"))).toBe(false);
+    expect(tools.has("WebSearch")).toBe(false);
+    expect(tools.has("WebFetch")).toBe(false);
+    const directory = join(home, "daily news");
+    mkdirSync(directory);
+    const custom = { directory, directoryId: workspace(home, directory)!.id, search: true, prompts: ["first-marker"] };
+    expect(await start({ directory }).result).toEqual([{ blocked: "invalid" }]);
+    expect(await start({ ...custom, resume: session }).result).toEqual([{ failed: "runtime" }]);
+    expect((await start(custom).result).at(-1)).toHaveProperty("session");
+    expect(readFileSync(join(directory, "summary.md"), "utf8")).toBe("own workspace");
+    expect(tools.has("WebSearch")).toBe(true);
+    expect(tools.has("WebFetch")).toBe(true);
+    expect(tools.has("Bash")).toBe(false);
+    renameSync(directory, directory + "-old");
+    mkdirSync(directory);
+    expect(await start(custom).result).toEqual([{ failed: "runtime" }]);
+    expect(existsSync(join(directory, "summary.md"))).toBe(false);
     const denied = await start({ task: second, prompts: ["outside-marker", "must-not-run"] }).result;
     expect(existsSync(join(home, "outside.md"))).toBe(false);
     expect(denied.at(-1)).toEqual({ failed: "claude" });

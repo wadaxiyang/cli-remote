@@ -254,6 +254,20 @@ export function nightlyView({ $, el, api }) {
     const name = input("text", t ? t.name + (copy ? " · 副本" : "") : "");
     name.required = true;
     name.maxLength = 100;
+    const directory = input("text", edit ? t.directory : "");
+    directory.maxLength = 4096;
+    directory.spellcheck = false;
+    directory.autocomplete = "off";
+    directory.placeholder = "留空使用独立目录，或填写绝对路径、~/project/…";
+    const hint = el("p");
+    const syncDirectory = () => {
+      hint.textContent = directory.value.trim()
+        ? "任务可以读写该目录内的文件。更换目录或切换联网权限会开始新会话，原文件保留。"
+        : edit ? "独立目录　" + path(data.center, t.id) : "保存后自动创建独立目录，复制任务不会复制文件。";
+    };
+    directory.oninput = syncDirectory;
+    syncDirectory();
+    const search = input("checkbox", !!t?.search);
     const freq = select(frequency, t?.frequency || (view === "repeat" ? "daily" : "once"));
     const model = select({ "": "跟随设置", ...models }, t?.model || "");
     const interval = input("number", t?.interval || 2, 1, 365),
@@ -317,22 +331,26 @@ export function nightlyView({ $, el, api }) {
     (t?.prompts || [""]).forEach(add);
     form.append(
       field("任务名称", name),
+      field("中心机工作目录（可选）", directory),
+      hint,
+      field("允许联网搜索和读取公开网页（WebSearch、WebFetch）", search),
       group(field("执行频率", freq), field("模型", model), every),
       days,
       group(field("上海时间（留空跟随设置）", time), field("超时分钟（可选）", minutes)),
       box,
       context,
-      el("p", "每次按顺序在同一会话中执行，最多 12 轮。仅开放任务目录内的文件工具，无 Shell 或外部 MCP。"),
+      el("p", "最多 12 轮，按顺序执行。{{date}} 会替换为执行当天的上海日期。无 Shell 或外部 MCP。联网查询可能发送关键词，请勿包含敏感信息。"),
       prompts,
       more,
     );
-    if (edit) form.append(el("p", "中心机工作目录　" + path(data.center, t.id)));
     const submit = el("button", edit ? "保存修改" : "添加任务", "primary");
     form.append(submit);
     form.onsubmit = async (e) => {
       e.preventDefault();
       const task = {
         name: name.value,
+        directory: directory.value.trim(),
+        search: search.checked,
         frequency: freq.value,
         model: model.value,
         time: time.value,
@@ -442,11 +460,13 @@ export function nightlyView({ $, el, api }) {
             models[t.model || s.model],
             t.prompts.length + " 轮",
             t.keep ? "延续会话" : "",
+            t.search ? "可联网" : "",
           ]
             .filter(Boolean)
             .join(" · "),
         ),
       );
+      if (t.directory) info.append(el("p", t.directory));
       item.append(info, actions);
       if (active) actions.append(button("查看进度", () => switchTo("runs")));
       else {

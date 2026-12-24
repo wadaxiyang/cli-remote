@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { workspace } from "../../history-web/workspace.mjs";
 import { machine } from "../machine";
 import { agentTarget } from "../managed/paths";
 import { home, nodeId } from "../platform";
@@ -15,6 +16,9 @@ const schema = z
   .object({
     center: z.uuidv4(),
     task: z.uuidv4(),
+    directory: z.string().min(1).max(4096).optional(),
+    directoryId: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    search: z.boolean().optional(),
     resume: z.uuidv4().nullable(),
     prompts: z.array(z.string().trim().min(1).max(16000)).min(1).max(12),
     model: z.enum(["sonnet", "opus", "haiku"]),
@@ -24,7 +28,8 @@ const schema = z
     pauseBusy: z.boolean(),
     deadline: z.int().positive().nullable(),
   })
-  .strict();
+  .strict()
+  .refine((job) => !!job.directory === !!job.directoryId);
 type Job = z.infer<typeof schema>;
 
 function privateDir(path: string) {
@@ -39,11 +44,13 @@ function launch(job: Job, session: string, resume: boolean, base: NodeJS.Process
   const { binary, env, runtime } = agentTarget("cc", base);
   if (!binary || machine()?.role !== "center" || nodeId() !== job.center) throw Error("invalid center");
   const root = privateDir(join(home, ".cli-remote/nightly", job.center));
-  const cwd = privateDir(join(root, job.task));
+  const folder = job.directory ? workspace(home, job.directory) : undefined;
+  if (job.directory && (!folder || folder.id !== job.directoryId)) throw Error("task directory changed");
+  const cwd = folder?.path ?? privateDir(join(root, job.task));
   // Ownership is outside the writable task directory, including for ordinary (non-namespace) installs.
   const config = env.CLAUDE_CONFIG_DIR ?? join(home, ".claude");
   const scope = createHash("sha256")
-    .update(JSON.stringify(["nightly", job.center, job.task, runtime?.id, config]))
+    .update(JSON.stringify(["nightly", job.center, job.task, runtime?.id, config, ...(folder ? [folder.id] : [])]))
     .digest("hex");
   const owner = join(privateDir(join(root, "owners")), session);
   if (resume) {
@@ -53,7 +60,7 @@ function launch(job: Job, session: string, resume: boolean, base: NodeJS.Process
     if (!lstatSync(owner).isFile() || readFileSync(owner, "utf8") !== scope) throw Error("unknown session");
   } else writeFileSync(owner, scope, { flag: "wx", mode: 0o600 });
 
-  const tools = "Read,Glob,Grep,Edit,Write";
+  const tools = "Read,Glob,Grep,Edit,Write" + (job.search ? ",WebSearch,WebFetch" : "");
   const args = [
     "-p",
     "--output-format",

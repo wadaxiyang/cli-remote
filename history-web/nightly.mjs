@@ -3,7 +3,8 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { currentWindow, due, dayMs } from "./public/schedule.js";
+import { workspace } from "./workspace.mjs";
+import { shanghaiDay, currentWindow, due, dayMs } from "./public/schedule.js";
 
 export const defaults = {
   enabled: false,
@@ -45,7 +46,7 @@ function settings(v) {
 function inWindow(time, s) {
   return !time || (s.start < s.end ? time >= s.start && time < s.end : time >= s.start || time < s.end);
 }
-function validate(t, s, previous, now) {
+function validate(ctx, t, s, previous, now) {
   check(
     t &&
       typeof t.name === "string" &&
@@ -68,7 +69,20 @@ function validate(t, s, previous, now) {
       "请选择星期。",
     );
   if (t.frequency === "interval") check(integer(t.interval, 1, 365));
+  const search = t.search ?? previous?.search ?? false;
+  check(bool(search));
+  let folder;
+  try {
+    folder = workspace(ctx.home, t.directory ?? previous?.directory ?? "");
+  } catch {
+    throw new TaskError("请选择中心机当前用户拥有且可读写的已有目录。请使用真实绝对路径或 ~/ 路径，避开主目录、配置目录和符号链接。");
+  }
+  const directory = folder?.path ?? "", directoryId = folder?.id ?? "";
+  const same = (previous?.directoryId ?? "") === directoryId && (previous?.search ?? false) === search;
   return {
+    directory,
+    directoryId,
+    search,
     id: previous?.id ?? randomUUID(),
     name: t.name.trim(),
     model: t.model,
@@ -81,7 +95,7 @@ function validate(t, s, previous, now) {
     interval: t.frequency === "interval" ? t.interval : 1,
     anchor: previous?.frequency === t.frequency ? previous.anchor : currentWindow(now, s).day,
     paused: previous?.paused ?? false,
-    session: t.keep ? (previous?.session ?? null) : null,
+    session: t.keep && same && t.frequency !== "once" ? (previous?.session ?? null) : null,
   };
 }
 
@@ -98,7 +112,11 @@ function createDirectory(ctx, task) {
       "请检查中心机夜间任务目录权限。",
     );
   }
-  mkdirSync(join(center, task.id), { mode: 0o700 });
+  const dir = join(center, task.id);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  check(st.isDirectory() && realpathSync(dir) === dir && st.uid === process.getuid() && !(st.mode & 0o077),
+    "请检查任务独立目录权限。");
 }
 
 // Keep both halves of the socket open. Disconnect means cancel, never reconnect and resubmit.
@@ -214,7 +232,9 @@ export function openNightly(ctx, run = execute, clockNow = Date.now) {
     const job = {
       center,
       task: t.id,
-      prompts: t.prompts,
+      prompts: t.prompts.map((p) => p.replaceAll("{{date}}", shanghaiDay(clockNow()))),
+      ...(t.directory && { directory: t.directory, directoryId: t.directoryId }),
+      ...(t.search && { search: true }),
       resume: t.keep ? t.session : null,
       model: selected,
       minutes: t.minutes || s.minutes,
@@ -232,13 +252,13 @@ export function openNightly(ctx, run = execute, clockNow = Date.now) {
       process.pid,
       t.name,
       selected,
-      JSON.stringify({ prompts: t.prompts, results }),
+      JSON.stringify({ prompts: job.prompts, results }),
     );
     blocked = "";
     retry = 0;
     const progress = (text) => {
       results.push(text);
-      sql("UPDATE runs SET report=? WHERE id=?").run(JSON.stringify({ prompts: t.prompts, results }), id);
+      sql("UPDATE runs SET report=? WHERE id=?").run(JSON.stringify({ prompts: job.prompts, results }), id);
     };
     // The caller starts the job only after the durable claim commits.
     return () => {
@@ -308,14 +328,17 @@ export function openNightly(ctx, run = execute, clockNow = Date.now) {
         switch (data.action) {
           case "create": {
             check(q.tasks.length < 100, "最多保存 100 个任务。");
-            const task = validate(data.task, q.settings, null, clockNow());
-            createDirectory(ctx, task);
+            const task = validate(ctx, data.task, q.settings, null, clockNow());
+            if (!task.directory) createDirectory(ctx, task);
             q.tasks.push(task);
             break;
           }
-          case "edit":
-            Object.assign(t, validate(data.task, q.settings, t, clockNow()));
+          case "edit": {
+            const next = validate(ctx, data.task, q.settings, t, clockNow());
+            if (t.directory && !next.directory) createDirectory(ctx, next);
+            Object.assign(t, next);
             break;
+          }
           case "pause":
             t.paused = !t.paused;
             break;
@@ -359,7 +382,7 @@ export function openNightly(ctx, run = execute, clockNow = Date.now) {
         ...q,
         center,
         blocked,
-        tasks: q.tasks.map(({ session, ...rest }) => rest),
+        tasks: q.tasks.map(({ session, directoryId, ...rest }) => rest),
         runs: sql(
           "SELECT id,task,started,ended,state,name,model FROM runs WHERE center=? ORDER BY started DESC LIMIT 200",
         ).all(center),
