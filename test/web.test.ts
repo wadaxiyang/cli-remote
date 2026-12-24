@@ -10,7 +10,7 @@ test("web passwd requires a center terminal and writes only after a matching hid
     [process.execPath, "--no-env-file", join(import.meta.dir, "../src/main.ts")];
   const cmd = [...entry, "web", "passwd"];
   const env = { HOME: home, PATH: "/usr/bin:/bin", TERM: "xterm" };
-  const password = "fixture password for terminal";
+  const password = "t5x9q";
   async function interact(confirm: string) {
     let out = "";
     const decoder = new TextDecoder();
@@ -23,7 +23,7 @@ test("web passwd requires a center terminal and writes only after a matching hid
     }
     try {
       await send("用户名 ", "测试账号\r");
-      await send("不显示） ", password + "\r");
+      await send("至少 5 个字符，输入不显示） ", password + "\r");
       await send("再次输入新密码 ", confirm);
       const code = await proc.exited;
       expect(out).not.toContain(password);

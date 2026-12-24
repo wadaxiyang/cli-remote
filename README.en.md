@@ -25,7 +25,7 @@ Multiple workers can share one center. Provider credentials stay on the center. 
 
 Both machines use the same Lite build for their architecture. The Linux builds target x64 and ARM64 with glibc. The worker needs non-interactive SSH access to the center. It can run under a regular user account without Bun, Node.js, or a provider login.
 
-> [Upgrading to v0.3.2](docs/releases/v0.3.2.md) · All four providers can restore the original session after a center restart without resending submitted messages.
+> [Upgrading to v0.3.3](docs/releases/v0.3.3.md) · Web passwords can now be as short as 5 characters. Existing passwords and the 12-hour sign-in period stay valid.
 
 > Upgrading from v0.2.5 with Codex? Update the center's Codex CLI to `0.178.0` after updating Lite. For a managed installation, run `cli-remote cli update codex` on the center. Workers sync the matching execution package with Lite.
 

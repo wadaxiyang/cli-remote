@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
+export const minPasswordLength = 5;
+
 const derive = promisify(scrypt);
 const random = () => randomBytes(32).toString("hex");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -57,8 +59,8 @@ export function openAuth({ dir, center }, now = Date.now) {
     username = username.trim();
     if (!username || username.length > 64 || /[\x00-\x1f\x7f]/.test(username))
       throw Error("用户名应为 1 至 64 个字符，不能含控制字符。");
-    if (!password.trim() || [...password].length < 15 || password.length > 256)
-      throw Error("密码长度应为 15 至 256 个字符，可以使用容易记住的长短语。");
+    if (!password.trim() || [...password].length < minPasswordLength || password.length > 256)
+      throw Error(`密码长度应为 ${minPasswordLength} 至 256 个字符，且不能全为空格。`);
     const salt = random(),
       verifier = (await hash(password, salt)).toString("hex");
     db.exec("BEGIN IMMEDIATE");

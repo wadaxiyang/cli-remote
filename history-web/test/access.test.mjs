@@ -79,8 +79,8 @@ test("only local account management can set or rotate credentials, revoking ever
   assert.match(await (await fetch(url)).text(), /data-access="setup"/);
   assert.equal(await status(), 401);
   for (const route of ["setup", "password"]) assert.equal((await post(route, credentials)).status, 405);
-  for (const password of ["short", " ".repeat(15)])
-    await assert.rejects(local.setAccount(credentials.username, password));
+  for (const password of ["1234", " ".repeat(5), "a".repeat(257)])
+    await assert.rejects(local.setAccount(credentials.username, password), /5 至 256 个字符/);
   await local.setAccount(credentials.username, credentials.password);
   assert.equal((await post("login", credentials, { origin: "null" })).status, 403);
   const first = await login(),
@@ -93,11 +93,12 @@ test("only local account management can set or rotate credentials, revoking ever
   assert.equal(statSync(file).mode & 0o777, 0o600);
   for (const secret of [credentials.password, first.authorization.slice(7), first.cookie.split("=")[1]])
     assert.ok(!readFileSync(file).includes(secret));
-  await local.setAccount("new", "different test password");
+  const replacement = { username: "new", password: "12345" };
+  await local.setAccount(replacement.username, replacement.password);
   assert.equal(await status(first), 401);
   assert.equal(await status(second), 401);
   assert.equal((await post("login", credentials)).status, 401);
-  const next = await login({ username: "new", password: "different test password" });
+  const next = await login(replacement);
   assert.equal(await status(next), 200);
   assert.equal((await post("logout", {}, next)).status, 200);
   assert.equal(await status(next), 401);

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
-import { openAuth } from "../history-web/auth.mjs";
+import { minPasswordLength, openAuth } from "../history-web/auth.mjs";
 import { machine } from "./machine";
 import { home, nodeId } from "./platform";
 
@@ -36,7 +36,7 @@ export async function webCommand(args: string[]) {
   let username, password;
   try {
     username = await ask("Web 用户名 ");
-    password = await ask("新密码（至少 15 个字符，输入不显示） ", true);
+    password = await ask(`新密码（至少 ${minPasswordLength} 个字符，输入不显示） `, true);
     if (password !== await ask("再次输入新密码 ", true)) throw Error("两次输入的密码不一致，未更改 Web 账号。");
   } finally { ui.close(); }
 
