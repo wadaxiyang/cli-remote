@@ -470,11 +470,12 @@ test("losing a hello reply and splitting an encrypted tool result preserve one w
   } finally { await lab.close(); }
 }, 15000);
 
-test("daemon crash after a side effect fails the old turn and restores only for a new input", async () => {
+for (const backend of ["grok", "dsh"] as const)
+test(backend + " daemon crash after a side effect fails the old turn and restores only for a new input", async () => {
   const lab = await laboratory(real);
   const w = lab.worker(0);
   try {
-    const peer = await w.open("dsh");
+    const peer = await w.open(backend);
     const { sessionId } = await peer.call("session/new", { cwd: w.work, mcpServers: [] });
     const file = join(w.work, "executions");
     writeFileSync(join(w.work, "marker"), "done");

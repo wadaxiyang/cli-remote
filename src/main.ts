@@ -79,6 +79,7 @@ async function host(flag: string | undefined, cc: boolean) {
 }
 
 async function main(args: string[]) {
+  if (args[0] === "--cc-daemon-child") return (await import("./claude/writer")).execDaemonChild(args.slice(1));
   if (!args.includes("--codex-acp") && !args.includes("--serve") && !args.includes("--app-server") && !args.includes("--helper")) delete process.env.CLI_REMOTE_CENTER_ID;
   if (!args.includes("--serve") && !args.includes("--helper")) delete process.env.CLI_REMOTE_CC_RUNTIME;
   const selected = args[0] === "--selected";

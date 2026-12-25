@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { dlopen } from "bun:ffi";
 import { quote } from "../wire";
 
 // SDK probes may read the current conversation without persisting a turn.
@@ -34,4 +35,27 @@ export function lockScript(root: string, id: string) {
 export function lockedLaunch(home: string, id: string, command: string, args: string[]) {
   const lock = lockScript(quote(join(home, ".cli-remote/cc-locks")), id);
   return { command: "/bin/sh", args: ["-c", lock + ' && exec "$@"', "cc-lock", command, ...args] };
+}
+
+// Linux only. Claude can interpret an unexpected stdin EOF as a failed tool
+// and continue making model requests. Arm the child before the writer lock
+// and exec in place so the daemon remains the CLI's direct parent.
+export function execDaemonChild([parent, home, command, ...args]: string[]): never {
+  if (process.platform !== "linux" || !(Number(parent) > 0) || !home || !isAbsolute(home) || !command ||
+      (command !== "claude" && !(isAbsolute(command) && process.env.CLI_REMOTE_CC_PROGRAM && process.env.CLI_REMOTE_CC_ID)))
+    process.exit(125);
+  const { symbols } = dlopen("libc.so.6", {
+    prctl: { args: ["i32", "i32", "i32", "i32", "i32"], returns: "i32" },
+    getppid: { args: [], returns: "i32" },
+  });
+  // PR_SET_PDEATHSIG, SIGKILL. Check again after arming in case the daemon
+  // already exited between spawn and prctl. Never run the command on error.
+  if (symbols.prctl(1, 9, 0, 0, 0) || String(symbols.getppid()) !== parent) process.exit(125);
+  const { writer } = sessionArgs(args);
+  const launch = writer ? lockedLaunch(home, writer, command, args) : { command, args };
+  const path = Bun.which(launch.command);
+  if (!path) process.exit(127);
+  try { process.execve!(path, [launch.command, ...launch.args], process.env as Record<string, string>); }
+  catch { /* Do not log vendor arguments or environment. */ }
+  process.exit(126);
 }

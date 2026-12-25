@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isolatedRuntime, pinIsolation, prepareIsolated, scopeId, verifyRuntime } from "../../src/claude/runtime";
@@ -116,6 +116,21 @@ test("only the original worker, project, center and runtime can reopen an owned 
     seed(scopeId(b, c)); // Even copying a transcript cannot grant ownership.
     expect(() => prepareIsolated(target, b, ["--resume", id], center, c)).toThrow(/unknown Claude session/);
   }
+});
+
+test("Claude cannot start when the daemon has already been replaced", () => {
+  const dir = temporary();
+  writeFileSync(join(dir, "claude"), "#!/bin/sh\ntouch started\n", { mode: 0o700 });
+  const child = (parent: number, command: string) => Bun.spawnSync([
+    process.execPath, "--no-env-file", join(import.meta.dir, "../../src/main.ts"), "--cc-daemon-child",
+    String(parent), dir, command, "--session-id", crypto.randomUUID(),
+  ], { cwd: dir, env: { PATH: dir + ":/usr/bin:/bin", HOME: dir } });
+  expect(child(process.pid + 1, "claude").exitCode).toBe(125);
+  expect(child(process.pid, join(dir, "claude")).exitCode).toBe(125);
+  expect(existsSync(join(dir, "started"))).toBeFalse();
+  expect(existsSync(join(dir, ".cli-remote"))).toBeFalse();
+  expect(child(process.pid, "claude").exitCode).toBe(0);
+  expect(existsSync(join(dir, "started"))).toBeTrue();
 });
 
 test("Claude lock spans exec, skips disposable probes and releases on process death", async () => {

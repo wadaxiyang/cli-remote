@@ -357,7 +357,9 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
       }
       if (!spec.claude) mkdirSync(cwd, { recursive: true });
       writer = backend === "cc" ? sessionArgs(args).writer : undefined;
-      const launch = writer ? lockedLaunch(home, writer, command, args) : { command, args };
+      const launch = backend === "cc" && process.platform === "linux"
+        ? { command: process.execPath, args: [...selfCmd().slice(1), "--cc-daemon-child", String(process.pid), home, command, ...args] }
+        : writer ? lockedLaunch(home, writer, command, args) : { command, args };
       child = spawn(launch.command, launch.args, { cwd, env, stdio: ["pipe", "pipe", "pipe"],
         detached: process.platform === "linux" || !!spec.claude });
     } catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
