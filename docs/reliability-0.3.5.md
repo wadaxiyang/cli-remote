@@ -61,6 +61,10 @@ run_isolated_reliability SOAK_WORKERS=8 SOAK_ROUNDS=500 bun --no-env-file script
 run_isolated_reliability SOAK_ROUNDS=4096 SOAK_RESULT_BYTES=131072 bun --no-env-file scripts/reliability-results.ts
 run_isolated_reliability SOAK_SECONDS=120 SOAK_WORKERS=2 SOAK_TURNS=1 SOAK_INTERVAL_MS=100 \
   bun --no-env-file scripts/reliability.ts >"$run_dir/mock.jsonl"
+run_isolated_reliability SOAK_SECONDS=7200 SOAK_WORKERS=2 SOAK_TURNS=1000 SOAK_INTERVAL_MS=40 \
+  bun --no-env-file scripts/reliability.ts >"$run_dir/dense.jsonl"
+run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=1200 SOAK_WORKERS=2 SOAK_TURNS=1 \
+  SOAK_SPOOL_BYTES=32768 SOAK_INTERVAL_MS=100 bun --no-env-file scripts/reliability.ts >"$run_dir/churn.jsonl"
 run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=21600 SOAK_WORKERS=2 SOAK_TURNS=30 \
   SOAK_INTERVAL_MS=14000 bun --no-env-file scripts/reliability.ts >"$run_dir/pair.jsonl"
 run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=21600 SOAK_WORKERS=4 SOAK_TURNS=30 \
@@ -82,6 +86,9 @@ run_native_reliability() {
 }
 run_native_reliability SOAK_NATIVE=1 SOAK_SECONDS=21600 SOAK_WORKERS=2 SOAK_TURNS=60 \
   SOAK_INTERVAL_MS=50000 bun --no-env-file scripts/reliability.ts >"$run_dir/native.jsonl"
+run_native_reliability SOAK_NATIVE=1 SOAK_APPROVAL_MS=1000 SOAK_WATCH_AUTH=1 \
+  SOAK_SECONDS=7200 SOAK_WORKERS=2 SOAK_TURNS=1000 SOAK_INTERVAL_MS=5000 SOAK_SPOOL_BYTES=2097152 \
+  bun --no-env-file scripts/reliability.ts >"$run_dir/frequent.jsonl"
 run_native_reliability SOAK_NATIVE=1 SOAK_APPROVAL_MS=1000 SOAK_WATCH_AUTH=1 \
   SOAK_SECONDS=72000 SOAK_WORKERS=2 SOAK_TURNS=1000 SOAK_INTERVAL_MS=60000 \
   bun --no-env-file scripts/reliability.ts >"$run_dir/wait.jsonl"
@@ -123,6 +130,19 @@ run_isolated_reliability bun --no-env-file scripts/reliability-report.ts "$run_d
 | expiry30 · `f8c167f` | 1800000 | 1804041 | 900031 | 2486 | 605 | 400 | 1 |
 | expiry60 · `c048dda` | 3600000 | 3603178 | 1800029 | 801 | 1199 | 445 | 1 |
 | finaloutage · `d8fc721` | 1800000 | 1804736 | 900030 | 3473 | 604 | 359 | 1 |
+
+## 原生双工作机高频审批
+
+两次均为原生 Codex 和 Claude 配合本地模型及 OpenSSH 回环。每会话最多 1000 轮，每轮间隔 5 秒，单实例回放上限 2 MiB。每组两台工作机各执行 1051 次，均经过一次整对会话切换和一次收尾关闭。测试审批等待 1000–1002 ms，观察到 1052 次辅助状态查询。每次断线仅需一次重连尝试。
+
+| 组与快照 | 实跑秒数 | 恢复 / 断线 | 恢复中位数 / P95 / P99 / 最大 ms | 单实例回放峰值 B | 窗口前移采样 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| watch2h · `9c9c7fb` | 7203.9 | 2102 / 2102 | 748 / 868 / 888 / 996 | 2095510 | 46 |
+| watch2c · `d8fc721` | 7203.0 | 2102 / 2102 | 748 / 868 / 871 / 953 | 2094136 | 45 |
+
+两组活动时 daemon 文件描述符为 21–22，工作机 SSH 客户端为 2。每次关闭后 daemon 文件描述符从活动值回到 11，服务树子进程数回到 2，均与各自基线相符。回放、SSH、测试临时文件和待回收实例为零。修复快照最后仍有 80.49 MiB 文件，其中历史 21.65 MiB、Codex SQLite 24.90 MiB、daemon SQLite 11.80 MiB、Bun 缓存 20.71 MiB。
+
+运行中 daemon RSS 分别为 65.7–86.6 和 67.8–87.3 MiB，后半程斜率为 +0.807 和 +1.875 MiB/小时。服务树合计分别为 1106.7–1279.9 和 1106.8–1265.0 MiB。两次运行都在后段轮换会话，不能将此时的进程树回落单独归因于某一修复。两组是中间版本与完整修复版的对照。
 
 ## 中断、异常和测量局限
 
