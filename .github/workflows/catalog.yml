@@ -40,7 +40,11 @@ jobs:
           AGENT_VERSION: ${{ inputs.version || '' }}
         run: |
           lite="$GITHUB_REF_NAME"
-          if [[ "$GITHUB_REF" == refs/tags/recommend/* ]]; then
+          if [[ "$GITHUB_REF_NAME" =~ ^recommend/(v0[.][0-9]+[.][0-9]+)/all/[1-9][0-9]*$ ]]; then
+            lite="${BASH_REMATCH[1]}"
+            AGENT=all
+            AGENT_VERSION=
+          elif [[ "$GITHUB_REF" == refs/tags/recommend/* ]]; then
             [[ "$GITHUB_REF_NAME" =~ ^recommend/(v0[.][0-9]+[.][0-9]+)/(cc|grok|dsh)/([^/]+)$ ]]
             lite="${BASH_REMATCH[1]}"
             AGENT="${BASH_REMATCH[2]}"
@@ -67,7 +71,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ needs.select.outputs.lite }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Use the corrected native ACP fixture for the v0.3.5 catalog
+        if: startsWith(github.ref, 'refs/tags/recommend/v0.3.5/')
+        run: git restore --source=43c82033e2e5c141ef73441fa4905b9a6b192d50 -- test/e2e/reliability.test.ts
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
