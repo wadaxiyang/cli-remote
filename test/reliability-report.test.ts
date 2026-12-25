@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { readProcessTree } from "../scripts/reliability-proc";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readProcessTree, resources } from "../scripts/reliability-proc";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -136,6 +136,31 @@ test("soak reports require a complete, ordered run with every lane and resource 
     const nativeGrok = (value: unknown) => adapters.map((r, i) => i === 0 ? { ...r, nativeGrok: value } : r);
     expect(JSON.parse(run(nativeGrok(true)).stdout.toString()).nativeGrok).toBeTrue();
     expect(run(nativeGrok("yes")).exitCode).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("unreaped descendants count as zombies without sampling released resources", () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-proc-"));
+  const seen = new Map<number, string>();
+  const child = process.pid + 1, dead = child + 1;
+  function task(pid: number, state: string, born: number, children = "") {
+    const dir = join(root, String(pid));
+    mkdirSync(join(dir, "task/main"), { recursive: true });
+    writeFileSync(join(dir, "stat"), pid + " (task) " + state + " " + "0 ".repeat(18) + born + " 0");
+    writeFileSync(join(dir, "task/main/children"), children);
+    writeFileSync(join(dir, "status"), "VmRSS: 42 kB\n");
+    mkdirSync(join(dir, "fd"), { recursive: true });
+    writeFileSync(join(dir, "fd/0"), "");
+  }
+  try {
+    task(process.pid, "S", 1, String(child));
+    task(child, "S", 2, String(dead));
+    task(dead, "Z", 3);
+    expect(resources(child, seen, root)).toMatchObject({ children: 2, orphans: 0, zombies: 1, rss: 42, fds: 1 });
+    task(child, "S", 2);
+    expect(resources(child, seen, root)).toMatchObject({ children: 2, orphans: 1, zombies: 1 });
+    task(dead, "S", 4);
+    expect(resources(child, seen, root)).toMatchObject({ children: 1, orphans: 0, zombies: 0, rss: 42, fds: 1 });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

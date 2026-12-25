@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 // Linux can revoke access to /proc/<pid>/fd before the exiting task
@@ -12,4 +13,51 @@ export async function readProcessTree<T>(sample: () => T, retry: () => void) {
     await delay(10);
     return sample();
   }
+}
+
+// Track only descendants we have observed. A surviving PID after reparenting
+// counts only when its kernel start time still matches. Never signal by PID.
+export function resources(daemon: number, seen: Map<number, string>, proc = "/proc") {
+  let rss = 0, fds = 0, ssh = 0, children = 0, orphans = 0, zombies = 0, daemonRss = 0, daemonFds = 0;
+  const current = new Set<number>();
+  function sample(pid: number, orphan = false) {
+    if (current.has(pid)) return;
+    const path = proc + "/" + pid;
+    try {
+      const stat = readFileSync(path + "/stat", "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (orphan && seen.get(pid) !== fields[19]) return;
+      current.add(pid);
+      seen.set(pid, fields[19]!);
+      if (pid !== process.pid) {
+        children++;
+        if (orphan) orphans++;
+        // An unreaped task has already released its address space and file
+        // table. Linux denies access to its fd directory until it vanishes.
+        if (fields[0] === "Z") {
+          zombies++;
+          return;
+        }
+        if (stat.startsWith(pid + " (ssh) ")) ssh++;
+        const kb = Number(readFileSync(path + "/status", "utf8").match(/VmRSS:\s+(\d+)/)?.[1] ?? 0);
+        const count = readdirSync(path + "/fd").length;
+        if (pid === daemon) { daemonRss = kb; daemonFds = count; }
+        fds += count;
+        rss += kb;
+      }
+      for (const thread of readdirSync(path + "/task")) {
+        const file = path + "/task/" + thread + "/children";
+        const list = readFileSync(file, "utf8").trim();
+        if (list) for (const child of list.split(/\s+/)) sample(Number(child));
+      }
+    } catch (error) {
+      if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code!)) throw error;
+    }
+  }
+  sample(process.pid);
+  for (const pid of seen.keys()) {
+    if (!current.has(pid)) sample(pid, true);
+    if (!current.has(pid)) seen.delete(pid);
+  }
+  return { daemonRss, daemonFds, rss, fds, children, ssh, orphans, zombies };
 }

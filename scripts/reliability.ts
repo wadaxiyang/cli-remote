@@ -7,7 +7,7 @@ import { DEFAULT_SPOOL_BYTES } from "../src/wire";
 import { laboratory } from "../test/e2e/reliability";
 import { nativeModels } from "../test/e2e/native-models";
 import { until } from "../test/e2e/transport";
-import { readProcessTree } from "./reliability-proc";
+import { readProcessTree, resources } from "./reliability-proc";
 
 function option(name: string, fallback: number, max: number) {
   const n = Number(process.env["SOAK_" + name] ?? fallback);
@@ -40,50 +40,6 @@ function reason(error: unknown) {
     if ((error as NodeJS.ErrnoException)?.code === code) return code;
   }
   return "fixture failed";
-}
-
-// Track only descendants we have observed. A surviving PID after reparenting
-// counts only when its kernel start time still matches. Never signal by PID.
-const seen = new Map<number, string>();
-function resources(daemon: number) {
-  let rss = 0, fds = 0, ssh = 0, children = 0, orphans = 0, zombies = 0, daemonRss = 0, daemonFds = 0;
-  const current = new Set<number>();
-  function sample(pid: number, orphan = false) {
-    if (current.has(pid)) return;
-    const path = "/proc/" + pid;
-    try {
-      const stat = readFileSync(path + "/stat", "utf8");
-      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      if (orphan && seen.get(pid) !== fields[19]) return;
-      current.add(pid);
-      seen.set(pid, fields[19]!);
-      if (pid !== process.pid) {
-        children++;
-        if (orphan) orphans++;
-        if (fields[0] === "Z") zombies++;
-        if (stat.startsWith(pid + " (ssh) ")) ssh++;
-        const kb = Number(readFileSync(path + "/status", "utf8").match(/VmRSS:\s+(\d+)/)?.[1] ?? 0);
-        const count = readdirSync(path + "/fd").length;
-        if (pid === daemon) { daemonRss = kb; daemonFds = count; }
-        fds += count;
-        rss += kb;
-      }
-      for (const thread of readdirSync(path + "/task")) {
-        const file = path + "/task/" + thread + "/children";
-        const list = readFileSync(file, "utf8").trim();
-        if (list) for (const child of list.split(/\s+/)) sample(Number(child));
-      }
-    } catch (error) {
-      if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code!)) throw error;
-    }
-  }
-  sample(process.pid);
-  for (const pid of seen.keys()) {
-    if (!current.has(pid)) sample(pid, true);
-    if (!current.has(pid)) seen.delete(pid);
-  }
-  check(daemonRss && daemonFds, "daemon sample missing");
-  return { daemonRss, daemonFds, rss, fds, children, ssh, orphans, zombies };
 }
 
 function files(root: string) {
@@ -139,7 +95,12 @@ async function run() {
   const emit = (event: string, data: object) => console.log(JSON.stringify({ event, ms: elapsed(), ...data }));
   const counts = () => ({ opened, completed, cuts, recovered, executions, cycles });
   let procRetries = 0;
-  const tree = (pid: number) => readProcessTree(() => resources(pid), () => procRetries++);
+  const seen = new Map<number, string>();
+  const tree = async (pid: number) => {
+    const state = await readProcessTree(() => resources(pid, seen), () => procRetries++);
+    check(state.daemonRss && state.daemonFds, "daemon sample missing");
+    return state;
+  };
   let daemon: number | undefined;
   const sample = async (event: string) => {
     const { pid, instances, closing } = await lab.status();
