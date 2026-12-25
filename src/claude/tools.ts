@@ -14,11 +14,11 @@ import { imageSize } from "image-size";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { home, WINDOWS } from "../platform";
+import { revision, save } from "./save";
 
 export type Workspace = { root: string; cwd: string; state: string };
 export type ImageMimeType = Extract<FileReadOutput, { type: "image" }>["file"]["type"];
@@ -324,11 +324,10 @@ export const write = defineTool(
   { file_path: z.string().describe("Absolute path to write"), content: z.string().describe("File content") },
   async ({ file_path, content }, ws, { signal, stashResult }) => {
     const path = abs(ws, file_path), file = Bun.file(path);
-    const stat = await file.stat().catch(() => null);
-    const existed = stat !== null;
+    const stat = await revision(path);
+    const existed = stat !== undefined;
     const originalFile = stat && stat.size <= MAX_DIFF_BYTES ? await file.text() : null;
-    signal?.throwIfAborted();
-    await Bun.write(path, content);
+    await save(path, content, stat, signal);
     stashResult({
       tool: "Write",
       output: {
@@ -357,11 +356,10 @@ export const edit = defineTool(
     if (old_string === new_string) return err("No changes to make: old_string and new_string are exactly the same.");
     const replaceAll = Boolean(replace_all);
 
-    if (!(await file.exists())) {
+    const stat = await revision(path);
+    if (!stat) {
       if (old_string !== "") return err(`File does not exist: ${path}`);
-      signal?.throwIfAborted();
-      mkdirSync(dirname(path), { recursive: true });
-      try { await writeFile(path, new_string, { flag: "wx" }); }
+      try { await save(path, new_string, undefined, signal); }
       catch (e) {
         if ((e as NodeJS.ErrnoException).code === "EEXIST") return err("Cannot create new file - file already exists.");
         throw e;
@@ -389,8 +387,7 @@ export const edit = defineTool(
     }
 
     const updated = replaceAll ? parts.join(new_string) : `${parts[0]}${new_string}${parts[1]}`;
-    signal?.throwIfAborted();
-    await Bun.write(path, updated);
+    await save(path, updated, stat, signal);
     stashResult({
       tool: "Edit",
       output: {
@@ -501,7 +498,8 @@ export const notebookEdit = defineTool(
     const path = abs(ws, notebook_path);
     if (!path.endsWith(".ipynb")) return err("File must be a Jupyter notebook (.ipynb file). For editing other file types, use the Edit tool.");
     const file = Bun.file(path);
-    if (!(await file.exists())) return err(`Notebook file does not exist: ${path}`);
+    const stat = await revision(path);
+    if (!stat) return err(`Notebook file does not exist: ${path}`);
     const original_file = await file.text();
     let nb: NotebookDocument | null = null;
     try { nb = JSON.parse(original_file) as NotebookDocument; } catch {}
@@ -548,8 +546,7 @@ export const notebookEdit = defineTool(
     }
 
     const updated_file = `${JSON.stringify(nb, null, 1)}\n`;
-    signal?.throwIfAborted();
-    await Bun.write(path, updated_file);
+    await save(path, updated_file, stat, signal);
     stashResult({
       tool: "NotebookEdit",
       output: {
