@@ -4,6 +4,7 @@ import { mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { home, workspaceProject } from "../platform";
 import { atomicWrite } from "../distribution/files";
+import { startLine } from "../transcript";
 
 export const projectsDir = () => join(Bun.env.CLAUDE_CONFIG_DIR ?? join(home, ".claude"), "projects");
 
@@ -35,12 +36,12 @@ export function projectKey(cwd: string): string {
 const lines = (entries: SessionStoreEntry[]) => entries.map((e) => `${JSON.stringify(e)}\n`).join("");
 
 async function appendTranscript(file: string, entries: SessionStoreEntry[]) {
-  const handle = await open(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT |
+  const handle = await open(file, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT |
     constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.nlink !== 1) throw new Error("invalid Claude mirror file");
-    await handle.appendFile(lines(entries));
+    await handle.appendFile(startLine(handle.fd, info.size, lines(entries)));
   } finally { await handle.close(); }
 }
 

@@ -32,7 +32,7 @@ export function ancestors(cwd: string): string[] {
 // Publish only complete, private files. A concurrent initializer must use
 // the winner's value, and an interrupted write must not reserve the name.
 export function publishOnce(path: string, value: string) {
-  if (lstatSync(path, { throwIfNoEntry: false })) return;
+  if (lstatSync(path, { throwIfNoEntry: false })) return false;
   let fd: number | undefined, tmp: string | undefined;
   if (process.platform === "linux") {
     try { fd = openSync(dirname(path), anonymousWrite, 0o600); }
@@ -47,7 +47,11 @@ export function publishOnce(path: string, value: string) {
     if (fstatSync(fd).size !== Buffer.byteLength(value)) throw new Error("incomplete state file");
     fsyncSync(fd);
     try { if (tmp) linkSync(tmp, path); else linkAnonymous(fd, path); }
-    catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw e;
+    }
+    return true;
   } finally {
     try { if (tmp) unlinkSync(tmp); }
     finally { closeSync(fd); }

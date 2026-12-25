@@ -6,7 +6,8 @@ import { join } from "node:path";
 import type { WorkerMode } from "./worker-acp/permissions";
 import { sessionMetadata, shortTitle } from "./history";
 import { atomicWrite } from "./distribution/files";
-import { workspaceGuard, workspaceState } from "./platform";
+import { publishOnce, workspaceGuard, workspaceState } from "./platform";
+import { startLine } from "./transcript";
 
 type Metadata = { permissionId?: string; title?: string; instructionHash?: string; clientPromptHash?: string; mode?: WorkerMode };
 
@@ -122,12 +123,18 @@ export class Sessions {
 
   record(id: string, entry: object, exclusive = false) {
     if (typeof id !== "string" || !/^[\w-]+$/.test(id) || !this.present()) throw new Error("invalid thread ID");
-    const fd = openSync(join(this.dir, id + ".jsonl"), constants.O_WRONLY | constants.O_APPEND |
-      constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK | (exclusive ? constants.O_EXCL : 0), 0o600);
+    const file = join(this.dir, id + ".jsonl");
+    const line = JSON.stringify(entry) + "\n";
+    if (exclusive) {
+      if (!publishOnce(file, line)) throw new Error("existing session transcript");
+      return;
+    }
+    const fd = openSync(file, constants.O_RDWR | constants.O_APPEND |
+      constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
     try {
       const info = fstatSync(fd);
       if (!info.isFile() || info.nlink !== 1) throw new Error("invalid session transcript");
-      writeFileSync(fd, JSON.stringify(entry) + "\n");
+      writeFileSync(fd, startLine(fd, info.size, line));
     } finally { closeSync(fd); }
   }
 }
