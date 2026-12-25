@@ -1,0 +1,129 @@
+# cli-remote 0.3.5 发布后可靠性复核
+
+本轮从 `812d0c069f195bfc24bf43ad01069d947fab13d6` 建立独立分支 `codex/reliability-after-0.3.5`。与 `cli-v0.3.5` 对照，生产代码与依赖锁定相同。时间均为 UTC。另见[验收标准](reliability-plan.md)、[实验记录](reliability-progress.md)、[兼容清单](../compatibility.json)和[前一轮报告](reliability-report.md)。
+
+## 结论与适用范围
+
+本轮验证进行中。原生结果仅覆盖 Linux x64。模型全部由隔离的本地夹具响应，使用临时 HOME、工作目录和密钥。没有访问真实厂商账号或付费模型。OpenSSH 测试使用同机临时 sshd，项目和工作机身份独立。没有物理双机验收。
+
+- 按影响程度先处理写入中断、审批和归属，再检查断开、回放和进程回收。已确认的实例只带原身份与游标重连，回放缺口、过期、归属不符或结果未知时停止原操作。测试把原请求继续、拒绝旧请求、用户下一条新输入触发的历史恢复分开计数。
+- Linux x64 采用 Bun 1.4.5，Node.js 22.23.4，DSH 的隔离入口使用 Node.js 24.24.0。原生程序为 Codex CLI 0.178.0、Claude Code 2.1.354、Grok Build 公开版 1.0.116 及 DSH 0.3.0-rc.4。另测 SDK 配套 Claude 2.1.353。Grok 公开版下载核对了上游公开的 SHA-256，未独立验证签名。
+- 不调用系统服务管理器接管现有服务。故障仅针对夹具内的指定子进程、套接字或本次创建的代理连接。长测只输出时间、状态分类和数值，不保存模型请求、工具正文、厂商登录内容或完整环境。
+
+## 四后端验证矩阵
+
+“原生”表示运行选定的官方 CLI。“模拟上游”使用测试 ACP 程序，经实际传输、MCP 和工作机工具处理请求。两者都可能使用 OpenSSH。一个单元格包含不同层级的证据时分别标注。
+
+| 后端 | 建连、推理、审批和取消 | 执行和重连 | 历史、隔离与异常退出 |
+| --- | --- | --- | --- |
+| Codex | 原生 App Server、工作机 exec-server、人工审批断线后允许、拒绝或取消，Guardian 由本地模型响应。覆盖直连转发失败、守护连接轮换和执行器退出 | 原生只读模式由 inotify 计数，校验工作目录与结果。协议层验证丢输入确认、背压下多次换连接、过时连接与主动释放和回放缺口 | 两工作机相同路径，延迟的订阅回复和旧轮审批不能改变新订阅。daemon 崩溃后原操作报错，只读一次，不能静默重建 |
+| Claude | 原生直连、daemon 和 Linux 启动路径，推理或手动审批中断、取消后迟到许可、同一项目两个 SDK 查询的规则隔离。acceptEdits 以原生 CLI 配合模拟模型检查普通路径、重定向及取锁后变更 | 工作机执行 Bash 并记录路径，重连只追加一次。历史传输提前 EOF、过长、并发更新和真实 SSH 进程中断均不得覆盖旧文件 | 历史恢复、目录和运行环境检查、实际父进程及辅助连接释放。daemon 异常退出后原操作失败，核对模型请求及副作用各一次 |
+| Grok | 原生公开版通过本地流式模型测试 SSH 丢失、人工允许、拒绝、取消。Grok Auto 回调与工具分离、连接建立重试和并发审批使用模拟上游 | 模拟上游通过 MCP 触发工作机 Shell 和 Write，核对副作用、握手回复丢失、加密结果分片、回放缺口与离线取消。原生路径独立核对工具位置 | session/load。模拟上游检验同路径工作机、并发事件、审批时移走状态、daemon 崩溃及保留期内重连 |
+| DSH | 原生 CLI 经本地模型测试实验性 Auto 审查。模拟上游覆盖握手、人工审批期间断开、取消、多个会话共享连接 | 模拟上游经工作机 MCP 实际执行，检查写入后断开、覆盖前复查授权、命令中断、结果回放缺口和执行次数 | session/resume。模拟上游检查同名目录隔离、旧连接失效、超期后原轮失败，仅后续新输入恢复 |
+
+可从[连接与回放](../test/e2e/reliability.test.ts)、[回放缺口](../test/e2e/replay-gap.test.ts)、[守护进程崩溃](../test/e2e/daemon-crash.test.ts)、[Codex 并发](../test/e2e/codex-concurrency.test.ts)、[Claude 审批](../test/e2e/claude-approval.test.ts)、[Grok 原生](../test/e2e/grok-native.test.ts)和[DSH 审查](../test/e2e/dsh-review.test.ts)逐项复查。四后端的完整交叉组合仍有空缺，尤其是同一场景同时具备原生 CLI、物理网络故障和真实服务响应。
+
+## 缺陷复现与修复依据
+
+每行给出最短的复现条件、修复方向及可复跑的测试。修复前数值来自对应旧快照，时间、提交、初次失败和后续复测在[实验记录](reliability-progress.md)中分列。
+
+| 影响与触发方式 | 原表现和本轮处理 | 入口与本地提交 |
+| --- | --- | --- |
+| 文件工具部分写入 | 子进程限制单文件最大 16 KiB，再用 1 MiB 覆盖 8 字节原件，失败时旧文件变成 16384 字节。同目录暂存、验长、刷新、复查版本及授权后发布。相同故障下保留 8 字节 | [短写与断进程](../test/claude/save.test.ts) `b23538b` |
+| 恢复标识、历史和归属 | 并发创建、限额短写、迁移错误的目录或记录会留下空标识、残缺首行或可见的其他会话。一次发布完整标识，存储作用域，按实际打开的文件校验。保留残行并让下批从新行开始。8 个进程各 500 轮未出现创建冲突 | [首次创建](../test/state-creation.test.ts)、[历史](../test/transcript.test.ts)、[隔离](../test/session-isolation.test.ts) `c16dca5` `6879f8d` `1288dfb` |
+| 读取历史页期间替换文件 | 旧采集器或阅读页可能读到错误项目。校验归属标识、目录、实际打开的文件身份和链接数，仍允许向原文件追加 | [历史页](../history-web/test/archive.test.mjs) `a502e4c` |
+| Grok、DSH、Codex 与 MCP 异步等待 | 取锁中撤销权限、替换目录，或在 MCP 初始化后撤销，旧授权仍可到达工具。将授权绑定到当前查询或本轮调用，在执行和提交前复查。已关闭的 MCP 客户端从对应缓存移除，仅后续明确的新请求能重建 | [MCP](../test/mcp.test.ts)、[排队与恢复](../test/e2e/reliability.test.ts) `48a8b30` `4e24c15` |
+| 在线会话与 Codex RPC 迟到 | 旧线程退订或旧轮完成回复会污染重开的会话，或把新指令当成已确认。核对项目身份、原订阅、请求和轮次。覆盖先完成后确认、重复完成及切换期间到达的旧事件 | [RPC](../test/bridge.test.ts)、[恢复](../test/codex-recovery.test.ts) `f740852` `043dca6` |
+| Claude 目录、审批与取消 | 等待锁时工作目录、权限或链接变化仍执行。同目录不同查询会共享 Bash 授权。现按查询记忆，取消、拒绝或重复答复不再配置授权，待确认模式不能先开放编辑。工具取锁后及发布前均复核目标 | [查询归属](../test/claude/query-ownership.test.ts)、[许可](../test/claude/rewrite.test.ts)、[编辑](../test/claude/edit-approval.test.ts) `295141c` `900e74e` `e6e64d0` |
+| Claude 上传中断 | 预期 98331 字节，仅接收 49104 字节，原来返回成功并替换了原件。发送前固定工作机镜像文件描述符，中心机锁内校验字节数和旧文件版本。覆盖首次写入、并发修改、提前 EOF、超量和终止 SSH | [上传](../test/e2e/claude-upload.test.ts) `ecce757` |
+| Claude 重用工具 ID 或长会话 | 复用 ID 命中旧输出，拒绝后的候选还能误领下一轮相同参数的结果。按钩子、实时输出和镜像交付情况释放，允许历史跨轮迟到。512 份各 128 KiB 的合成结果，强制回收后仍可达的份数从 512 降至 0，RSS 从 174.6 降至 71.6 MiB。追加到 4096 轮，32 次采样均为 0 | [结果生命周期](../test/claude/result-lifetime.test.ts) `94be1dc` |
+| 输入背压和回放 | 子进程停止读入，2 MiB 数据后替换连接，原逻辑提前确认新输入。背压跟随子进程，窗口按行数及字节双限。旧连接待确认队列丢弃，控制帧和关闭独立处理。丢 ACK 后只按已核对游标续传 | [通道](../test/channel.test.ts)、[daemon](../test/daemon-reliability.test.ts) `f8c167f` |
+| 输出堵塞、极端分片 | 断开后 drain 监听器未解绑，未换行内容可长期堆积。退出时注销监听，超长帧终止对应实例，逐字节分片合并。相同 1 MiB 极端分片的独立进程峰值从 146960 降至 40936 KiB | [解析和背压](../test/claude/daemon.test.ts)、[通道](../test/channel.test.ts) `6a983bc` `a32b24a` `14c1942` |
+| 守护进程并发启动、重载和控制连接 | 暂停专用 daemon 后启动竞争者，旧套接字被替换且回放探针从 1 行降至 0 行。核验监听归属、串行化启动、限制未完成握手的生存时间。关闭时仅删除自己创建的资源 | [进程归属](../test/daemon-ownership.test.ts) `6b8c88f` `07bfef2` |
+| relay、进程组与 daemon 崩溃 | 启动器提前退出，助手持有管道或忽略 TERM。按进程组、会话和内核启动时间核验后回收，等待关闭再重载。另在工作机产生副作用后终止专用 daemon，Claude 异常 EOF 后模型请求从 1 增至 5，副作用仍为 1 次。Linux 在取锁前注册父进程退出信号并再次核对 PID，复测请求和副作用均为 1 次 | [relay](../test/relay.test.ts)、[崩溃](../test/e2e/daemon-crash.test.ts)、[父进程](../test/claude/runtime.test.ts) `a12728a` `31da4a3` `c048dda` |
+
+单进程内存对照使用 `scripts/reliability-results.ts`，每 128 次调用后强制回收并用弱引用计数。RSS 受分配器和运行时影响。测试只把不应再存活的对象作为保留判断，服务树趋势另行计算。
+
+## 复跑方法
+
+在 Linux 测试机的仓库根目录使用锁定的 Bun 依赖，PATH 中提供 Node.js、OpenSSH 客户端、sshd 和 ssh-keygen。先核对 [AGENTS](../AGENTS.md) 与版本，运行 `bun install --frozen-lockfile`。下列命令每行是单独的试验，可以分开执行。新建专用目录，不复用登录中的 HOME 或 SSH 代理。
+
+```bash
+umask 077
+run_dir=$(mktemp -d /tmp/cr.XXXXXXXX)
+mkdir "$run_dir/home" "$run_dir/tmp"
+run_isolated_reliability() {
+  env -i PATH="$PATH" HOME="$run_dir/home" TMPDIR="$run_dir/tmp" \
+    USER="$(id -un)" SHELL=/bin/bash LANG=C.UTF-8 TZ=UTC "$@"
+}
+
+run_isolated_reliability SOAK_WORKERS=8 SOAK_ROUNDS=500 bun --no-env-file scripts/reliability-state.ts
+run_isolated_reliability SOAK_ROUNDS=512 SOAK_RESULT_BYTES=131072 bun --no-env-file scripts/reliability-results.ts
+run_isolated_reliability SOAK_SECONDS=120 SOAK_WORKERS=2 SOAK_TURNS=1 SOAK_INTERVAL_MS=100 \
+  bun --no-env-file scripts/reliability.ts >"$run_dir/mock.jsonl"
+run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=21600 SOAK_WORKERS=2 SOAK_TURNS=30 \
+  SOAK_INTERVAL_MS=14000 bun --no-env-file scripts/reliability.ts >"$run_dir/pair.jsonl"
+run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=21600 SOAK_WORKERS=4 SOAK_TURNS=30 \
+  SOAK_SPOOL_BYTES=32768 SOAK_INTERVAL_MS=14000 bun --no-env-file scripts/reliability.ts >"$run_dir/quad.jsonl"
+run_isolated_reliability CLI_REMOTE_TEST_SSH=1 bun --no-env-file scripts/reliability-outage.ts >"$run_dir/outage.jsonl"
+run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_LINGER_MS=3600000 \
+  bun --no-env-file scripts/reliability-outage.ts >"$run_dir/hour.jsonl"
+run_isolated_reliability CLI_REMOTE_TEST_SSH=1 CLI_REMOTE_TEST_KEEPALIVE=1 \
+  bun test test/e2e/silent-ssh.test.ts -t 'result once$'
+```
+
+如需复现本轮原生组合，先在外层设置 `CLI_REMOTE_TEST_CLAUDE_BIN`、`CLI_REMOTE_TEST_GROK` 和 `CLI_REMOTE_TEST_DSH` 为三个已核对版本的测试入口绝对路径。Codex 使用仓库锁定的执行包。原生 Grok 和 DSH 的测试方法分别见 [Grok](grok.md) 和 [DSH](dsh.md)。四 CLI 周期程序在未指定 Grok 或 DSH 时会使用对应模拟上游，汇总中的 `nativeGrok` 和 `dshReview` 应按实际情况解读。
+
+```bash
+run_native_reliability() {
+  run_isolated_reliability CLI_REMOTE_TEST_SSH=1 \
+    CLI_REMOTE_TEST_CLAUDE_BIN="${CLI_REMOTE_TEST_CLAUDE_BIN:?}" CLI_REMOTE_TEST_CLAUDE_VERSION=2.1.354 \
+    CLI_REMOTE_TEST_GROK="${CLI_REMOTE_TEST_GROK:?}" CLI_REMOTE_TEST_DSH="${CLI_REMOTE_TEST_DSH:?}" "$@"
+}
+run_native_reliability SOAK_NATIVE=1 SOAK_SECONDS=21600 SOAK_WORKERS=2 SOAK_TURNS=60 \
+  SOAK_INTERVAL_MS=50000 bun --no-env-file scripts/reliability.ts >"$run_dir/native.jsonl"
+run_native_reliability SOAK_NATIVE=1 SOAK_APPROVAL_MS=1000 SOAK_WATCH_AUTH=1 \
+  SOAK_SECONDS=72000 SOAK_WORKERS=2 SOAK_TURNS=1000 SOAK_INTERVAL_MS=60000 \
+  bun --no-env-file scripts/reliability.ts >"$run_dir/wait.jsonl"
+run_native_reliability SOAK_ROUNDS=37 SOAK_PERIOD_SECONDS=600 \
+  bun --no-env-file scripts/reliability-adapters.ts >"$run_dir/periodic.jsonl"
+run_isolated_reliability bun --no-env-file scripts/reliability-report.ts "$run_dir/pair.jsonl"
+```
+
+- 连续、过期和周期组需同时核对采集程序退出码及末尾 `done`，逐份用 [report](../scripts/reliability-report.ts) 检查。截断、统计冲突或缺少结束标记时返回失败。状态创建与结果留存使用各自的输出和退出码。
+- 模拟上游组在会话关闭后交换 Grok 与 DSH。每次工作机先写下工作目录，再切断本轮的 SSH。原生组使用 Codex 只读工具和 Claude Bash，核对工作机读取或实际追加次数、审批数、模型轮次、唯一标记和实例身份。等待组额外核对 Claude 状态助手的启动与释放，保留默认组的断言。状态助手只记计数，不读取其登录内容。
+- 重连耗时从测试触发断开到工作机状态重新连接。整轮结束耗时从同一起点到原提示词收到最终回复。两者均含故障注入及观测开销，均不含之前的审批等待。断开期间已有的工具可能已经产生副作用。每次运行都检查工作机路径和次数，不能由单独的成功回复推断位置。
+- 连续组 RSS 来自 Linux /proc，单位 KiB，进程树合计可能重复计算共享页。格式 5 将采样程序单列。采样按 PID 和内核启动时间识别已观察到的后代，僵尸单列。SSH 数是客户端进程数，没有对全机做连接清点。短命进程可能落在采样间隔内。文件、临时文件、数据库与回放字节分别计数。SQLite 已分配页面和历史文件可能保留。
+- 斜率单位 MiB/小时。区分全程、后半程、活动和会话释放后的样本。短跑斜率易受运行时预热影响。周期组的峰值字段单位为字节，其余时间默认毫秒。默认保留期组为 30 分钟，显式 60 分钟组只改临时 daemon 的配置。
+
+## 回归和长测进展
+
+| 发布后基线 | 通过 | 断言 | 用时 | 测试进程最大 RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 模拟 SSH，原生 CLI 接本地模型及其他夹具 | 349 | 3682 | 335.74 s | 174796 KiB |
+| OpenSSH 回环，原生 CLI 接本地模型及其他夹具 | 353 | 3716 | 410.25 s | 164908 KiB |
+
+`812d0c0` 的冻结安装、依赖、协议、类型检查通过。Codex 位于临时目录时出现 PATH 别名提示。单独用 SDK 默认的 Claude 2.1.353 执行新增审批、崩溃和上传回归，模拟 SSH 与回环各 7 项通过，分别为 101 和 102 条断言。默认保活的静默断流用例在修复分支运行约 43.53 秒，检查原工作机只执行一次。
+
+默认 30 分钟保留期组在 `f8c167f` 实跑 1804041 ms。模拟 Grok 断开 900031 ms 后发出取消，恢复到原实例并确认取消耗时 2486 ms。模拟 DSH 达到保留上限后失去旧实例，观测 605 次尝试，下一次新输入的历史恢复耗时 400 ms，原工具实际执行一次。其余持续运行结果见[逐轮记录](reliability-progress.md)。
+
+## 中断、异常和测量局限
+
+| 组 | 观测 | 判定 |
+| --- | --- | --- |
+| base6h、quad6h、churn20b | 分别完成 623、1238、1260 次工具与结果验证后，1、2、2 路回放超过 5 秒。三组约在 16:27:51 同时失败 | 均中断。16:28:17 主机 1 分钟负载 7.88，CPU some、IO full 10 秒均值 38.49%、5.56%。时间相近不足以证明原因 |
+| lines4 | 同期第一项 Codex 运行 75379 ms 未通过，仍有一个临时目录条目。相同快照 lines4b 四项通过 | 保留首轮失败，单独标注复跑 |
+| nativebase6h、long18h | 182、92 次经核对后出现第三个 SSH 客户端。早期夹具缺少 SSH 角色记录 | 均中断，无法确认多出的连接用途 |
+| nativecap2h、manual18h | 分别核对 534 和 12 次，之后实例数不符。第二次有项目 SSH 2、状态助手 SSH 1 的快照 | 均中断。状态助手可能与工作负载重叠，不能将未核实的额外连接归为正常 |
+| probe5、churn20 | 分别完成 10、2 次后读取退出进程的 /proc 目录得到 EACCES | 采集器失败。现在区分僵尸和短暂退出，仅重新采集进程信息，不重试原工具。probe5b 后续 126/126 |
+| authslow、authhold | 人为延迟临时状态查询或其握手 2500 ms，均在 2 次核验后触发附加实例或 SSH 总数断言 | 定向负例，验证观测口径。标准即时审批组继续执行原断言。等待组另行计时并核对助手完成 |
+
+用于定位的短暂插桩另记录在进度文档。包括主动中止采集器、只观察退出时序和假设每轮必有一次新状态请求的探索。后一个假设不成立，初始化与首轮请求可能合并。等待组仍须核对初始化和首轮合计一至两次、后续每轮一次。没有把负例和探索性运行合入成功率。
+
+## 未验证与下一版本建议
+
+1. **跨主机隔离与真实故障。** 当前只能证明隔离身份及同机 OpenSSH 下的行为。下一轮优先安排两台实体工作机与独立中心机，交错审批、同名目录和受限 Shell，覆盖路由断流、系统重启和网络恢复。桥接的项目所有权检查无法代替按操作系统用户划分安全边界。
+2. **真实上游与平台。** 本轮未验证实际计费、云端长时间思考、OAuth 刷新及真实厂商限流，未重验 Grok 统一版 2.0.21。ARM64 尚需原生主机。已安装的 Linux Claude 启动器与本次重编译文件 SHA-256 不同。前者可运行，后者在本机写命名空间映射时报 EPERM，应在目标发行环境以相同二进制验收。
+3. **数据完整性。** 旧版缺少作用域或归属字段的历史仍有兼容读取路径，首次绑定前错误搬移的完整旧备份可能无法识别。下一版可提供只读检查与显式迁移。历史上传的长度检查不证明发送前内容完整，也无法识别等长但不同的两个版本。文件工具验证进程终止和限额短写，未做真实掉电或网络文件系统一致性测试。具名暂存路径遇到不可捕获的退出信号时可能残留文件。
+4. **退出与资源趋势。** 重放窗口和离线保留有界。进程组回收只覆盖核实的成员。单独创建会话、脱离组的第三方程序及不可中断内核等待仍需独立跟踪。长会话的 SDK 历史和文件索引可随使用增长。建议增加按后端、按组件的长期采样，观察服务升级后是否回落。后续仍需保留采样器自身的资源口径。
+5. **重连与审批。** 优先把项目实例和短时状态查询的角色统计纳入正常诊断。保留独立的总计、项目及辅助检查，同时记录重连尝试和等待确认阶段的时间。对高负载时的 5 秒失败继续做单机与低负载对照，不据当前样本延长产品超时或放宽授权。

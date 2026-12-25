@@ -2,6 +2,8 @@
 
 ## v0.3.5 发布后复核
 
+本轮结果分开记录在[四后端验证与压力报告](reliability-0.3.5.md)和[进度日志](reliability-progress.md)。
+
 从 `812d0c069f195bfc24bf43ad01069d947fab13d6` 建立 `codex/reliability-after-0.3.5`。和 `cli-v0.3.5` 标签相比，生产代码和锁文件相同，纳入其后的原生 ACP 启动器测试、CI 与记录修订。上一阶段的测量仅作为历史参考。
 
 | 优先级 | 检查路径 | 本轮验收 |

@@ -1,5 +1,7 @@
 # cli-remote 0.3.4 可靠性验证
 
+0.3.5 发布后在独立分支继续的调查、回归和测量见[新一轮报告](reliability-0.3.5.md)。下文保留 0.3.4 阶段的结果。
+
 2026-12-25，基线提交 `49748c2e8b5261d549eea3625265d2baec41c523`，含本次工作树修复。相关文档见[验收标准](reliability-plan.md)、[逐轮记录](reliability-progress.md)和[版本清单](../compatibility.json)。所有时间为 UTC。
 
 ## 本轮结论
