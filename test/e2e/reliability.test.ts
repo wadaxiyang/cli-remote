@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { interruptWriter } from "../sqlite-holder";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
@@ -268,6 +268,34 @@ for (const backend of ["grok", "dsh"] as const) {
       expect(existsSync(join(w.work, "executions"))).toBeFalse();
     } finally { w.online(); await lab.close(); }
   }, 15000);
+
+  test(backend + " an open ACP session cannot list a different worker after directory replacement", async () => {
+    const lab = await laboratory(real);
+    const a = lab.worker(0), b = lab.worker(1, a.work);
+    try {
+      const [one, two] = await Promise.all([a.open(backend, false), b.open(backend, false)]);
+      const params = { cwd: a.work, mcpServers: [] };
+      const [first, second] = await Promise.all([one.call("session/new", params), two.call("session/new", params)]);
+      const folder = (id: string) => {
+        const found = [...new Bun.Glob("cli-remote/" + backend + "/*/" + id + ".jsonl")
+          .scanSync({ cwd: a.env.XDG_STATE_HOME, absolute: true })];
+        expect(found).toHaveLength(1);
+        return join(found[0]!, "..");
+      };
+      const here = folder(first.sessionId), there = folder(second.sessionId);
+      const list = async () => (await one.call("session/list", { cwd: a.work })).sessions.map((s: any) => s.sessionId);
+      expect(await list()).toEqual([first.sessionId]);
+      const backup = join(lab.dir, "before-move");
+      renameSync(here, backup);
+      renameSync(there, here);
+      expect(await list()).toEqual([]);
+      await expect(prompt(one, second.sessionId)).rejects.toThrow("unknown");
+      await expect(prompt(one, first.sessionId)).rejects.toThrow("unknown");
+      renameSync(here, there);
+      renameSync(backup, here);
+      expect(await list()).toEqual([first.sessionId]);
+    } finally { await lab.close(); }
+  }, 20000);
 
   test(backend + " isolates identical project paths and concurrent approvals across workers during reconnect", async () => {
     const lab = await laboratory(real);

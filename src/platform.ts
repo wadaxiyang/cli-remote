@@ -104,10 +104,13 @@ export function workspaceProject(backend: Backend, dir: string, bound = false) {
 
 export function workspaceGuard(backend: Backend, dir: string, cwd: string) {
   const initial = lstatSync(dir, { bigint: true }), project = realpathSync(cwd);
+  const work = statSync(project, { bigint: true });
   return () => {
     try {
       const now = lstatSync(dir, { bigint: true });
-      return now.dev === initial.dev && now.ino === initial.ino && workspaceProject(backend, dir, true) === project;
+      const current = statSync(cwd, { bigint: true });
+      return now.dev === initial.dev && now.ino === initial.ino && current.dev === work.dev && current.ino === work.ino &&
+        realpathSync(cwd) === project && workspaceProject(backend, dir, true) === project;
     } catch { return false; }
   };
 }

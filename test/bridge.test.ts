@@ -1,6 +1,6 @@
 import { workerCodex } from "../src/compatibility";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -615,4 +615,50 @@ test("Codex legacy approval requests must identify a loaded conversation", () =>
     expect(remote.at(-1)).toEqual({ id: 7, result: { decision: "denied" } });
     expect(bridge.idle).toBeTrue();
   }
+});
+
+test("Codex cannot forward or index late item events under a loaded sibling or a later turn", () => {
+  const { register, sessions, send, receive, client } = setup();
+  register();
+  for (const threadId of ["one", "two"]) {
+    sessions.record(threadId, {});
+    send({ id: threadId, method: "thread/resume", params: { threadId } });
+    receive({ id: threadId, result: { thread: { id: threadId } } });
+  }
+  const turn = { id: "first" };
+  receive({ method: "turn/started", params: { threadId: "one", turn } });
+  receive({ method: "turn/completed", params: { threadId: "one", turn } });
+  receive({ method: "turn/started", params: { threadId: "one", turn: { id: "later" } } });
+  const count = client.length;
+  for (const threadId of ["one", "two"]) {
+    const params = { threadId, turnId: turn.id };
+    receive({ method: "item/agentMessage/delta", params: { ...params, delta: "late" } });
+    receive({ method: "item/completed", params: { ...params, item: { type: "agentMessage", id: "x", text: "late" } } });
+    expect(readFileSync(join(sessions.dir, threadId + ".jsonl"), "utf8")).toBe("{}\n");
+  }
+  receive({ method: "item/agentMessage/delta", params: { turnId: "missing", delta: "no owner" } });
+  expect(client).toHaveLength(count);
+  receive({ method: "item/completed", params: { threadId: "one", turnId: "later", item: { type: "agentMessage", id: "y", text: "current" } } });
+  expect(client).toHaveLength(count + 1);
+  expect(readFileSync(join(sessions.dir, "one.jsonl"), "utf8")).toContain("current");
+});
+
+test("a replaced Codex workspace cannot receive a pending approval or an input on the old connection", () => {
+  const { register, sessions, send, receive, remote, client, failures } = setup();
+  register();
+  const threadId = "thread";
+  sessions.record(threadId, {});
+  send({ id: 1, method: "thread/resume", params: { threadId } });
+  receive({ id: 1, result: { thread: { id: threadId } } });
+  receive({ id: 9, method: "item/commandExecution/requestApproval", params: { threadId } });
+  const approval = client.at(-1)!.id;
+  const other = new Sessions("codex", "center", dir, "other", dir);
+  other.record(threadId, {});
+  renameSync(sessions.dir, join(dir, "old"));
+  renameSync(other.dir, sessions.dir);
+  const before = remote.length;
+  send({ id: approval, result: { decision: "accept" } });
+  send({ id: 2, method: "turn/start", params: { threadId } });
+  expect(remote).toHaveLength(before);
+  expect(failures).toContain("Codex workspace changed");
 });

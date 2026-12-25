@@ -278,3 +278,24 @@ test("reject a wrong, symlinked or hard-linked project marker even at the expect
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("a client with an open workspace cannot follow a replaced project directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-replaced-project-"));
+  try {
+    const project = join(root, "work"), replacement = join(root, "other");
+    mkdirSync(project);
+    mkdirSync(replacement);
+    const sessions = new Sessions("grok", "center", project, "worker", root);
+    sessions.create("session", "accept-edits");
+    renameSync(project, join(root, "previous"));
+    symlinkSync(replacement, project);
+    expect(sessions.owns("session")).toBeFalse();
+    rmSync(project);
+    mkdirSync(project);
+    expect(sessions.owns("session")).toBeFalse();
+    expect(() => sessions.finish("session", "unsent", undefined)).toThrow();
+    rmSync(project, { recursive: true });
+    renameSync(join(root, "previous"), project);
+    expect(sessions.owns("session")).toBeTrue();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -215,7 +215,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         return answer;
       });
       remote.onNotification("session/update", async ({ params }) => {
-        if (live.get(params.sessionId)?.agent !== agent || params.update.sessionUpdate === "available_commands_update") return;
+        if (live.get(params.sessionId)?.agent !== agent || params.update.sessionUpdate === "available_commands_update" || !sessions.present()) return;
         const update = params.update;
         const s = live.get(params.sessionId)!;
         if (update.sessionUpdate === "tool_call_update" && (update.status === "completed" || update.status === "failed")) {
@@ -327,6 +327,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
     async function open(p: NewSessionRequest, restore?: string, replay = false, previous?: Session) {
       check(p);
       const verify = () => {
+        if (!sessions.present()) invalid(unknown);
         if (previous && (nodeId() !== worker || process.cwd() !== cwd)) invalid(unknown);
         if (restore !== undefined && (!sessions.owns(restore) || live.get(restore) !== previous)) invalid(unknown);
       };
@@ -462,6 +463,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
     });
     app.onRequest("session/list", ({ params }) => {
       check(params);
+      if (!sessions.present()) return { sessions: [] };
       return { sessions: summaries(backend, sessions.dir, cwd).map(({ backend: _, ...row }) => row) };
     });
     async function select(s: Session, value: unknown) {

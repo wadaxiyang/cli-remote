@@ -72,6 +72,7 @@ export class Bridge {
   }
 
   fromClient = (frame: Frame) => {
+    if (this.ready && !this.sessions.present()) return this.fail(new Error("Codex workspace changed"));
     const { method, id, params: p = {} } = frame;
     if (!method) {
       // A resolved or cancelled approval may still receive a late reply.
@@ -166,6 +167,7 @@ export class Bridge {
   };
 
   fromServer = (frame: Frame) => {
+    if (this.ready && !this.sessions.present()) return this.fail(new Error("Codex workspace changed"));
     const { id, method, params: p = {}, result } = frame;
     if (method && id != null && this.requests.delete(id))
       return this.fail(new Error("duplicate App Server request"));
@@ -267,7 +269,12 @@ export class Bridge {
     }
     const legacy = method === "applyPatchApproval" || method === "execCommandApproval";
     const threadId = legacy ? p.conversationId : p.threadId ?? p.thread?.id;
-    const owner = this.turns.get(p.turnId ?? p.turn?.id);
+    const turnId = p.turnId ?? p.turn?.id;
+    const owner = this.turns.get(turnId);
+    // Turn-scoped item notifications can arrive after completion or
+    // unsubscribe. Do not render or index them as part of a later turn.
+    if (id == null && method?.startsWith("item/") &&
+        (!this.active.has(threadId) || (turnId != null && owner !== threadId))) return;
     if (method && id != null && (legacy || method.startsWith("item/") || method === "mcpServer/elicitation/request")) {
       if (!this.active.has(threadId) || (legacy && p.threadId != null && p.threadId !== threadId))
         return this.remote({ id, error: { code: -32602, message: "unknown workspace thread" } });
