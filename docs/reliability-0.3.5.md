@@ -42,7 +42,7 @@
 | 守护进程并发启动、重载和控制连接 | 暂停专用 daemon 后启动竞争者，旧套接字被替换且回放探针从 1 行降至 0 行。核验监听归属、串行化启动、限制未完成握手的生存时间。关闭时仅删除自己创建的资源 | [进程归属](../test/daemon-ownership.test.ts) `6b8c88f` `07bfef2` |
 | relay、进程组与 daemon 崩溃 | 启动器提前退出，助手持有管道或忽略 TERM。按进程组、会话和内核启动时间核验后回收，等待关闭再重载。另在工作机产生副作用后终止专用 daemon，Claude 异常 EOF 后模型请求从 1 增至 5，副作用仍为 1 次。Linux 在取锁前注册父进程退出信号并再次核对 PID，复测请求和副作用均为 1 次 | [relay](../test/relay.test.ts)、[崩溃](../test/e2e/daemon-crash.test.ts)、[父进程](../test/claude/runtime.test.ts) `a12728a` `31da4a3` `c048dda` |
 
-单进程内存对照使用 `scripts/reliability-results.ts`，每 128 次调用后强制回收并用弱引用计数。RSS 受分配器和运行时影响。测试只把不应再存活的对象作为保留判断，服务树趋势另行计算。
+单进程内存对照使用 `scripts/reliability-results.ts`，每 128 次调用后强制回收并用弱引用计数。RSS 受分配器和运行时影响。测试只把不应再存活的对象作为保留判断，服务树趋势另行计算。在完整回归快照 `d8fc721` 上再次合成 4096 次读取，32 次采样均未保留已交付对象，RSS 在 70.3 到 80.0 MiB 之间，末次 77.9 MiB。同一快照的 8 进程并发创建测试再跑 500 轮，4000 次尝试全部通过。
 
 ## 复跑方法
 
@@ -58,7 +58,7 @@ run_isolated_reliability() {
 }
 
 run_isolated_reliability SOAK_WORKERS=8 SOAK_ROUNDS=500 bun --no-env-file scripts/reliability-state.ts
-run_isolated_reliability SOAK_ROUNDS=512 SOAK_RESULT_BYTES=131072 bun --no-env-file scripts/reliability-results.ts
+run_isolated_reliability SOAK_ROUNDS=4096 SOAK_RESULT_BYTES=131072 bun --no-env-file scripts/reliability-results.ts
 run_isolated_reliability SOAK_SECONDS=120 SOAK_WORKERS=2 SOAK_TURNS=1 SOAK_INTERVAL_MS=100 \
   bun --no-env-file scripts/reliability.ts >"$run_dir/mock.jsonl"
 run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=21600 SOAK_WORKERS=2 SOAK_TURNS=30 \
@@ -96,14 +96,25 @@ run_isolated_reliability bun --no-env-file scripts/reliability-report.ts "$run_d
 - 连续组 RSS 来自 Linux /proc，单位 KiB，进程树合计可能重复计算共享页。格式 5 将采样程序单列。采样按 PID 和内核启动时间识别已观察到的后代，僵尸单列。SSH 数是客户端进程数，没有对全机做连接清点。短命进程可能落在采样间隔内。文件、临时文件、数据库与回放字节分别计数。SQLite 已分配页面和历史文件可能保留。
 - 斜率单位 MiB/小时。区分全程、后半程、活动和会话释放后的样本。短跑斜率易受运行时预热影响。周期组的峰值字段单位为字节，其余时间默认毫秒。默认保留期组为 30 分钟，显式 60 分钟组只改临时 daemon 的配置。
 
-## 回归和长测进展
+## 回归与运行环境
 
-| 发布后基线 | 通过 | 断言 | 用时 | 测试进程最大 RSS |
+基线取 `812d0c0`，本轮完整回归取 `d8fc721`，两版使用相同锁文件，测试数量不同。下表时间和峰值 RSS 由 GNU time 记录，峰值不代表并发进程树合计。不同入口会覆盖部分相同用例，不累加为独立样本。
+
+| 快照与入口 | 通过 | 断言 | 用时 | 测试进程最大 RSS |
 | --- | ---: | ---: | ---: | ---: |
-| 模拟 SSH，原生 CLI 接本地模型及其他夹具 | 349 | 3682 | 335.74 s | 174796 KiB |
-| OpenSSH 回环，原生 CLI 接本地模型及其他夹具 | 353 | 3716 | 410.25 s | 164908 KiB |
+| 基线 `bun test`，模拟 SSH | 349 | 3682 | 335.74 s | 174796 KiB |
+| 基线 `CLI_REMOTE_TEST_SSH=1 bun test`，OpenSSH 回环 | 353 | 3716 | 410.26 s | 164908 KiB |
+| 修复后 `bun test`，模拟 SSH | 470 | 4415 | 348.94 s | 243676 KiB |
+| 修复后 `CLI_REMOTE_TEST_SSH=1 bun test`，OpenSSH 回环 | 477 | 4488 | 447.52 s | 223972 KiB |
+| 修复后 `bun run test:cc` | 166 | 1024 | 12.93 s | 150004 KiB |
+| 修复后 `bun run test:standalone`，Linux x64 独立版 | 30 | 1185 | 442.04 s | 422328 KiB |
 
-`812d0c0` 的冻结安装、依赖、协议、类型检查通过。Codex 位于临时目录时出现 PATH 别名提示。单独用 SDK 默认的 Claude 2.1.353 执行新增审批、崩溃和上传回归，模拟 SSH 与回环各 7 项通过，分别为 101 和 102 条断言。默认保活的静默断流用例在修复分支运行约 43.53 秒，检查原工作机只执行一次。
+- 两个快照的 `bun install --frozen-lockfile`、`bun run check:deps`、`bun scripts/check-protocols.ts` 和 `bun run typecheck` 通过。修复后全新安装 140 包，锁文件未变化。两适配器共用 ACP SDK 2.15.0。Codex 位于临时目录时出现 PATH 别名提示，工作机原生沙箱命令通过。Grok 和 DSH 的 `check-worker-acp` 均通过。`history-web` 在 Node.js 22 和 24 上分别通过 24/24。
+- 单独用 SDK 默认的 Claude 2.1.353 执行新增审批、崩溃和上传回归，模拟 SSH 与回环各 7 项通过，分别为 101 和 102 条断言。默认保活的双向静默断流用例在修复分支运行约 43.53 秒，12 条断言通过，检查原工作机只执行一次。
+- `e6e64d0` 和 `d8fc721` 的生产源码及补丁清单一致。在前者运行 `bun --no-env-file scripts/build.ts --all`。未签名 Linux x64 Lite（SHA-256 前缀 `32ccf2f1`）原生执行，版本 0.3.5，命令帮助与基线逐字节一致。ARM64（`99030d96`）只做交叉编译和 ELF 架构检查。后者的独立版回归在隔离环境用临时测试密钥校验安装、切换、拒绝损坏及回退。
+- 系统已有的 Linux Claude 启动器 `77104752` 通过专用脚本及隔离环境的 OpenSSH 回环集成检查（111 条断言）。本地重新编译的静态启动器 `82d88b76` 启动失败，写映射时返回 EPERM。未修改用户命名空间策略。该构建的运行验证仍受阻。
+
+## 离线和过期
 
 默认 30 分钟保留期组在 `f8c167f` 实跑 1804041 ms。模拟 Grok 断开 900031 ms 后发出取消，恢复到原实例并确认取消耗时 2486 ms。模拟 DSH 达到保留上限后失去旧实例，观测 605 次尝试，下一次新输入的历史恢复耗时 400 ms，原工具实际执行一次。其余持续运行结果见[逐轮记录](reliability-progress.md)。
 
