@@ -67,11 +67,39 @@ export function createLineParser(
   let bytes = 0, tailBuf: Buffer | undefined;
   let tailPos = 0, stopped = false, limit = maxBytes;
 
+  // Keep ordinary splits and large reads zero-copy. With a trickle of tiny
+  // reads the number of retained views must not grow by one per byte.
+  const blockSize = 4096;
+  let block: Buffer | undefined, used = 0;
+  const append = (chunk: Buffer, start: number, end: number) => {
+    if (block) {
+      const copied = chunk.copy(block, used, start, end);
+      used += copied;
+      start += copied;
+      if (used < blockSize) return;
+      parts.push(block);
+      block = undefined;
+      used = 0;
+    }
+    if (start === end) return;
+    if (parts.length < 8 || end - start >= blockSize) parts.push(chunk.subarray(start, end));
+    else {
+      block = Buffer.allocUnsafe(blockSize);
+      used = chunk.copy(block, 0, start, end);
+    }
+  };
+  const complete = () => {
+    if (block) parts.push(block.subarray(0, used));
+    block = undefined;
+    used = 0;
+    return stripCr(Buffer.concat(parts, bytes), 0, bytes);
+  };
+
   const stop = (): Buffer => {
     stopped = true;
     const rest = tailBuf ? tailBuf.subarray(tailPos) : Buffer.alloc(0);
-    parts.length = bytes = 0;
-    tailBuf = undefined;
+    parts.length = bytes = used = 0;
+    tailBuf = block = undefined;
     tailPos = 0;
     return rest;
   };
@@ -88,12 +116,9 @@ export function createLineParser(
           stop();
           return onError?.(new Error(`line exceeds ${limit} bytes`));
         }
-        if (nl < 0) {
-          if (span > 0) { parts.push(c.subarray(start)); bytes += span; }
-          break;
-        }
-        if (bytes && span) parts.push(c.subarray(start, end));
-        const line = bytes ? stripCr(Buffer.concat(parts, bytes + span), 0, bytes + span) : stripCr(c, start, end);
+        if ((nl < 0 || bytes) && span) { append(c, start, end); bytes += span; }
+        if (nl < 0) break;
+        const line = bytes ? complete() : stripCr(c, start, end);
         parts.length = bytes = 0;
         tailBuf = c;
         tailPos = start = nl + 1;
@@ -104,7 +129,7 @@ export function createLineParser(
     },
     flush() {
       if (stopped || !bytes) return;
-      const line = stripCr(Buffer.concat(parts, bytes), 0, bytes);
+      const line = complete();
       parts.length = bytes = 0;
       if (line) onLine(line);
     },

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
@@ -89,6 +89,28 @@ describe("readLine", () => {
 });
 
 describe("createLineParser", () => {
+  test("one-byte fragments do not accumulate one buffer per byte", () => {
+    const concat = Buffer.concat;
+    let maxParts = 0;
+    const hook = spyOn(Buffer, "concat").mockImplementation((list, length) => {
+      maxParts = Math.max(maxParts, list.length);
+      return concat(list, length);
+    });
+    const lines: string[] = [];
+    const expected = "界🙂".repeat(10000);
+    const bytes = Buffer.from(expected + "\r");
+    try {
+      const parser = createLineParser(line => lines.push(line), err => { throw err; }, bytes.length);
+      for (let i = 0; i < bytes.length; ++i) parser.push(bytes.subarray(i, i + 1));
+      parser.push("\n");
+      for (let i = 0; i < 64; ++i) parser.push("a");
+      parser.push(Buffer.from("b".repeat(20000)));
+      for (let i = 0; i < 9; ++i) parser.push("c");
+      parser.flush();
+    } finally { hook.mockRestore(); }
+    expect(lines).toEqual([expected, "a".repeat(64) + "b".repeat(20000) + "c".repeat(9)]);
+    expect(maxParts).toBeLessThan(64);
+  });
   test("reassembles multi-byte UTF-8 across chunks, handles CRLF, and emits multiple lines per chunk", () => {
     const lines: string[] = [];
     const parser = createLineParser((line) => lines.push(line));
