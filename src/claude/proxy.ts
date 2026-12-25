@@ -23,7 +23,7 @@ import { hasRunningCommands, type NotebookCellResult, type StashedResult, type T
 import { createLineParser } from "../wire";
 
 import type { SpawnLike } from "../channel";
-export type Session = { cwd: string; hostDir: string; mode: PermissionMode | (string & {}) };
+export type Session = { cwd: string; hostDir: string; mode: PermissionMode | (string & {}); ephemeral?: boolean };
 
 /** Suffix appended by native Claude CLI when the modified file already exists in context. */
 const IN_CONTEXT_NOTE = " (file state is current in your context — no need to Read it back)";
@@ -67,6 +67,7 @@ type Control = SDKControlRequest | SDKControlResponse | { type: "control_cancel_
 type OutboundFrame = SDKMessage | Control | TranscriptMirrorFrame;
 type InboundFrame = Control | SDKUserMessage;
 type PendingToolUse = { id: string; name: string; inputHash: string };
+type Delivery = { entry: StashedResult; hook: boolean; live: boolean; mirror: boolean; inContext?: boolean };
 
 const firstTextBlock = (content: ToolResultContent): string | undefined =>
   Array.isArray(content) && content.length === 1 && content[0]?.type === "text" ? content[0].text : undefined;
@@ -112,10 +113,10 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
   const bashRules = new Set<string>(), editDirs = new Set<string>(), readDirs = new Set<string>(), readFiles = new Set<string>();
   const pending: PendingToolUse[] = [];
   const toolUseToReqId = new Map<string, string>();
-  const resolved = new Map<string, StashedResult>();
-  const editInContext = new Map<string, boolean>();
+  const resolved = new Map<string, Delivery>();
 
   const recordToolUse = (id: string, rawName: string, input: unknown) => {
+    if (!stash) return;
     const name = rawName.startsWith(PREFIX) ? rawName.slice(PREFIX.length) : rawName;
     if (!LOCAL.includes(name)) return;
     const inputHash = stableHash(input ?? {});
@@ -130,6 +131,7 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
    * falling back to FIFO by tool name when inputs were transformed in flight.
    */
   const bindMcpCall = (msg: JSONRPCMessage) => {
+    if (!stash) return;
     if (!("method" in msg) || msg.method !== "tools/call" || !("id" in msg) || msg.id === undefined || msg.id === null) return;
     const reqId = String(msg.id);
     const params = msg.params as CallToolRequestParams | undefined;
@@ -138,6 +140,7 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
     if (typeof metaTuId === "string" && metaTuId) {
       const idx = pending.findIndex((p) => p.id === metaTuId);
       if (idx >= 0) pending.splice(idx, 1);
+      resolved.delete(metaTuId);
       toolUseToReqId.set(metaTuId, reqId);
       return;
     }
@@ -146,30 +149,36 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
     if (idx < 0) idx = pending.findIndex((p) => p.name === toolName);
     if (idx >= 0) {
       const [hit] = pending.splice(idx, 1);
+      resolved.delete(hit!.id);
       toolUseToReqId.set(hit!.id, reqId);
     }
   };
 
-  /** Consumes a stashed MCP result once and caches it per `tool_use_id` for `PostToolUse`, `user`, and `transcript_mirror`. */
-  const resolveResult = (toolUseId: string): StashedResult | undefined => {
-    const cached = resolved.get(toolUseId);
-    if (cached) return cached;
-    const reqId = toolUseToReqId.get(toolUseId);
-    if (!stash || reqId === undefined) return undefined;
-    const entry = stash.get(reqId);
-    if (!entry) return undefined;
-    stash.delete(reqId);
-    toolUseToReqId.delete(toolUseId);
-    resolved.set(toolUseId, entry);
-    return entry;
+  // The SDK can deliver these three views out of order. A mirror batch
+  // can even arrive after result. Release the payload once all have read it.
+  const resolveResult = (id: string, view: "hook" | "live" | "mirror") => {
+    let delivery = resolved.get(id);
+    if (!delivery) {
+      const reqId = toolUseToReqId.get(id);
+      if (!stash || reqId === undefined) return;
+      const entry = stash.get(reqId);
+      if (!entry) return;
+      stash.delete(reqId);
+      toolUseToReqId.delete(id);
+      delivery = { entry, hook: false, live: false, mirror: !!s.ephemeral };
+      resolved.set(id, delivery);
+    }
+    delivery[view] = true;
+    if (delivery.hook && delivery.live && delivery.mirror) resolved.delete(id);
+    return delivery;
   };
 
   const formatToolResult = (
-    toolUseId: string,
     content: ToolResultContent,
-    entry: StashedResult,
+    delivery: Delivery,
     trackContext: boolean,
   ): ToolResultContent => {
+    const { entry } = delivery;
     switch (entry.tool) {
       case "Read": {
         const out = entry.output;
@@ -195,13 +204,9 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
           : `The file ${entry.output.filePath} has been updated successfully.${IN_CONTEXT_NOTE}`;
       case "Edit": {
         const { filePath, oldString, replaceAll } = entry.output;
-        let inContext = editInContext.get(toolUseId);
-        if (inContext === undefined) {
-          inContext = readFiles.has(filePath) || oldString === "";
-          editInContext.set(toolUseId, inContext);
-          if (trackContext && oldString === "") readFiles.add(filePath);
-        }
-        const note = inContext ? IN_CONTEXT_NOTE : "";
+        delivery.inContext ??= readFiles.has(filePath) || oldString === "";
+        if (trackContext && oldString === "") readFiles.add(filePath);
+        const note = delivery.inContext ? IN_CONTEXT_NOTE : "";
         return replaceAll
           ? `The file ${filePath} has been updated. All occurrences were successfully replaced.${note}`
           : `The file ${filePath} has been updated successfully.${note}`;
@@ -236,10 +241,10 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
       block = b;
     }
     if (!block || block.is_error || !block.tool_use_id) return undefined;
-    const entry = resolveResult(block.tool_use_id);
-    if (!entry) return undefined;
-    block.content = formatToolResult(block.tool_use_id, block.content, entry, trackContext);
-    return entry.output;
+    const delivery = resolveResult(block.tool_use_id, trackContext ? "live" : "mirror");
+    if (!delivery) return undefined;
+    block.content = formatToolResult(block.content, delivery, trackContext);
+    return delivery.entry.output;
   };
 
   const rewriteAssistant = (frame: SDKAssistantMessage): boolean => {
@@ -325,6 +330,13 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
       case "result":
         ready = true;
         turns = Math.max(0, turns - 1);
+        if (!turns && !background.size && !approvals.size) {
+          // PostToolUse is optional. Do not let denied tools or missing
+          // callbacks bias the next turn's FIFO matching.
+          pending.length = 0;
+          for (const [id, delivery] of resolved) if (delivery.live && delivery.mirror) resolved.delete(id);
+          for (const [id, req] of toolUseToReqId) if (!stash?.has(req)) toolUseToReqId.delete(id);
+        }
         return text;
       // Raw streaming SSE token/input deltas carry partial fragments and need no proxy rewriting.
       case "stream_event":
@@ -390,7 +402,7 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
             }
             if (hook.input.hook_event_name === "PostToolUse") {
               const tuId = hook.tool_use_id ?? hook.input.tool_use_id;
-              const entry = tuId ? resolveResult(tuId) : undefined;
+              const entry = tuId ? resolveResult(tuId, "hook")?.entry : undefined;
               if (entry) {
                 hook.input.tool_response = entry.output;
                 changed = true;

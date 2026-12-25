@@ -229,7 +229,7 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
       (e): e is [string, string] => e[1] !== undefined && process.env[e[0]] !== e[1] && e[0] !== "CLAUDE_CONFIG_DIR",
     ));
     const base = [...rsh(), "-T", host];
-    const { writer, resume } = sessionArgs(options.args);
+    const { writer, resume, ephemeral } = sessionArgs(options.args);
     const transcript = resume ? localTranscript(resume, cwd) : undefined;
     if (resume && !transcript) throw new Error("unknown Claude session or wrong project directory");
     const claude = bindingFor(cwd);
@@ -240,7 +240,7 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
       if (!upload.success) throw new Error("Claude transcript upload failed. Check center identity and SSH");
     }
     const remoteDir = claude ? scopeDir(claude, process.env.CLI_REMOTE_CENTER_ID!) : hostDir(cwd);
-    const mergedEnv = { ...added, ...env }, session = { cwd, hostDir: remoteDir, mode: argument(options.args, "--permission-mode") ?? "default" };
+    const mergedEnv = { ...added, ...env }, session = { cwd, hostDir: remoteDir, ephemeral, mode: argument(options.args, "--permission-mode") ?? "default" };
     if (useDaemon) {
       if (writer) {
         const worker = nodeId(), project = realpathSync(cwd);
