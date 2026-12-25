@@ -1,7 +1,8 @@
+import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { owner, recoveryRequest } from "./codex/recovery";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import pkg from "../package.json";
@@ -109,18 +110,53 @@ export function startDaemon(dir = daemonDir()): void {
 export const waitDaemon = (dir = daemonDir(), timeoutMs = 5000): Promise<unknown> =>
   poll(() => ask({ version: true }, dir, 300), timeoutMs, "daemon did not become ready");
 
-async function bindSocket(server: Server, sockPath: string, dir: string): Promise<boolean> {
-  for (let retried = false; ; retried = true) {
+function stateFile(path: string) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error("invalid daemon state file");
+  return path;
+}
+
+async function bindSocket(server: Server, sockPath: string, dir: string): Promise<Database | undefined> {
+  // Serialize stale socket removal. Two starters must not both unlink a
+  // path observed before the other one bound it. Never open the replay DB
+  // until we own the endpoint. Keep the reservation until the DB is closed,
+  // even if a cleanup tool removes the live socket path.
+  let bound = false;
+  const lock = new Database(stateFile(join(dir, ".daemon-start.lock")));
+  try {
+    try { lock.exec("BEGIN IMMEDIATE"); }
+    catch (e) {
+      if ((e as { code?: string }).code === "SQLITE_BUSY") return;
+      throw e;
+    }
+    const old = lstatSync(sockPath, { bigint: true, throwIfNoEntry: false });
+    if (old) {
+      if (!old.isSocket()) throw new Error("invalid daemon socket path");
+      // A busy, starting or suspended daemon can take arbitrarily long to
+      // answer a version query. A successful connect already proves ownership.
+      try {
+        const existing = await dial(sockPath);
+        existing.destroy();
+        return;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== "ECONNREFUSED" && code !== "ENOENT") throw e;
+      }
+      const current = lstatSync(sockPath, { bigint: true, throwIfNoEntry: false });
+      if (current) {
+        if (!current.isSocket() || current.dev !== old.dev || current.ino !== old.ino) return;
+        unlinkSync(sockPath);
+      }
+    }
     try {
       await new Promise<void>((res, rej) => server.once("listening", res).once("error", rej).listen(sockPath));
-      return true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
-      if (await ask({ version: true }, dir, 1000).then(() => true, () => false)) return false;
-      if (retried) throw err;
-      try { unlinkSync(sockPath); } catch {}
+      bound = true;
+      return lock;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EADDRINUSE") return;
+      throw e;
     } finally { server.removeAllListeners("listening").removeAllListeners("error"); }
-  }
+  } finally { if (!bound) lock.close(); }
 }
 
 const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
@@ -152,14 +188,25 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
   const sockPath = join(dir, "daemon.sock"), pidPath = join(dir, "daemon.pid");
   const cap = envNum("CLI_REMOTE_SPOOL_BYTES", DEFAULT_SPOOL_BYTES);
   const lingerMs = envNum("CLI_REMOTE_LINGER_MS", 30 * 60 * 1000);
-  const server = createServer({ allowHalfOpen: true });
-  if (!(await bindSocket(server, sockPath, dir))) return;
+  // Incoming connections can arrive while the runtime and spool initialize.
+  // Leave them unread until the parser and all dependencies are ready.
+  const ready = Promise.withResolvers<void>();
+  const server = createServer({ allowHalfOpen: true }, socket => {
+    socket.on("error", () => {});
+    void ready.promise.then(() => { if (!socket.destroyed) accept(socket); });
+  });
+  stateFile(pidPath);
+  const database = stateFile(join(dir, "daemon.db"));
+  for (const suffix of ["-journal", "-wal", "-shm"]) stateFile(database + suffix);
+  const ownership = await bindSocket(server, sockPath, dir);
+  if (!ownership) return;
   chmodSync(sockPath, 0o600);
-  writeFileSync(pidPath, String(process.pid));
+  const endpoint = lstatSync(sockPath, { bigint: true });
+  writeFileSync(stateFile(pidPath), String(process.pid));
   logEvent("daemon", "started");
 
   const { openSpool } = await import("./spool");
-  const spool = openSpool(join(dir, "daemon.db")), instances = new Map<string, Instance>();
+  const spool = openSpool(database), instances = new Map<string, Instance>();
   const { buildId, syncStartupLauncher } = await import("./distribution/release");
   const ccRuntime = await initializeRuntime(syncStartupLauncher);
   const info = { version: pkg.version, protocol: PROTOCOL, pid: process.pid, buildId };
@@ -376,17 +423,25 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
     catalog.stop();
     for (const inst of [...instances.values()]) stopInstance(inst);
     clearTimeout(cleanup);
-    server.close();
     try { spool.close(); } catch {}
-    try { if (readFileSync(pidPath, "utf8").trim() === String(process.pid)) { unlinkSync(pidPath); unlinkSync(sockPath); } } catch {}
+    try {
+      if (readFileSync(stateFile(pidPath), "utf8").trim() === String(process.pid)) unlinkSync(pidPath);
+    } catch {}
+    try {
+      const current = lstatSync(sockPath, { bigint: true, throwIfNoEntry: false });
+      if (current?.isSocket() && current.dev === endpoint.dev && current.ino === endpoint.ino) {
+        server.close();
+        unlinkSync(sockPath);
+      } else server.unref();
+    } catch {}
+    ownership.close();
     if (!closing) process.exit(0);
     // Let outstanding SIGKILL deadlines fire and reap the children. Inherited
     // pipe descriptors in a grandchild must not prevent shutdown forever.
     setTimeout(() => process.exit(0), SHUTDOWN_MS);
   };
 
-  server.on("connection", (socket) => {
-    socket.on("error", () => {});
+  function accept(socket: Socket) {
     let attached: Instance | undefined;
     let probeTimer: ReturnType<typeof setInterval> | undefined;
     let probe = 0, answered = 0;
@@ -737,7 +792,8 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
       if (attached) socket.end();
       else if (!querying) socket.destroy();
     });
-  });
+  }
+  ready.resolve();
 
   process.on("SIGHUP", () => {}).on("SIGTERM", shutdown).on("SIGINT", shutdown);
   await new Promise<void>(() => {});
