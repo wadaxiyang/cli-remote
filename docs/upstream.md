@@ -147,6 +147,14 @@ Claude Code 验证基线从 2.1.347 前移到 [2.1.348](https://github.com/anthr
 
 `update` 由启动器执行。核对 [v0.2.0](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.0/release.json) 和 [v0.2.1](https://github.com/wadaxiyang/cli-remote/releases/download/v0.2.1/release.json) 清单的 Ed25519 签名和版本后，将 Linux x64、ARM64 的未压缩摘要加入旧启动器清单。这两个版本均可传递签名清单。Linux x64 使用临时签名构建验证直接命令、管理首页、管道和缓存命中，另以 OpenSSH 回环验证同步和 Paseo 逐行输出。ARM64 仅交叉编译。
 
+### Paseo 0.22.0 与 Codex 会话恢复
+
+核对 `@getpaseo/server@0.22.0` 的 `plugin-provider.js`、`session.js` 与插件锁定的客户端 SDK。插件会话的持久化句柄由 `plugin:` 和版本化数据组成。工作机只读取版本 1 的 `data.sessionId`，若元数据也保存了会话 ID，两者必须一致。目录来自工作区 API，并与 Agent 的工作目录比较。升级 SDK 时重新核对这两个来源和配置变更后的启动参数。
+
+`refresh()` 读取快照，`reload()` 可能中断活跃轮次。插件在操作前和恢复前校验工作区、会话、后端与启动设置，检查正在打开的 Provider、轮次、后台任务和待审批请求。SDK 没有提供按快照版本执行的原子重载，最后一次读取与重载之间仍有竞争窗口。中心机的释放操作独立校验实例身份与断开状态，拒绝已重连的旧确认。
+
+插件测试使用模拟 Paseo 快照、临时 CLI 进程和真实 SDK。真实 Codex CLI 配合模拟模型在模拟 SSH、OpenSSH 回环下验证断线、手动释放、恢复历史和不重放输入。尚未验证真实双机与 Paseo 图形界面。
+
 ### Paseo 0.22.0 会话指令
 
 [Paseo Provider](https://github.com/getpaseo/paseo/blob/v0.22.0/packages/server/src/server/agent/plugin-provider.ts#L2354-L2358) 将预设、Daemon 和其他插件的追加指令合并为 `systemPrompt`。[SDK 的 ACP 启动流程](https://github.com/getpaseo/paseo/blob/v0.22.0/packages/plugin/src/server/acp-internal/connection.ts) 将其交给 `sessionOpen`，新建和恢复请求只携带转换器返回的扩展元数据。普通会话协商 `_meta.cliRemoteAppendPrompt` 后按会话转交。上游直接传递 ACP `systemPrompt` 后应复核并移除重复转换。编排会话已将合并指令写入角色策略。

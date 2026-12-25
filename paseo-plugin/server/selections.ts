@@ -14,7 +14,7 @@ export function selections() {
   const notify = (id: string) => listeners.forEach(listener => listener(id));
   return {
     workspaces: () => [...new Set([...opened].map(o => o.workspace))],
-    owns: (row: Link) => [...opened].some(o => o.workspace === row.workspaceId &&
+    owns: (row: Pick<Link, "workspaceId" | "agentId" | "backend">) => [...opened].some(o => o.workspace === row.workspaceId &&
       o.agent === row.agentId && o.backend === row.backend),
     watch(rows: Link[], change: () => void) {
       const keys = rows.map(row => key(row.backend, row.workspaceId, row.agentId));

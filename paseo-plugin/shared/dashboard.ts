@@ -76,3 +76,20 @@ export const work = defineSubscription({
   event: z.object({ stage: z.string(), report: reportSchema.optional(), backend: backend.optional(),
     done: z.boolean().optional(), ok: z.boolean().optional() }),
 });
+
+const target = { workspaceId: workspace, agentId: workspace };
+const activity = z.enum(["idle", "running", "approval"]);
+export const recovery = defineRpc({
+  name: "codex.recovery",
+  input: z.discriminatedUnion("action", [
+    z.object({ ...target, action: z.literal("inspect") }).strict(),
+    z.object({ ...target, action: z.literal("retry"), token: z.uuidv4() }).strict(),
+    z.object({ ...target, action: z.literal("release"), token: z.uuidv4() }).strict(),
+  ]),
+  output: z.object({
+    state: z.enum(["untracked", "connected", "shared", "absent", "detached", "released", "reopened", "busy", "changed"]),
+    activity: activity.optional(), elapsedMs: z.number().nonnegative().optional(),
+    remainingMs: z.number().nonnegative().optional(), token: z.uuidv4().optional(),
+    validMs: z.number().nonnegative().optional(),
+  }).strict(),
+});
