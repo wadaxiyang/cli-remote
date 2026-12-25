@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { target } from "../../src/distribution/files";
+import { codexPackage } from "../../src/distribution/runtime";
+import { binary } from "./client";
 import { nativeModels } from "./native-models";
 import { laboratory } from "./reliability";
 import { until } from "./transport";
@@ -15,7 +18,15 @@ test(backend + " daemon death cannot continue an unobserved model turn or repeat
   let reads: ReturnType<typeof import("./read-counter").readCounter> | undefined;
   try {
     models = nativeModels(lab.center);
-    if (backend === "codex") reads = (await import("./read-counter")).readCounter(path);
+    if (backend === "codex") {
+      const archive = process.env.CLI_REMOTE_TEST_ARCHIVE;
+      if (binary && archive) {
+        const cache = join(lab.center, ".cli-remote/packages");
+        mkdirSync(cache, { recursive: true });
+        copyFileSync(archive, join(cache, codexPackage(target()).name));
+      }
+      reads = (await import("./read-counter")).readCounter(path);
+    }
     const marker = crypto.randomUUID();
     writeFileSync(path, marker);
     const peer = await w.open(backend, backend === "cc");
