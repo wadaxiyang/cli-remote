@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createLineParser } from "../src/wire";
+import { pressure } from "./reliability-proc";
 
 const rounds = Number(process.env.SOAK_ROUNDS ?? 1);
 const period = Number(process.env.SOAK_PERIOD_SECONDS ?? 0);
@@ -48,7 +49,8 @@ async function exercise(file: string, pattern: string) {
       const count = /^\s*(\d+) expect\(\) calls/.exec(line);
       if (count) checks = Number(count[1]);
       // Classify diagnostics without retaining output, paths or protocol data.
-      if (line.startsWith("error: timeout:") || line.startsWith("error: Test timed out")) failure ??= "timeout";
+      if (line.startsWith("error: timeout:") || line.startsWith("error: Test timed out") ||
+          /^\s*\^ this test timed out after \d+ms\.$/.test(line)) failure ??= "timeout";
       if (line.startsWith("error: bad exit:")) failure ??= "client exit";
       if (line.startsWith("error: expect(")) failure ??= "assertion";
       const frame = location.exec(line);
@@ -60,7 +62,7 @@ async function exercise(file: string, pattern: string) {
     const remaining = readdirSync(tmp).length;
     const ok = !code && pass === 1 && checks > 0 && remaining === 0;
     emit("case", { round, backend, ok, checks, elapsedMs: ms() - began, remaining, maxRss: child.resourceUsage()?.maxRSS,
-      ...(!ok && { code, failure: failure ?? "fixture failed", failureLine }) });
+      ...(!ok && { code, failure: failure ?? "fixture failed", failureLine, ...pressure() }) });
     if (!ok) throw Error();
     passed++;
   } finally { rmSync(home, { recursive: true, force: true }); }

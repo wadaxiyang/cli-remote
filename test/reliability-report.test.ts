@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readProcessTree, resources } from "../scripts/reliability-proc";
+import { pressure, readProcessTree, resources } from "../scripts/reliability-proc";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -139,6 +139,19 @@ test("soak reports require a complete, ordered run with every lane and resource 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("failure diagnostics keep only host counters, even without PSI", () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-host-"));
+  try {
+    writeFileSync(join(root, "loadavg"), "3.50 2.00 1.00 1/2 12345\n");
+    writeFileSync(join(root, "meminfo"), "MemFree: 1 kB\nMemAvailable:  2048 kB\n");
+    expect(JSON.parse(JSON.stringify(pressure(root)))).toEqual({ load1: 3.5, availableKiB: 2048 });
+    mkdirSync(join(root, "pressure"));
+    writeFileSync(join(root, "pressure/io"), "some avg10=7.1 avg60=2.0\nfull avg10=4.0 avg60=1.0\n");
+    writeFileSync(join(root, "pressure/cpu"), "some avg10=2.5 avg60=1.0\n");
+    expect(pressure(root)).toEqual({ load1: 3.5, availableKiB: 2048, cpuSome10: 2.5, ioSome10: 7.1, ioFull10: 4 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("unreaped descendants count as zombies without sampling released resources", () => {
   const root = mkdtempSync(join(tmpdir(), "cr-proc-"));
   const seen = new Map<number, string>();
@@ -146,7 +159,7 @@ test("unreaped descendants count as zombies without sampling released resources"
   function task(pid: number, state: string, born: number, children = "") {
     const dir = join(root, String(pid));
     mkdirSync(join(dir, "task/main"), { recursive: true });
-    writeFileSync(join(dir, "stat"), pid + " (task) " + state + " " + "0 ".repeat(18) + born + " 0");
+    writeFileSync(join(dir, "stat"), pid + " (ssh) " + state + " " + "0 ".repeat(18) + born + " 0");
     writeFileSync(join(dir, "task/main/children"), children);
     writeFileSync(join(dir, "status"), "VmRSS: 42 kB\n");
     mkdirSync(join(dir, "fd"), { recursive: true });
@@ -157,6 +170,11 @@ test("unreaped descendants count as zombies without sampling released resources"
     task(child, "S", 2, String(dead));
     task(dead, "Z", 3);
     expect(resources(child, seen, root)).toMatchObject({ children: 2, orphans: 0, zombies: 1, rss: 42, fds: 1 });
+    for (const role of ["helper", "worker", undefined] as const) {
+      expect(resources(child, seen, root, () => role)).toMatchObject({
+        ssh: 1, sshWorker: Number(role === "worker"), sshHelper: Number(role === "helper"),
+      });
+    }
     task(child, "S", 2);
     expect(resources(child, seen, root)).toMatchObject({ children: 2, orphans: 1, zombies: 1 });
     task(dead, "S", 4);

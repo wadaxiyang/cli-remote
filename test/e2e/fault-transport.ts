@@ -21,10 +21,22 @@ const projectOnly = attach && existsSync(file("project-only"));
 let project = !projectOnly;
 const child = spawn(command!, args, { stdio: [split || cursors || projectOnly ? "pipe" : "inherit", handshake || cursors ? "pipe" : "inherit", "inherit"] });
 if (attach) writeFileSync(file("attach.pid"), String(child.pid));
+// Only the soak creates this directory. Empty files let its process sampler
+// distinguish a live helper from a second project tunnel without argv or data.
+let marker: string | undefined;
+function role(name: "worker" | "helper") {
+  if (!child.pid || !existsSync(file("ssh-roles"))) return;
+  marker = file("ssh-roles/" + child.pid + "." + name);
+  writeFileSync(marker, "");
+}
+if (attach && !projectOnly) role("worker");
 const stop = () => child.kill("SIGTERM");
 process.once("SIGTERM", stop);
 child.once("error", () => process.exit(255));
-child.once("exit", code => process.exit(code ?? 255));
+child.once("exit", code => {
+  if (marker) rmSync(marker, { force: true });
+  process.exit(code ?? 255);
+});
 if (projectOnly) {
   // The auth helper uses the same SSH command but never registers a
   // worker. Select the project from the first envelope, without persisting
@@ -35,6 +47,7 @@ if (projectOnly) {
     try {
       const hello = JSON.parse(line);
       project = hello.type === "hello" && typeof hello.worker?.id === "string";
+      if (hello.type === "hello") role(project ? "worker" : "helper");
     } catch { /* Let the daemon reject an invalid header. */ }
     child.stdin!.write(line + "\n");
     if (rest.length) child.stdin!.write(rest);

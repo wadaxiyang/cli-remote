@@ -1,13 +1,13 @@
 // Linux-only soak. Emit aggregate JSONL on stdout, never raw ACP/SSH traffic.
 import { Database } from "bun:sqlite";
-import { existsSync, lstatSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delayMs } from "node:timers/promises";
 import { DEFAULT_SPOOL_BYTES } from "../src/wire";
 import { laboratory } from "../test/e2e/reliability";
 import { nativeModels } from "../test/e2e/native-models";
 import { until } from "../test/e2e/transport";
-import { readProcessTree, resources } from "./reliability-proc";
+import { pressure, readProcessTree, resources } from "./reliability-proc";
 
 function option(name: string, fallback: number, max: number) {
   const n = Number(process.env["SOAK_" + name] ?? fallback);
@@ -96,8 +96,15 @@ async function run() {
   const counts = () => ({ opened, completed, cuts, recovered, executions, cycles });
   let procRetries = 0;
   const seen = new Map<number, string>();
+  const monitors: string[] = [];
+  const role = (pid: number) => {
+    for (const path of monitors) {
+      if (existsSync(join(path, pid + ".worker"))) return "worker";
+      if (existsSync(join(path, pid + ".helper"))) return "helper";
+    }
+  };
   const tree = async (pid: number) => {
-    const state = await readProcessTree(() => resources(pid, seen), () => procRetries++);
+    const state = await readProcessTree(() => resources(pid, seen, "/proc", role), () => procRetries++);
     check(state.daemonRss && state.daemonFds, "daemon sample missing");
     return state;
   };
@@ -122,6 +129,11 @@ async function run() {
     const baseline = await sample("baseline");
     const lanes = Array.from({ length: workers }, (_, index) => {
       const lane = lab.worker(index);
+      if (real) {
+        const path = join(lane.home, "ssh-roles");
+        mkdirSync(path);
+        monitors.push(path);
+      }
       const file = join(lane.work, "executions");
       writeFileSync(file, "");
       const counter = join(lane.home, "attempts");
@@ -273,6 +285,16 @@ async function run() {
       finally { db.close(); }
     } while (!stopping && elapsed() < duration * 1000);
     check(!stopping && cuts === recovered && completed === executions, "incomplete run");
+  } catch (error) {
+    const host = pressure();
+    let treeAtFailure, freeBytes;
+    try {
+      const { bavail, bsize } = statfsSync(lab.dir);
+      freeBytes = bavail * bsize;
+      if (daemon) treeAtFailure = resources(daemon, seen, "/proc", role);
+    } catch { /* Preserve the original failure even during process teardown. */ }
+    console.error(JSON.stringify({ event: "environment", ms: elapsed(), ...host, freeBytes, procRetries, ...treeAtFailure }));
+    throw error;
   } finally {
     try { await lab.close(); }
     finally { reads?.close(); models?.close(); }
