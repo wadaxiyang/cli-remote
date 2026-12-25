@@ -297,6 +297,37 @@ for (const backend of ["grok", "dsh"] as const) {
     } finally { await lab.close(); }
   }, 20000);
 
+  for (const when of ["restore", "reply"]) test(backend + " loses session ownership during " + when, async () => {
+    const lab = await laboratory(real);
+    const w = lab.worker(0), hold = join(lab.center, "hold-" + when);
+    try {
+      const peer = await w.open(backend, true);
+      const params = { cwd: w.work, mcpServers: [] };
+      const { sessionId } = await peer.call("session/new", params);
+      const [file] = new Bun.Glob("cli-remote/" + backend + "/*/" + sessionId + ".jsonl")
+        .scanSync({ cwd: w.env.XDG_STATE_HOME, absolute: true });
+      const restoring = when === "restore";
+      if (restoring) {
+        await peer.close();
+        writeFileSync(join(lab.center, "recovery"), "");
+      } else writeFileSync(join(w.work, "marker"), "private reply");
+      const active = restoring ? await w.open(backend, false) : peer;
+      writeFileSync(hold, "");
+      const result = restoring ? active.call("session/load", { ...params, sessionId }) : prompt(active, sessionId);
+      void result.catch(() => {});
+      await until("upstream response withheld", () => existsSync(hold + ".ready"));
+      renameSync(file!, file + ".saved");
+      rmSync(hold);
+      await expect(result).rejects.toThrow(restoring ? "unknown" : "not resent");
+      expect(active.messages).toEqual([]);
+      expect(existsSync(file!)).toBeFalse();
+      if (!restoring) expect(readFileSync(join(w.work, "executions"), "utf8")).toBe(w.work + "\n");
+    } finally {
+      rmSync(hold, { force: true });
+      await lab.close();
+    }
+  }, 15000);
+
   test(backend + " isolates identical project paths and concurrent approvals across workers during reconnect", async () => {
     const lab = await laboratory(real);
     const a = lab.worker(0), b = lab.worker(1, a.work);

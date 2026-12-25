@@ -81,6 +81,7 @@ export class Bridge {
       for (const [serverId, request] of this.requests) {
         if (request.adapterId !== id) continue;
         this.requests.delete(serverId);
+        if (request.threadId && !this.sessions.owns(request.threadId)) return this.fail(new Error("Codex workspace changed"));
         return this.remote({ ...frame, id: serverId });
       }
       return;
@@ -105,7 +106,8 @@ export class Bridge {
       return reject("wrong workspace");
     if ((method === "thread/start" || method === "thread/resume") && (p.path || p.history || p.ephemeral))
       return reject("unsupported thread source");
-    if (p.threadId && !this.active.has(p.threadId) && !this.sessions.owns(p.threadId)) {
+    if (p.threadId && !this.sessions.owns(p.threadId)) {
+      if (this.active.has(p.threadId)) return this.fail(new Error("Codex workspace changed"));
       if (method === "thread/resume" && id != null && typeof p.threadId === "string") {
         let commit;
         try { commit = legacyThread(this.sessions, p.threadId); }
@@ -237,7 +239,7 @@ export class Bridge {
         result.data = result.data.filter((thread: { id: string }) => this.sessions.owns(thread.id));
       }
       if (result && action === "thread/loaded/list")
-        result.data = result.data.filter((threadId: string) => this.active.has(threadId));
+        result.data = result.data.filter((threadId: string) => this.active.has(threadId) && this.sessions.owns(threadId));
       if (result && action === "thread/read" && (!request?.threadId || result.thread?.id !== request.threadId ||
           !this.sessions.owns(request.threadId)))
         return this.client({ id, error: { code: -32602, message: "unknown workspace thread" } });
@@ -269,6 +271,7 @@ export class Bridge {
     }
     const legacy = method === "applyPatchApproval" || method === "execCommandApproval";
     const threadId = legacy ? p.conversationId : p.threadId ?? p.thread?.id;
+    if (this.active.has(threadId) && !this.sessions.owns(threadId)) return this.fail(new Error("Codex workspace changed"));
     const turnId = p.turnId ?? p.turn?.id;
     const owner = this.turns.get(turnId);
     // Turn-scoped item notifications can arrive after completion or

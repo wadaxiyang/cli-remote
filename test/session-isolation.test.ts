@@ -255,6 +255,54 @@ test("a running session cannot adopt a replacement directory or append to its tr
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+for (const backend of ["codex", "grok", "dsh"] as const) {
+  test(backend + " rejects an intact session and settings moved into another worker's directory", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cr-swapped-row-"));
+    try {
+      const own = new Sessions(backend, "center", root, "a", root);
+      const other = new Sessions(backend, "center", root, "b", root);
+      for (const s of [own, other]) {
+        if (backend === "codex") s.record("shared", { type: "thread", id: "shared", cwd: root }, true);
+        else s.create("shared", "manual");
+      }
+      if (backend === "codex") other.record("shared", { type: "userMessage", text: "other" });
+      else other.finish("shared", "other", "reply");
+      const file = join(own.dir, "shared.jsonl");
+      renameSync(join(other.dir, "shared.jsonl"), file);
+      if (backend !== "codex") renameSync(join(other.dir, "meta/shared.json"), join(own.dir, "meta/shared.json"));
+      const original = readFileSync(file);
+      const fresh = new Sessions(backend, "center", root, "a", root);
+      for (const s of [own, fresh]) {
+        expect(s.owns("shared")).toBeFalse();
+        expect(s.ids()).toEqual([]);
+        expect(summaries(backend, s.dir, root)).toEqual([]);
+        expect((await s.history("shared").next()).done).toBeTrue();
+        expect(() => s.record("shared", { updatedAt: "later" })).toThrow();
+        expect(() => s.saveMetadata("shared", { mode: "auto" })).toThrow();
+      }
+      expect(readFileSync(file)).toEqual(original);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+test("old Codex headers must still match the requested thread and directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-header-"));
+  try {
+    const s = new Sessions("codex", "center", root, "a", root);
+    const header = { type: "thread", id: "id", cwd: root };
+    const file = join(s.dir, "id.jsonl");
+    for (const line of ['{"type":"thread"', JSON.stringify({ ...header, id: "another" }),
+      JSON.stringify({ ...header, cwd: "/" }), JSON.stringify({ type: "agentMessage", text: "reply" })]) {
+      writeFileSync(file, line + "\n");
+      expect(s.owns("id")).toBeFalse();
+      expect(summaries("codex", s.dir, root)).toEqual([]);
+    }
+    writeFileSync(file, JSON.stringify(header) + "\n");
+    expect(s.owns("id")).toBeTrue();
+    expect(summaries("codex", s.dir, root)).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("reject a wrong, symlinked or hard-linked project marker even at the expected directory name", () => {
   const root = mkdtempSync(join(tmpdir(), "cr-state-project-"));
   try {

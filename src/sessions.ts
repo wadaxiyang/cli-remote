@@ -7,7 +7,7 @@ import type { WorkerMode } from "./worker-acp/permissions";
 import { sessionMetadata, shortTitle } from "./history";
 import { atomicWrite } from "./distribution/files";
 import { publishOnce, workspaceGuard, workspaceState } from "./platform";
-import { startLine } from "./transcript";
+import { matchesTranscript, ownsTranscript, startLine, transcriptOwner } from "./transcript";
 
 type Metadata = { permissionId?: string; title?: string; instructionHash?: string; clientPromptHash?: string; mode?: WorkerMode };
 
@@ -27,9 +27,7 @@ export class Sessions {
   }
 
   owns(id: string) {
-    if (typeof id !== "string" || !/^[\w-]+$/.test(id) || !this.present()) return false;
-    const info = lstatSync(join(this.dir, id + ".jsonl"), { throwIfNoEntry: false });
-    return info?.isFile() === true && info.nlink === 1 && info.size > 0;
+    return this.present() && ownsTranscript(this.backend, this.dir, id, this.cwd);
   }
 
   // Reserve a new worker-ACP ID exclusively. An empty reservation cannot be
@@ -46,7 +44,8 @@ export class Sessions {
         throw new Error("invalid or existing session metadata");
       const permissionId = randomUUID();
       atomicWrite(settings, JSON.stringify({ mode, permissionId }));
-      writeFileSync(fd, JSON.stringify({ created: new Date().toISOString(), permissionId }) + "\n");
+      const owner = transcriptOwner(this.backend, this.dir, id);
+      writeFileSync(fd, JSON.stringify({ created: new Date().toISOString(), permissionId, owner }) + "\n");
     } catch (error) {
       rmSync(file, { force: true });
       throw error;
@@ -111,21 +110,32 @@ export class Sessions {
 
   async *history(id: string) {
     if (!this.owns(id)) return;
-    const reader = createInterface({ input: createReadStream(join(this.dir, id + ".jsonl")), crlfDelay: Infinity });
-    for await (const line of reader) {
-      try {
-        const turn = JSON.parse(line);
-        if (typeof turn.user === "string" && turn.user) yield { sessionUpdate: "user_message_chunk" as const, content: { type: "text" as const, text: turn.user as string } };
-        if (typeof turn.assistant === "string" && turn.assistant) yield { sessionUpdate: "agent_message_chunk" as const, content: { type: "text" as const, text: turn.assistant as string } };
-      } catch { /* incomplete append */ }
+    // Pin the checked file before yielding to the event loop. Opening by
+    // path asynchronously after the ownership check can pick up a new file.
+    const file = join(this.dir, id + ".jsonl");
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let stream;
+    try {
+      if (!matchesTranscript(fd, this.backend, this.dir, id, this.cwd)) return;
+      stream = createReadStream(file, { fd });
+      const reader = createInterface({ input: stream, crlfDelay: Infinity });
+      for await (const line of reader) {
+        let turn;
+        try { turn = JSON.parse(line); } catch { continue; }
+        if (typeof turn?.user === "string" && turn.user) yield { sessionUpdate: "user_message_chunk" as const, content: { type: "text" as const, text: turn.user as string } };
+        if (typeof turn?.assistant === "string" && turn.assistant) yield { sessionUpdate: "agent_message_chunk" as const, content: { type: "text" as const, text: turn.assistant as string } };
+      }
+    } finally {
+      if (stream) stream.destroy();
+      else closeSync(fd);
     }
   }
 
   record(id: string, entry: object, exclusive = false) {
     if (typeof id !== "string" || !/^[\w-]+$/.test(id) || !this.present()) throw new Error("invalid thread ID");
     const file = join(this.dir, id + ".jsonl");
-    const line = JSON.stringify(entry) + "\n";
     if (exclusive) {
+      const line = JSON.stringify({ ...entry, owner: transcriptOwner(this.backend, this.dir, id) }) + "\n";
       if (!publishOnce(file, line)) throw new Error("existing session transcript");
       return;
     }
@@ -133,8 +143,9 @@ export class Sessions {
       constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
     try {
       const info = fstatSync(fd);
-      if (!info.isFile() || info.nlink !== 1) throw new Error("invalid session transcript");
-      writeFileSync(fd, startLine(fd, info.size, line));
+      if (!info.isFile() || info.nlink !== 1 || (info.size && !matchesTranscript(fd, this.backend, this.dir, id, this.cwd)))
+        throw new Error("invalid session transcript");
+      writeFileSync(fd, startLine(fd, info.size, JSON.stringify(entry) + "\n"));
     } finally { closeSync(fd); }
   }
 }

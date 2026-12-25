@@ -662,3 +662,26 @@ test("a replaced Codex workspace cannot receive a pending approval or an input o
   expect(remote).toHaveLength(before);
   expect(failures).toContain("Codex workspace changed");
 });
+
+test("Codex invalidates active approvals and input after only the transcript moves", () => {
+  const { register, sessions, send, receive, remote, client, failures } = setup();
+  register();
+  const threadId = "one";
+  sessions.record(threadId, { type: "thread", id: threadId, cwd: dir }, true);
+  send({ id: 1, method: "thread/resume", params: { threadId } });
+  receive({ id: 1, result: { thread: { id: threadId } } });
+  receive({ id: 9, method: "item/commandExecution/requestApproval", params: { threadId } });
+  const approval = client.at(-1)!.id;
+  const other = new Sessions("codex", "center", dir, "other", dir);
+  other.record(threadId, { type: "thread", id: threadId, cwd: dir }, true);
+  const path = join(sessions.dir, "one.jsonl");
+  renameSync(join(other.dir, "one.jsonl"), path);
+  const original = readFileSync(path), before = remote.length, events = client.length;
+  send({ id: approval, result: { decision: "accept" } });
+  send({ id: 2, method: "turn/start", params: { threadId } });
+  expect(remote).toHaveLength(before);
+  receive({ method: "item/completed", params: { threadId, item: { type: "agentMessage", id: "x", text: "late" } } });
+  expect(client).toHaveLength(events);
+  expect(readFileSync(path)).toEqual(original);
+  expect(failures).toContain("Codex workspace changed");
+});

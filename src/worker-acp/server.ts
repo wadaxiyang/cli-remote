@@ -215,7 +215,8 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         return answer;
       });
       remote.onNotification("session/update", async ({ params }) => {
-        if (live.get(params.sessionId)?.agent !== agent || params.update.sessionUpdate === "available_commands_update" || !sessions.present()) return;
+        if (live.get(params.sessionId)?.agent !== agent || params.update.sessionUpdate === "available_commands_update" ||
+            !sessions.owns(params.sessionId)) return;
         const update = params.update;
         const s = live.get(params.sessionId)!;
         if (update.sessionUpdate === "tool_call_update" && (update.status === "completed" || update.status === "failed")) {
@@ -411,8 +412,12 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         }
         peer.lifetime.throwIfAborted();
         if (dsh && restore && replay) {
-          for await (const update of sessions.history(id)) await client?.client.notify("session/update", { sessionId: id, update });
+          for await (const update of sessions.history(id)) {
+            if (!sessions.owns(id)) return invalid(unknown);
+            await client?.client.notify("session/update", { sessionId: id, update });
+          }
         }
+        if (restore && !permissionsMatch(session)) return invalid(unknown);
         if (!doctor && !restore) sessions.create(id, mode);
         live.set(id, session);
         session.ready = true;
@@ -521,6 +526,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       if (!dsh && s.mode === "auto") s.grokReview = new GrokReview();
       s.turn = turn;
       s.notice = new QuotaNotice(update => {
+        if (!sessions.owns(id)) return;
         void client?.client.notify("session/update", { sessionId: id, update }).catch(() => stop());
       });
       s.turnId = crypto.randomUUID();
@@ -544,6 +550,8 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
           prompt.unshift({ type: "text", text: context });
         }
         const reply = await s.agent.request("session/prompt", { sessionId: s.id, prompt });
+        if (!sessions.owns(s.id))
+          throw new RequestError(-32603, name + " session changed. Input was not resent. Check the workspace before continuing.");
         s.first = s.first && reply.stopReason === "cancelled";
         if (reply.stopReason !== "cancelled") {
           const text = params.prompt.map(p => p.type === "text" ? p.text : "").join("\n").trim();

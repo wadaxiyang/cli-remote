@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Sessions } from "../src/sessions";
+import { transcriptOwner } from "../src/transcript";
 import { mirror, projectKey, projectsDir } from "../src/claude/sessions";
 
 function shortWrite(root: string, backend: "dsh" | "codex") {
@@ -31,7 +32,8 @@ test("a short Codex thread reservation cannot grant ownership or block a complet
     const header = { type: "thread", id: "one", cwd: root };
     s.record("one", header, true);
     expect(() => s.record("one", header, true)).toThrow();
-    expect(readFileSync(join(s.dir, "one.jsonl"), "utf8")).toBe(JSON.stringify(header) + "\n");
+    expect(readFileSync(join(s.dir, "one.jsonl"), "utf8")).toBe(
+      JSON.stringify({ ...header, owner: transcriptOwner("codex", s.dir, "one") }) + "\n");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { backends, type Backend } from "./backends";
 import { knownCenter } from "./machine";
 import { home, nodeId, workspaceId, workspaceProject, workspaceState } from "./platform";
+import { ownsTranscript } from "./transcript";
 
 export type Summary = { backend: Backend; sessionId: string; cwd: string; title: string; updatedAt: string };
 
@@ -88,6 +89,7 @@ export function summaries(backend: Backend, dir: string, cwd: string): Summary[]
     try {
       const stat = lstatSync(file);
       if (!stat.isFile() || stat.nlink !== 1 || !stat.size || !realpathSync(file).startsWith(realpathSync(dir) + "/")) continue;
+      if (backend !== "cc" && !ownsTranscript(backend, dir, sessionId, cwd)) continue;
       let title: string | undefined;
       if (backend === "cc" || backend === "codex") title = firstTitle(file, backend);
       else {
