@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { owner, recoveryRequest } from "./codex/recovery";
+import { reapHelpers, remainingGroup } from "./process-group";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -177,6 +178,7 @@ type Instance = {
   inputBlocked?: boolean; flushInput?: () => void;
   drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
+  reaped: Promise<void>; stopDeadline?: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number; resetSpool?: boolean;
   state: "running" | "detached" | "exited";
   exitCode: number | null; signalCode: NodeJS.Signals | null; exitDelivered: boolean;
@@ -296,23 +298,32 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
     inst.drop?.();
     if (inst.state !== "exited") {
       inst.state = "exited";
-      // Keep the shutdown deadline alive until the relay has reaped its CLI.
-      if (inst.child.exitCode === null && inst.child.signalCode === null) {
-        closing++;
-        inst.child.once("close", () => {
-          closing--;
-          if (stopping && !closing) process.exit(0);
-          setImmediate(reloadWhenIdle);
-        });
-      }
+      // close can follow exit much later when a helper inherits the pipes.
+      // Neither reload nor an explicit release may race group cleanup.
+      closing++;
+      inst.stopDeadline = performance.now() + CHILD_GRACE_MS;
       const signal = (sig: NodeJS.Signals) => {
+        if (inst.child.exitCode !== null || inst.child.signalCode !== null) return;
         try {
-          if (inst.isolated && inst.child.pid) process.kill(-inst.child.pid, sig);
+          if ((process.platform === "linux" || inst.isolated) && inst.child.pid) process.kill(-inst.child.pid, sig);
           else inst.child.kill(sig);
         } catch {}
       };
       signal("SIGTERM");
-      setTimeout(() => { if (inst.child.exitCode === null && inst.child.signalCode === null) signal("SIGKILL"); }, CHILD_GRACE_MS).unref();
+      const deadline = setTimeout(() => {
+        signal("SIGKILL");
+        // An independently detached command may still hold a pipe. Close
+        // only our cancelled endpoints, never signal an unverified group.
+        inst.child.stdin?.destroy();
+        inst.child.stdout?.destroy();
+        inst.child.stderr?.destroy();
+      }, CHILD_GRACE_MS).unref();
+      void inst.reaped.then(() => {
+        clearTimeout(deadline);
+        closing--;
+        if (stopping && !closing) process.exit(0);
+        setImmediate(reloadWhenIdle);
+      });
     }
     forget(inst);
   };
@@ -347,10 +358,13 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
       if (!spec.claude) mkdirSync(cwd, { recursive: true });
       writer = backend === "cc" ? sessionArgs(args).writer : undefined;
       const launch = writer ? lockedLaunch(home, writer, command, args) : { command, args };
-      child = spawn(launch.command, launch.args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: !!spec.claude });
+      child = spawn(launch.command, launch.args, { cwd, env, stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform === "linux" || !!spec.claude });
     } catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
 
+    const reaped = Promise.withResolvers<void>();
     const inst: Instance = {
+      reaped: reaped.promise,
       history: backend && (backend !== "cc" || (spec.claude && writer))
         ? { backend, cwd, claude: spec.claude, writer } : undefined,
       id, cwd, child, attachKey, isolated: !!spec.claude, started: Date.now(), outSeq: 0, baseSeq: 0, inSeq: 0, bytes: 0,
@@ -416,11 +430,21 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
       .on("data", (c: Buffer) => { stdoutParser.push(c); flushOut(); })
       .on("end", () => { stdoutParser.flush(); flushOut(); });
     child.stderr!.setEncoding("utf8").on("data", pushStderr);
+    let helpers: Promise<void> | undefined;
+    child.once("exit", () => {
+      if (!child.pid || process.platform !== "linux") return;
+      const members = remainingGroup(child.pid);
+      if (members) helpers = reapHelpers(child.pid, members, inst.stopDeadline ?? performance.now() + CHILD_GRACE_MS);
+    });
     child.on("error", (err) => {
       console.error(`cli-remoted: spawn error for ${id}:`, err.message);
       pushStderr(`spawn failed: ${err.message}\n`);
       exited(inst, (err as NodeJS.ErrnoException).code === "ENOENT" ? 127 : 1, null);
-    }).on("close", (code, signal) => exited(inst, code, signal));
+    }).once("close", async (code, signal) => {
+      if (helpers) await helpers;
+      reaped.resolve();
+      exited(inst, code, signal);
+    });
     return inst;
   };
   const shutdown = () => {
@@ -624,7 +648,7 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
           return endJson({ state: "changed" });
         querying = true;
         parser.stop();
-        inst.child.once("close", () => endJson({ state: "released" }));
+        void inst.reaped.then(() => endJson({ state: "released" }));
         stopInstance(inst);
         return;
       }

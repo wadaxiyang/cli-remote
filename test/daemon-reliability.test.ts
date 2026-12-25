@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { connect } from "node:net";
 import { join } from "node:path";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { ask } from "../src/daemon";
-import { DEFAULT_SPOOL_BYTES, PROTOCOL, type ServerMsg } from "../src/wire";
+import { DEFAULT_SPOOL_BYTES, PROTOCOL, quote, type ServerMsg } from "../src/wire";
 import { laboratory } from "./e2e/reliability";
 import { until } from "./e2e/transport";
 import pkg from "../package.json";
@@ -199,6 +199,46 @@ test("daemon rejects replay after capacity loss, missing middle row and expiry",
     }
   } finally { await lab.close(); }
 });
+
+for (const fault of ["launcher exit", "cancel"])
+test("daemon reaps helpers left by " + fault + " without disturbing another instance", async () => {
+  const lab = await laboratory(false);
+  const marker = (name: string) => join(lab.center, name);
+  let pid = 0;
+  try {
+    const sibling = door(lab, "sibling", { spawn });
+    await sibling.ready();
+    const helper = `
+      import { existsSync, writeFileSync } from "node:fs";
+      process.on("SIGTERM", () => writeFileSync("term", ""));
+      writeFileSync("ready", String(process.pid));
+      setInterval(() => { if (existsSync("cleanup")) process.exit(0); }, 25);
+      setTimeout(() => process.exit(0), 9000);
+    `;
+    const script = quote(process.execPath) + " --no-env-file -e " + quote(helper) +
+      (fault === "cancel" ? " >/dev/null 2>&1" : "") +
+      " &\nwhile ! test -s ready; do sleep .01; done\n" + (fault === "cancel" ? "wait" : "exit 13");
+    const parent = door(lab, "parent", { spawn: { ...spawn, argv: ["/bin/sh", "-c", script] } });
+    await parent.ready();
+    await until("helper ready", () => existsSync(marker("ready")) && Number(readFileSync(marker("ready"), "utf8")) > 1);
+    pid = Number(readFileSync(marker("ready"), "utf8"));
+    if (fault === "cancel") parent.send({ type: "close" });
+    await until("helper received TERM", () => existsSync(marker("term")), 1500);
+    if (fault === "cancel") expect((await lab.status()).closing).toBe(1);
+    await until("helper reaped", () => !existsSync("/proc/" + pid), 4000);
+    if (fault === "launcher exit") expect(await parent.next()).toMatchObject({ type: "exit", code: 13 });
+    await until("closing finished", async () => !(await lab.status()).closing);
+    expect((await lab.status()).instances.map(i => i.id)).toEqual(["sibling"]);
+    sibling.send({ type: "in", seq: 1, line: "alive" });
+    expect(await sibling.next()).toMatchObject({ type: "ack_in", seq: 1 });
+    expect(await sibling.next()).toMatchObject({ type: "out", seq: 1, line: "alive" });
+    sibling.send({ type: "close" });
+  } finally {
+    writeFileSync(marker("cleanup"), "");
+    try { if (pid) await until("fixture cleanup", () => !existsSync("/proc/" + pid)); }
+    finally { await lab.close(); }
+  }
+}, 12000);
 
 test("daemon stop reaps a relay that ignores SIGTERM before reporting exit", async () => {
   const lab = await laboratory(false);

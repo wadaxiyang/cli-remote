@@ -31,3 +31,13 @@ export function sameGroup(group: number, members: Map<number, string>) {
   for (const [pid, start] of members) if (memberStart(pid, group) === start) return true;
   return false;
 }
+
+// After the leader exits, a pipe can stay open in an inherited helper.
+// Use the caller's existing shutdown deadline, even after a slow exit.
+export async function reapHelpers(group: number, members: Map<number, string>, deadline: number) {
+  if (!sameGroup(group, members)) return;
+  try { process.kill(-group, "SIGTERM"); } catch {}
+  while (sameGroup(group, members) && performance.now() < deadline) await Bun.sleep(15);
+  if (sameGroup(group, members)) try { process.kill(-group, "SIGKILL"); } catch {}
+  while (sameGroup(group, members) && performance.now() < deadline + 500) await Bun.sleep(15);
+}

@@ -4,7 +4,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { channel, type DrainWhenIdle, type Reattachment } from "./channel";
 import { retryTiming, type RetryTiming } from "./codex/retry";
-import { remainingGroup, sameGroup } from "./process-group";
+import { reapHelpers, remainingGroup } from "./process-group";
 import { createLineParser } from "./wire";
 
 const reviewSecret = (key: Buffer) => createHmac("sha256", key).update("dsh-review/v1").digest("hex");
@@ -165,11 +165,7 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
     if (running()) app.kill("SIGKILL");
     while (running() && performance.now() < deadline + 500) await Bun.sleep(15);
     const group = app.pid;
-    if (!group || !helpers || !sameGroup(group, helpers)) return;
-    try { process.kill(-group, "SIGTERM"); } catch {}
-    while (sameGroup(group, helpers) && performance.now() < deadline) await Bun.sleep(15);
-    if (sameGroup(group, helpers)) try { process.kill(-group, "SIGKILL"); } catch {}
-    while (sameGroup(group, helpers) && performance.now() < deadline + 500) await Bun.sleep(15);
+    if (group && helpers) await reapHelpers(group, helpers, deadline);
   }
   process.once("SIGTERM", stop).once("SIGINT", stop);
   process.stdin.once("end", stop);
