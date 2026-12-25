@@ -9,7 +9,7 @@ const numeric = [...disk, "daemonRss", "daemonFds", "rss", "fds", "children", "s
   "bytes", "files", "dbBytes", "temporary", "instances", "closing", "replay"] as const;
 type Metric = typeof numeric[number] | typeof observer[number] | typeof scheduler[number];
 type Sample = Record<Metric | "ms" | "maxReplay" | "baseSeq" | "outSeq", number>;
-type Recovery = { ms: number; latency: number; backend: string; completionMs: number; attempts: number };
+type Recovery = { ms: number; latency: number; backend: string; completionMs: number; attempts: number; approvalWaitMs?: number };
 
 function distribution(values: number[]) {
   const sorted = values.sort((a, b) => a - b);
@@ -89,6 +89,8 @@ async function summarize(file: string) {
   if (baseline?.event !== "baseline" || ![undefined, 2, 3, 4, 5].includes(start.format) ||
       (start.format >= 4 && !positive(start.spoolBytes)) ||
       (start.format === 5 && typeof start.scheduler !== "boolean") ||
+      (start.approvalMs !== undefined &&
+        (start.format !== 5 || !integer(start.approvalMs) || start.approvalMs > 3000)) ||
       (start.native !== undefined && typeof start.native !== "boolean") ||
       (start.native && (start.workers !== 2 || !start.format)) ||
       ![start.duration, start.workers, start.turns, start.interval].every(positive) ||
@@ -122,6 +124,9 @@ async function summarize(file: string) {
   let turn = 0;
   for (const row of rows.slice(2, -1)) {
     if (row.event === "recovered") {
+      const waited = start.approvalMs && row.backend !== "codex";
+      if (waited ? !integer(row.approvalWaitMs) || row.approvalWaitMs < start.approvalMs ||
+          row.approvalWaitMs + row.completionMs > row.ms + 1 : row.approvalWaitMs !== undefined) throw Error();
       if (!integer(row.index) || row.index >= start.workers || lanes.has(row.index) || !integer(row.latency) ||
           row.backend !== pair[(row.index + idle.length) % 2] ||
           (start.format && (!positive(row.attempts) || !integer(row.completionMs) || row.completionMs < row.latency))) throw Error();
@@ -129,6 +134,8 @@ async function summarize(file: string) {
       recoveries.push(row);
       continue;
     }
+    if ((start.approvalMs !== undefined || row.sshWorker !== undefined || row.sshHelper !== undefined) &&
+        (row.sshWorker !== row.ssh || row.sshHelper !== 0)) throw Error();
     if (!sampled(row) || row.opened !== (idle.length + 1) * start.workers ||
         row.completed !== recoveries.length || row.completed !== row.executions ||
         row.completed !== row.cuts || row.completed !== row.recovered) throw Error();
@@ -191,6 +198,8 @@ async function summarize(file: string) {
     turnsPerWorker: active.length, cuts: Number(done.cuts), recovered: Number(done.recovered), executions: Number(done.executions) };
   return {
     ...environment, ...counters, native: start.native === true, sampling, replayWindow,
+    approvalWait: start.approvalMs ? { requestedMs: start.approvalMs,
+      actualMs: distribution(recoveries.flatMap(r => r.approvalWaitMs === undefined ? [] : [r.approvalWaitMs])) } : undefined,
     attempts: start.format ? recoveries.reduce((n, r) => n + r.attempts, 0) : null,
     completionMs: start.format ? latency(recoveries, "completionMs") : null,
     latencyMs: { all: latency(recoveries), ...Object.fromEntries(pair.map(name =>

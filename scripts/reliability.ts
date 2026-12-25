@@ -22,6 +22,7 @@ const spoolBytes = option("SPOOL_BYTES", DEFAULT_SPOOL_BYTES, DEFAULT_SPOOL_BYTE
 const real = process.env.CLI_REMOTE_TEST_SSH === "1";
 const native = process.env.SOAK_NATIVE === "1";
 if (native && workers !== 2) throw Error("SOAK_NATIVE requires two workers");
+const approvalMs = process.env.SOAK_APPROVAL_MS ? option("APPROVAL_MS", 1, 3000) : 0;
 let stage = "setup";
 if (process.platform !== "linux" || process.env.CLI_REMOTE_TEST_BIN) throw Error("run the source fixture on Linux");
 
@@ -124,7 +125,7 @@ async function run() {
     return data;
   };
   try {
-    emit("start", { format: 5, utc: new Date().toISOString(), duration, workers, turns, interval, real, native, spoolBytes, scheduler });
+    emit("start", { format: 5, utc: new Date().toISOString(), duration, workers, turns, interval, real, native, approvalMs, spoolBytes, scheduler });
     if (native) models = nativeModels(lab.center);
     const baseline = await sample("baseline");
     const lanes = Array.from({ length: workers }, (_, index) => {
@@ -145,14 +146,33 @@ async function run() {
       const peers = await Promise.all(lanes.map(async (lane, index) => {
         const second = (index + cycles) % 2;
         const backend = native ? (second ? "cc" : "codex") : (second ? "dsh" : "grok");
-        const peer = await lane.open(backend, backend !== "codex");
+        // Simulate a user considering a request. Keep the usual tool deadline
+        // and check that the worker has made no change while permission is pending.
+        const approval = approvalMs && backend !== "codex" ? { session: "", offset: -1, ms: -1 } : undefined;
+        const peer = await lane.open(backend, approval ? async id => {
+          if (!approval.session || id !== approval.session || approval.offset < 0) return false;
+          const offset = approval.offset;
+          approval.offset = -1;
+          const start = performance.now();
+          try {
+            let remaining = approvalMs;
+            while (remaining > 0) {
+              await delayMs(Math.ceil(remaining), undefined, { signal: interrupt.signal });
+              remaining = approvalMs - (performance.now() - start);
+            }
+            if (stopping || statSync(lane.file).size !== offset) return false;
+            approval.ms = Math.round(performance.now() - start);
+            return true;
+          } catch { return false; }
+        } : backend !== "codex");
         const { sessionId, modes } = await peer.call("session/new", { cwd: lane.work, mcpServers: [] });
+        if (approval) approval.session = sessionId;
         if (backend === "codex") {
           check(modes?.currentModeId === "read-only", "expected read-only Codex");
           reads = (await import("../test/e2e/read-counter")).readCounter(join(lane.work, "marker"));
         }
         opened++;
-        return { peer, lane, sessionId, backend, index };
+        return { peer, lane, sessionId, backend, index, approval };
       }));
       // Claude's short-lived auth helper also attaches to this daemon.
       // Pin all registered project instances immediately, then wait for the
@@ -172,7 +192,7 @@ async function run() {
       for (let turn = 0; turn < turns; turn++) {
         stage = "disconnect and replay";
         const faults = peers.map(({ lane }) => ({ phase: "prepare", ms: elapsed(), before: lane.attempts() }));
-        const results = await Promise.allSettled(peers.map(async ({ peer, lane, sessionId, backend, index }) => {
+        const results = await Promise.allSettled(peers.map(async ({ peer, lane, sessionId, backend, index, approval }) => {
           const fault = faults[index]!;
           const mark = (phase: string) => { fault.phase = phase; fault.ms = elapsed(); };
           const marker = crypto.randomUUID();
@@ -182,6 +202,7 @@ async function run() {
           check(statSync(lane.file).size === offset, "unexpected late execution");
           mark(backend === "codex" ? "worker read" : "worker append");
           const probe = models?.start(backend, marker, lane.work);
+          if (approval) { approval.ms = -1; approval.offset = offset; }
           const reply = peer.call("session/prompt", { sessionId, prompt: [{ type: "text", text: probe?.prompt ?? "probe" }] });
           // Attach a rejection handler even if fault injection itself fails.
           void reply.catch(() => {});
@@ -222,7 +243,8 @@ async function run() {
           }
           executions++;
           completed++;
-          emit("recovered", { backend, index, attempts, latency, completionMs });
+          if (approval) check(approval.ms >= approvalMs && approval.offset === -1, "invalid approval wait");
+          emit("recovered", { backend, index, attempts, latency, completionMs, approvalWaitMs: approval?.ms });
         }));
         for (const [index, result] of results.entries()) {
           if (result.status !== "rejected") continue;
@@ -246,6 +268,7 @@ async function run() {
         check(!current.some(i => existsSync(join(i.cwd, "executions"))), "center side effect");
         const active = await sample("active");
         check(!real || active.ssh === workers, "unexpected SSH count");
+        if (real) check(active.sshWorker === workers && !active.sshHelper, "unexpected SSH role");
         if (stopping || elapsed() >= duration * 1000) break;
         const delay = Math.min(interval, duration * 1000 - elapsed());
         if (delay > 0) await delayMs(delay, undefined, { signal: interrupt.signal }).catch(error => { if (!stopping) throw error; });

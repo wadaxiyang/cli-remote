@@ -107,6 +107,19 @@ test("soak reports require a complete, ordered run with every lane and resource 
       idle: { freeBytes: { min: 8187 }, samplerFds: { max: 15 } },
     });
     expect(JSON.parse(run(observed(false)).stdout.toString())).not.toHaveProperty("daemonMainThread");
+    const held = observed(true).map((row, i) => {
+      if (i === 0) return { ...row, approvalMs: 200 };
+      if (i === 2) return { ...row, approvalWaitMs: 202 };
+      if (i === 1 || i === 4 || i === 5) return { ...row, sshWorker: 0, sshHelper: 0 };
+      return row;
+    });
+    expect(JSON.parse(run(held).stdout.toString()).approvalWait).toMatchObject({
+      requestedMs: 200, actualMs: { count: 1, p50: 202 },
+    });
+    for (const [index, fields] of [
+      [0, { approvalMs: -1 }], [2, { approvalWaitMs: undefined }], [2, { approvalWaitMs: 199 }],
+      [2, { approvalWaitMs: 1000 }], [3, { approvalWaitMs: 202 }], [4, { sshHelper: 1 }], [4, { sshWorker: 1 }],
+    ] as const) expect(run(held.map((r, i) => i === index ? { ...r, ...fields } : r)).exitCode).toBe(1);
     for (const fields of [{ samplerRss: undefined }, { samplerFds: 0 }, { freeBytes: -1 }, { procRetries: 0 },
       { daemonCpuUs: 99 }, { daemonWaitUs: 11 }, { daemonWaitUs: undefined }])
       expect(run(observed(true).map((r, i) => i === 4 ? { ...r, ...fields } : r)).exitCode).toBe(1);
