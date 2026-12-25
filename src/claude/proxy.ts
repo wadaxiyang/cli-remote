@@ -33,7 +33,6 @@ const BRIDGE_SERVER = "cc";
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const jsonText = (s: string) => JSON.stringify(s).slice(1, -1);
 const inside = (path: string, dir: string) => { const r = relative(dir, path); return !r.startsWith("..") && !isAbsolute(r); };
-const bashRules = new Map<string, Set<string>>();
 const COMPOUND = /[;&|`<>\n]|\$\(/;
 
 /** The prefix claude would suggest approving: the command, plus its subcommand when it has one. */
@@ -43,8 +42,8 @@ export function commandPrefix(command: string): string | undefined {
   return words[1] && /^[a-z][\w-]*$/.test(words[1]) ? `${words[0]} ${words[1]}` : words[0];
 }
 
-const approved = (cwd: string, command: string) =>
-  !COMPOUND.test(command) && [...(bashRules.get(cwd) ?? [])].some((p) => command.trim() === p || command.trim().startsWith(`${p} `));
+const approved = (rules: Set<string>, command: string) =>
+  !COMPOUND.test(command) && [...rules].some((p) => command.trim() === p || command.trim().startsWith(`${p} `));
 
 type UserMessage = Extract<SDKUserMessage["message"], { role: "user" }>;
 type UserBlock = Exclude<UserMessage["content"], string>[number];
@@ -99,6 +98,7 @@ function withEditDefaults<T>(toolName: string, input: T): T {
 /** Rewrites the stream between the SDK and the remote claude, both ways. */
 export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) => void) {
   let ready = false, turns = 0;
+  let pendingMode: string | undefined;
   const controls = new Set<string>(), approvals = new Set<string>(), background = new Set<string>();
   const idle = () => ready && !turns && !controls.size && !approvals.size && !background.size && !hasRunningCommands();
   const hostPath = new RegExp(`(?:/[^"\\\\/\\s]+)*/${escape(jsonText(s.hostDir))}(?=["/\\\\\\s]|$)`, "g");
@@ -107,7 +107,9 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
   const cwdSep = s.cwd.endsWith(sep) ? s.cwd : `${s.cwd}${sep}`;
   const stripCwd = (text: string) => (cwdSlash === cwdSep ? text.replaceAll(cwdSlash, "") : text.replaceAll(cwdSlash, "").replaceAll(cwdSep, ""));
 
-  const editDirs = new Set<string>(), readDirs = new Set<string>(), readFiles = new Set<string>();
+  // Each SDK query owns its worker grants, even if several conversations
+  // use the same project in one ACP process. Reattaching keeps this query.
+  const bashRules = new Set<string>(), editDirs = new Set<string>(), readDirs = new Set<string>(), readFiles = new Set<string>();
   const pending: PendingToolUse[] = [];
   const toolUseToReqId = new Map<string, string>();
   const resolved = new Map<string, StashedResult>();
@@ -284,7 +286,7 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
       const resolvedTarget = target !== "" ? resolve(s.cwd, target) : "";
       const isLocal = resolvedTarget !== "" && inside(resolvedTarget, s.cwd);
       const isApproved = resolvedTarget !== "" && [...editDirs].some((d) => inside(resolvedTarget, d));
-      if (isApproved || (isLocal && s.mode === "acceptEdits")) return allow();
+      if (isApproved || (isLocal && pendingMode === undefined && s.mode === "acceptEdits")) return allow();
       req.input = withEditDefaults(req.tool_name, req.input);
       if (isLocal) return suggest([{ type: "setMode", mode: "acceptEdits", destination: "session" }]);
       if (resolvedTarget !== "") {
@@ -305,7 +307,7 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
     }
     if (req.tool_name === SHELL) {
       const command = String(req.input.command ?? "");
-      if (approved(s.cwd, command)) return allow();
+      if (approved(bashRules, command)) return allow();
       req.decision_reason ??= "This command requires approval";
       const prefix = commandPrefix(command);
       return suggest(prefix ? [{ type: "addRules", rules: [{ toolName: SHELL, ruleContent: `${prefix}:*` }], behavior: "allow", destination: "localSettings" }] : undefined);
@@ -345,6 +347,10 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
         return text;
       case "control_response": {
         if (controls.delete(m.response?.request_id)) ready = true;
+        if (pendingMode !== undefined && pendingMode === m.response?.request_id) {
+          pendingMode = undefined;
+          if (m.response.subtype !== "success") s.mode = "default";
+        }
         if (m.response?.subtype !== "success") return text;
         const payload = m.response.response as { mcpServers?: McpServerStatus[] } | undefined;
         if (!Array.isArray(payload?.mcpServers)) return text;
@@ -410,36 +416,68 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
     if (!line.startsWith("{")) return line;
     const m = JSON.parse(line) as InboundFrame;
     if (m.type === "user") turns++;
-    if (m.type === "control_request") controls.add(m.request_id);
-    if (m.type === "control_cancel_request") controls.delete(m.request_id);
-    if (m.type === "control_response") approvals.delete(m.response?.request_id);
-    if (m.type === "control_request" && m.request?.subtype === "set_permission_mode") s.mode = m.request.mode;
-    if (m.type !== "control_response" || m.response?.subtype !== "success") return line;
+    if (m.type === "control_request") {
+      controls.add(m.request_id);
+      if (m.request?.subtype === "interrupt") approvals.clear();
+      if (m.request?.subtype === "set_permission_mode") {
+        pendingMode = m.request_id;
+        s.mode = m.request.mode;
+      }
+    }
+    if (m.type === "control_cancel_request") {
+      controls.delete(m.request_id);
+      if (pendingMode === m.request_id) {
+        pendingMode = undefined;
+        s.mode = "default";
+      }
+    }
+    if (m.type !== "control_response") return line;
+    const pending = approvals.delete(m.response?.request_id);
+    if (m.response?.subtype !== "success") return line;
 
-    const payload = m.response.response as { updatedPermissions?: PermissionUpdate[] } | undefined;
-    const updates = payload?.updatedPermissions;
-    if (!Array.isArray(updates)) return line;
+    const payload = m.response.response as { behavior?: string; updatedPermissions?: PermissionUpdate[] } | undefined;
+    // A cancelled or already answered prompt cannot install rules or
+    // forward a late permission to the remote CLI.
+    if (!pending && payload?.behavior === "allow") return "";
+    if (!payload || !Array.isArray(payload.updatedPermissions)) return line;
+    if (!pending || payload.behavior !== "allow") {
+      delete payload.updatedPermissions;
+      return JSON.stringify(m);
+    }
 
+    const updates = payload.updatedPermissions;
     for (const u of updates) {
       if (u.type === "setMode" && u.destination === "session") s.mode = u.mode;
-      if (u.type === "addDirectories") {
-        for (const d of u.directories) if (d) editDirs.add(resolve(s.cwd, d));
+      if (u.type === "addDirectories" || u.type === "removeDirectories") {
+        for (const d of u.directories) if (d) {
+          const directory = resolve(s.cwd, d);
+          if (u.type === "addDirectories") editDirs.add(directory);
+          else editDirs.delete(directory);
+        }
       }
       if (!("rules" in u) || !Array.isArray(u.rules)) continue;
+      if (u.type === "replaceRules" && u.behavior === "allow") {
+        bashRules.clear();
+        readDirs.clear();
+      }
       u.rules = u.rules.filter((r) => {
         if (r.toolName === SHELL && r.ruleContent && u.behavior === "allow") {
-          (bashRules.get(s.cwd) ?? bashRules.set(s.cwd, new Set()).get(s.cwd)!).add(r.ruleContent.replace(/:\*$/, ""));
+          const prefix = r.ruleContent.replace(/:\*$/, "");
+          if (u.type === "removeRules") bashRules.delete(prefix);
+          else bashRules.add(prefix);
           return false;
         }
         if (r.toolName === "Read" && r.ruleContent && u.behavior === "allow") {
-          readDirs.add(resolve(s.cwd, r.ruleContent.replace(/[/\\]\*\*$/, "")));
+          const directory = resolve(s.cwd, r.ruleContent.replace(/[/\\]\*\*$/, ""));
+          if (u.type === "removeRules") readDirs.delete(directory);
+          else readDirs.add(directory);
           return false;
         }
         if (LOCAL.includes(r.toolName)) r.toolName = PREFIX + r.toolName;
         return true;
       });
     }
-    payload!.updatedPermissions = updates.filter((u) => u.type !== "addDirectories" && (!("rules" in u) || u.rules.length > 0));
+    payload.updatedPermissions = updates.filter((u) => u.type !== "addDirectories" && u.type !== "removeDirectories" && (!("rules" in u) || u.rules.length > 0));
     return JSON.stringify(m);
   }
   const activity = (): import("../connections").Activity => approvals.size ? "approval" : idle() ? "idle" : "running";
@@ -454,7 +492,11 @@ export function proxy(child: SpawnLike, s: Session, stash?: ToolStash): SpawnedP
   const toClaude = child.sendLine ?? ((line: string) => { if (child.stdin!.writable) child.stdin!.write(`${line}\n`); });
   child.stdin!.on("error", () => {});
 
-  const inParser = createLineParser((line) => { toClaude(inbound(line)); sample?.(false); }, undefined, Infinity);
+  const inParser = createLineParser((line) => {
+    const request = inbound(line);
+    if (request) toClaude(request);
+    sample?.(false);
+  }, undefined, Infinity);
   stdin.on("data", inParser.push).on("end", () => { inParser.flush(); if (!child.sendLine) child.stdin!.end(); });
 
   let outBuf = "";

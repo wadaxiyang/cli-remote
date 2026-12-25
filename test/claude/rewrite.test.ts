@@ -84,12 +84,52 @@ describe("rewriter", () => {
     const r = rewriter(s);
     r.inbound(JSON.stringify({ type: "control_request", request_id: "1", request: { subtype: "set_permission_mode", mode: "acceptEdits" } }));
     expect(s.mode).toBe("acceptEdits");
+    expect(r.outbound(JSON.stringify({ type: "control_request", request_id: "2", request: {
+      subtype: "can_use_tool", tool_name: "mcp__cc__Bash", input: { command: "git status" },
+    } }), () => {})).not.toBeNull();
     const reply = r.inbound(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "2", response: {
       behavior: "allow",
       updatedPermissions: [{ type: "addRules", rules: [{ toolName: "Bash" }, { toolName: "WebFetch", ruleContent: "domain:x" }], behavior: "allow", destination: "session" }, { type: "setMode", mode: "default", destination: "session" }],
     } } }));
     expect(JSON.parse(reply).response.response.updatedPermissions[0].rules.map((x: { toolName: string }) => x.toolName)).toEqual(["mcp__cc__Bash", "WebFetch"]);
     expect(s.mode).toBe("default");
+  });
+
+  test("only the latest acknowledged Claude mode can allow edits", () => {
+    const r = rewriter(session());
+    const change = (id: string) => r.inbound(JSON.stringify({ type: "control_request", request_id: id,
+      request: { subtype: "set_permission_mode", mode: "acceptEdits" } }));
+    const answer = (id: string, subtype: string) => r.outbound(JSON.stringify({
+      type: "control_response", response: { request_id: id, subtype },
+    }), () => {});
+    const edit = (id: string) => r.outbound(JSON.stringify({ type: "control_request", request_id: id,
+      request: { subtype: "can_use_tool", tool_name: "mcp__cc__Edit", tool_use_id: id,
+        input: { file_path: "/work/app/file" } } }), () => {});
+    change("first");
+    expect(edit("a")).not.toBeNull();
+    change("next");
+    answer("first", "success");
+    expect(edit("b")).not.toBeNull();
+    answer("next", "error");
+    expect(edit("c")).not.toBeNull();
+    change("last");
+    answer("last", "success");
+    expect(edit("d")).toBeNull();
+  });
+
+  for (const tool of ["Read", "Edit"]) test("Claude revokes a session " + tool + " directory grant", () => {
+    const r = rewriter(session());
+    const ask = (id: string, path: string) => r.outbound(JSON.stringify({ type: "control_request", request_id: id,
+      request: { subtype: "can_use_tool", tool_name: "mcp__cc__" + tool, tool_use_id: id, input: { file_path: path } },
+    }), () => {});
+    const answer = (id: string, update: object) => r.inbound(JSON.stringify({ type: "control_response",
+      response: { subtype: "success", request_id: id, response: { behavior: "allow", updatedPermissions: [update] } } }));
+    const allowed = JSON.parse(ask("a", "/outside/item")!).request.permission_suggestions[0];
+    answer("a", allowed);
+    expect(ask("b", "/outside/sibling")).toBeNull();
+    expect(ask("c", "/another/item")).not.toBeNull();
+    answer("c", { ...allowed, type: tool === "Read" ? "removeRules" : "removeDirectories" });
+    expect(ask("d", "/outside/sibling")).not.toBeNull();
   });
 
   test("de-MCP-ifies can_use_tool requests and suggests addDirectories / session Read rules", () => {
@@ -303,6 +343,41 @@ describe("rewriter", () => {
 });
 
 describe("Bash rules", () => {
+  for (const scenario of ["different session", "cancelled", "interrupt", "duplicate", "denied", "removeRules", "replaceRules"]) {
+    test("Claude limits a command approval to its original scope and lifetime: " + scenario, () => {
+      const make = () => rewriter({ cwd: "/work/" + scenario, hostDir: "host", mode: "default" });
+      const one = make(), other = make();
+      const allowed: string[] = [];
+      const ask = (r: typeof one, id: string, command = "git status") => r.outbound(JSON.stringify({
+        type: "control_request", request_id: id, request: {
+          subtype: "can_use_tool", tool_name: "mcp__cc__Bash", tool_use_id: id, input: { command },
+        },
+      }), line => allowed.push(line));
+      const rules = [{ toolName: "Bash", ruleContent: "git status:*" }];
+      const decision = (request_id: string, type = "addRules", behavior = "allow") => one.inbound(JSON.stringify({
+        type: "control_response", response: { subtype: "success", request_id, response: { behavior,
+          updatedPermissions: [{ type, rules: type === "replaceRules" ? [] : rules, behavior: "allow", destination: "session" }],
+        } },
+      }));
+      expect(ask(one, "original")).not.toBeNull();
+      if (scenario === "cancelled") one.outbound(JSON.stringify({ type: "control_cancel_request", request_id: "original" }), () => {});
+      if (scenario === "interrupt") one.inbound(JSON.stringify({ type: "control_request", request_id: "stop", request: { subtype: "interrupt" } }));
+      if (scenario === "duplicate") decision("original", "addRules", "deny");
+      const result = decision("original", "addRules", scenario === "denied" ? "deny" : "allow");
+      if (["cancelled", "interrupt", "duplicate"].includes(scenario)) expect(result).not.toContain('"behavior":"allow"');
+      if (scenario === "different session" || scenario.endsWith("Rules")) {
+        expect(ask(one, "permitted", "git status --short")).toBeNull();
+        expect(allowed.splice(0)).toHaveLength(1);
+      }
+      if (scenario.endsWith("Rules")) {
+        expect(ask(one, "change", "git diff")).not.toBeNull();
+        decision("change", scenario);
+      }
+      expect(ask(scenario === "different session" ? other : one, "next")).not.toBeNull();
+      expect(allowed).toEqual([]);
+    });
+  }
+
   test("suggests a command prefix, never for compound commands", () => {
     expect(commandPrefix("npm test -- --watch")).toBe("npm test");
     expect(commandPrefix("ls -la")).toBe("ls");
