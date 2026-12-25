@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { channel, type Reattachment } from "../src/channel";
 import { DEFAULT_SPOOL_BYTES } from "../src/wire";
+import { until } from "./e2e/transport";
 
 async function mockAttach(handler: string, input = "", reattachment?: Reattachment, deadlineMs = 4000) {
   const command = `
@@ -34,6 +36,49 @@ async function mockAttach(handler: string, input = "", reattachment?: Reattachme
     return { code: await done, output };
   } finally { clearTimeout(timer); }
 }
+
+for (const custom of [false, true])
+for (const action of ["cancel", "drain"])
+test(action + " clears output backpressure on " + (custom ? "a line sink" : "stdout"), async () => {
+  const command = `
+    const lines = console[Symbol.asyncIterator]();
+    const hello = JSON.parse((await lines.next()).value);
+    const send = msg => console.log(JSON.stringify(msg));
+    send({ type: "ok", protocol: hello.protocol, in: 0 });
+    send({ type: "replayed", out: 0, bytes: 0, lingerMs: 1000 });
+    send({ type: "out", seq: 1, line: "a".repeat(256 * 1024) });
+    const next = await lines.next();
+    if (!next.done && JSON.parse(next.value).type === "in") {
+      send({ type: "out", seq: 2, line: "last" });
+      send({ type: "exit", code: 0, signal: null, out: 2 });
+    }
+  `;
+  const child = channel({
+    ssh: [process.execPath, "--no-env-file", "-e", command],
+    spawn: { argv: ["fixture"], cwd: ".", env: {} }, remoteCommand: "attach",
+  });
+  const sink = new PassThrough();
+  const target = custom ? sink : child.stdout!;
+  let blocked = false;
+  if (custom) child.onLine!(line => { blocked = !sink.write(line + "\n"); }, () => blocked ? sink : undefined, () => sink.end());
+  try {
+    await until("paused output", () => target.listenerCount("drain") > 0);
+    expect(target.listenerCount("drain")).toBe(1);
+    if (action === "cancel") {
+      expect(child.kill("SIGTERM")).toBeTrue();
+    } else {
+      child.sendLine!("next");
+      let output = "";
+      for await (const chunk of target) output += chunk;
+      expect(output).toBe("a".repeat(256 * 1024) + "\nlast\n");
+      expect(child.exitCode).toBe(0);
+    }
+    expect(target.listenerCount("drain")).toBe(0);
+  } finally {
+    child.kill("SIGTERM");
+    target.destroy();
+  }
+});
 
 test("an unterminated worker input reaches the bound without ever receiving EOF", async () => {
   // Reuse the same chunk. The parser must count streamed bytes even when

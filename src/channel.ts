@@ -168,15 +168,26 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
       sendHistory(line);
     } catch { /* Optional local metadata. */ }
   };
+  // A sink can outlive many SSH attachments and may never drain on cancel.
+  // Remove its listener as soon as this transport stops owning output.
+  let releaseOutput: (() => void) | undefined;
+  const pauseOutput = (target: Writable) => {
+    const source = child?.stdout;
+    if (!source || releaseOutput) return;
+    source.pause();
+    const resume = () => {
+      target.off("drain", resume);
+      releaseOutput = undefined;
+      source.resume();
+    };
+    releaseOutput = resume;
+    target.once("drain", resume);
+  };
   let sink = {
     line: (l: string) => { chunkOut += `${l}\n`; },
     flush: () => {
       if (!chunkOut) return;
-      const source = child?.stdout;
-      if (!stdout.write(chunkOut) && source) {
-        source.pause();
-        stdout.once("drain", () => source.resume());
-      }
+      if (!stdout.write(chunkOut)) pauseOutput(stdout);
       chunkOut = "";
     },
     end: () => { sink.flush(); stdout.end(); },
@@ -258,6 +269,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   const finish = (code: number | null, signal: NodeJS.Signals | null = null, err?: Error) => {
     if (finished) return;
     finished = true;
+    releaseOutput?.();
     stdinParser.stop();
     inQueue.clear();
     history.clear();
@@ -333,6 +345,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
       parser.stop();
       ready = false;
       if (child === proc) child = undefined;
+      releaseOutput?.();
     };
     const reject = (msg: string, code: number) => {
       console.error(`cli-remote: ${msg}`);
@@ -455,7 +468,13 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
       }
       reconnectTimer = setTimeout(connect, delay);
     };
-    proc.stdout!.on("data", (c: Buffer) => { lastContact = Date.now(); parser.push(c); sink.flush(); changed(); });
+    proc.stdout!.on("data", (c: Buffer) => {
+      if (finished || child !== proc) return;
+      lastContact = Date.now();
+      parser.push(c);
+      sink.flush();
+      changed();
+    });
     proc.on("error", onEnd).on("close", () => onEnd());
   };
 
@@ -473,11 +492,8 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     sendLine: pushIn,
     onLine: (line, flush, end) => {
       sink = { line, end, flush: () => {
-        const blocked = flush(), source = child?.stdout;
-        if (blocked && source) {
-          source.pause();
-          blocked.once("drain", () => source.resume());
-        }
+        const blocked = flush();
+        if (blocked) pauseOutput(blocked);
       } };
     },
   };

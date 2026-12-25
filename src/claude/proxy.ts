@@ -468,15 +468,17 @@ export function proxy(child: SpawnLike, s: Session, stash?: ToolStash): SpawnedP
   if (child.onLine) child.onLine(onOutLine, flushOut, () => { flushOut(); stdout.end(); });
   else {
     const outParser = createLineParser(onOutLine, undefined, Infinity);
+    const resume = () => child.stdout!.resume();
     child.stdout!.on("data", (c: Buffer) => {
       outParser.push(c);
       sample?.(true);
       if (flushOut()) {
         child.stdout!.pause();
-        stdout.once("drain", () => child.stdout!.resume());
+        stdout.once("drain", resume);
       }
     })
-      .on("end", () => { outParser.flush(); flushOut(); stdout.end(); });
+      .on("end", () => { outParser.flush(); flushOut(); stdout.end(); })
+      .once("close", () => { stdout.off("drain", resume); outParser.stop(); });
   }
   return {
     stdin, stdout,

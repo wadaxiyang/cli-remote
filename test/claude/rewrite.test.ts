@@ -1,11 +1,32 @@
 import type { FileEditOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import { describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { join } from "node:path";
 import { strip, widenMatcher } from "../../src/claude/names";
-import { commandPrefix, rewriter, type Session } from "../../src/claude/proxy";
+import { commandPrefix, proxy, rewriter, type Session } from "../../src/claude/proxy";
+import { until } from "../e2e/transport";
 import type { LocalReadOutput, ToolStash } from "../../src/claude/tools";
 import { projectKey, projectsDir } from "../../src/claude/sessions";
 import { quote, remoteCommand, rsh } from "../../src/claude/ssh";
+
+test("a direct Claude process exiting while its consumer is blocked releases its drain listener", async () => {
+  const child = spawn(process.execPath, ["--no-env-file", "-e",
+    'console.log("a".repeat(256 * 1024)); setInterval(() => {}, 1000)']);
+  const closed = once(child, "close");
+  const wrapped = proxy(child, { cwd: "/work/app", hostDir: ".cli-remote/ws/box/work/app", mode: "default" });
+  try {
+    await until("paused Claude output", () => wrapped.stdout.listenerCount("drain") > 0);
+    expect(wrapped.stdout.listenerCount("drain")).toBe(1);
+    wrapped.kill("SIGTERM");
+    await closed;
+    expect(wrapped.stdout.listenerCount("drain")).toBe(0);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    wrapped.stdout.destroy();
+    await closed;
+  }
+});
 
 describe("names", () => {
   test("strips the MCP prefix from whole tool names only", () => {
