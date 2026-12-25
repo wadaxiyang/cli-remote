@@ -12,14 +12,15 @@ import type {
   SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { CallToolRequestParams, JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstatSync } from "node:fs";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import { stableHash } from "stable-hash";
 import { EDITS, LOCAL, PREFIX, READS, strip } from "./names";
 import { SHELL } from "../platform";
 import { directActivity } from "../connections";
 import { projectKey, projectsDir } from "./sessions";
-import { hasRunningCommands, type NotebookCellResult, type StashedResult, type ToolStash } from "./tools";
+import { abs, hasRunningCommands, type EditGrant, type NotebookCellResult, type StashedResult, type ToolStash } from "./tools";
 import { createLineParser } from "../wire";
 
 import type { SpawnLike } from "../channel";
@@ -33,6 +34,21 @@ const BRIDGE_SERVER = "cc";
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const jsonText = (s: string) => JSON.stringify(s).slice(1, -1);
 const inside = (path: string, dir: string) => { const r = relative(dir, path); return !r.startsWith("..") && !isAbsolute(r); };
+// A directory grant does not follow aliases. A missing suffix is valid for
+// creation, provided none of the existing components redirects the edit.
+function directPath(path: string) {
+  let current = parse(path).root;
+  if (!current || path.includes("\0") || path.split(sep).includes("..")) return false;
+  try {
+    for (const part of path.slice(current.length).split(sep)) {
+      current = join(current, part);
+      const info = lstatSync(current, { throwIfNoEntry: false });
+      if (!info) break;
+      if (!info.isDirectory() && (!info.isFile() || info.nlink !== 1)) return false;
+    }
+    return true;
+  } catch { return false; }
+}
 const COMPOUND = /[;&|`<>\n]|\$\(/;
 
 /** The prefix claude would suggest approving: the command, plus its subcommand when it has one. */
@@ -66,7 +82,7 @@ type TranscriptMirrorFrame = {
 type Control = SDKControlRequest | SDKControlResponse | { type: "control_cancel_request"; request_id: string };
 type OutboundFrame = SDKMessage | Control | TranscriptMirrorFrame;
 type InboundFrame = Control | SDKUserMessage;
-type PendingToolUse = { id: string; name: string; inputHash: string };
+type PendingToolUse = { id: string; name: string; inputHash: string; edit?: EditGrant };
 type Delivery = { entry: StashedResult; hook: boolean; live: boolean; mirror: boolean; inContext?: boolean };
 
 const firstTextBlock = (content: ToolResultContent): string | undefined =>
@@ -100,6 +116,7 @@ function withEditDefaults<T>(toolName: string, input: T): T {
 export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) => void) {
   let ready = false, turns = 0;
   let pendingMode: string | undefined;
+  let editGeneration = 0;
   const controls = new Set<string>(), approvals = new Set<string>(), background = new Set<string>();
   const idle = () => ready && !turns && !controls.size && !approvals.size && !background.size && !hasRunningCommands();
   const hostPath = new RegExp(`(?:/[^"\\\\/\\s]+)*/${escape(jsonText(s.hostDir))}(?=["/\\\\\\s]|$)`, "g");
@@ -121,8 +138,10 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
     if (!LOCAL.includes(name)) return;
     const inputHash = stableHash(input ?? {});
     const existing = pending.find((p) => p.id === id);
-    if (existing) { existing.inputHash = inputHash; return; }
-    pending.push({ id, name, inputHash });
+    if (existing) { existing.inputHash = inputHash; return existing; }
+    const item: PendingToolUse = { id, name, inputHash };
+    pending.push(item);
+    return item;
   };
 
   /**
@@ -137,21 +156,21 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
     const params = msg.params as CallToolRequestParams | undefined;
     const toolName = params?.name ?? "";
     const metaTuId = params?._meta?.["claudecode/toolUseId"];
-    if (typeof metaTuId === "string" && metaTuId) {
-      const idx = pending.findIndex((p) => p.id === metaTuId);
-      if (idx >= 0) pending.splice(idx, 1);
-      resolved.delete(metaTuId);
-      toolUseToReqId.set(metaTuId, reqId);
-      return;
+    const id = typeof metaTuId === "string" && metaTuId ? metaTuId : undefined;
+    let idx: number;
+    if (id) idx = pending.findIndex(p => p.id === id);
+    else {
+      const argHash = stableHash(params?.arguments ?? {});
+      idx = pending.findIndex((p) => p.name === toolName && p.inputHash === argHash);
+      if (idx < 0) idx = pending.findIndex((p) => p.name === toolName);
     }
-    const argHash = stableHash(params?.arguments ?? {});
-    let idx = pending.findIndex((p) => p.name === toolName && p.inputHash === argHash);
-    if (idx < 0) idx = pending.findIndex((p) => p.name === toolName);
-    if (idx >= 0) {
-      const [hit] = pending.splice(idx, 1);
-      resolved.delete(hit!.id);
-      toolUseToReqId.set(hit!.id, reqId);
-    }
+    const hit = idx < 0 ? undefined : pending.splice(idx, 1)[0];
+    const toolId = id ?? hit?.id;
+    if (hit?.edit) (stash.edits ??= new Map()).set(reqId, hit.edit);
+    else stash.edits?.delete(reqId);
+    if (!toolId) return;
+    resolved.delete(toolId);
+    toolUseToReqId.set(toolId, reqId);
   };
 
   // The SDK can deliver these three views out of order. A mirror batch
@@ -263,7 +282,8 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
   };
 
   const rewriteCanUseTool = (frame: SDKControlRequest, req: CanUseToolRequest, reply: (line: string) => void): string | null => {
-    recordToolUse(req.tool_use_id, req.tool_name, req.input);
+    const item = recordToolUse(req.tool_use_id, req.tool_name, req.input);
+    if (item) delete item.edit;
     const allow = () => {
       const result: PermissionResult = { behavior: "allow", updatedInput: req.input };
       const response: SDKControlResponse = {
@@ -287,22 +307,28 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
       if (req.description) req.description = req.description.replaceAll(PREFIX, "");
     }
     if (EDITS.includes(req.tool_name)) {
-      const target = String(req.input.file_path ?? req.input.notebook_path ?? "");
-      const resolvedTarget = target !== "" ? resolve(s.cwd, target) : "";
-      const isLocal = resolvedTarget !== "" && inside(resolvedTarget, s.cwd);
-      const isApproved = resolvedTarget !== "" && [...editDirs].some((d) => inside(resolvedTarget, d));
-      if (isApproved || (isLocal && pendingMode === undefined && s.mode === "acceptEdits")) return allow();
+      const name = req.tool_name, target = name === "NotebookEdit" ? req.input.notebook_path : req.input.file_path;
+      const path = (value: unknown) => typeof value === "string" && value ? abs({ root: s.cwd }, value) : "";
+      const resolvedTarget = path(target);
+      if (!directPath(resolvedTarget)) return suggest(undefined);
+      const isLocal = inside(resolvedTarget, s.cwd);
+      const eligible = () => (isLocal && pendingMode === undefined && s.mode === "acceptEdits") ||
+        [...editDirs].some(d => inside(resolvedTarget, d));
+      if (eligible()) {
+        const generation = editGeneration;
+        if (item) item.edit = (tool, file) => tool === name && generation === editGeneration && path(file) === resolvedTarget &&
+          eligible() && directPath(resolvedTarget);
+        return allow();
+      }
       req.input = withEditDefaults(req.tool_name, req.input);
       if (isLocal) return suggest([{ type: "setMode", mode: "acceptEdits", destination: "session" }]);
-      if (resolvedTarget !== "") {
-        req.decision_reason ??= "Path is outside allowed working directories";
-        return suggest([{ type: "addDirectories", directories: [dirname(resolvedTarget)], destination: "session" }]);
-      }
-      return suggest(undefined);
+      req.decision_reason ??= "Path is outside allowed working directories";
+      return suggest([{ type: "addDirectories", directories: [dirname(resolvedTarget)], destination: "session" }]);
     }
     if (READS.includes(req.tool_name)) {
       const target = String(req.input.file_path ?? req.input.path ?? "");
-      const resolvedTarget = target !== "" ? resolve(s.cwd, target) : s.cwd;
+      const resolvedTarget = target !== "" ? abs({ root: s.cwd }, target) : s.cwd;
+      if (!directPath(resolvedTarget)) return suggest(undefined);
       const isLocal = inside(resolvedTarget, s.cwd);
       if ([...editDirs, ...readDirs].some((d) => inside(resolvedTarget, d))) return allow();
       if (isLocal) return suggest([{ type: "addRules", rules: [{ toolName: "Read" }], behavior: "allow", destination: "session" }]);
@@ -334,6 +360,9 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
           // PostToolUse is optional. Do not let denied tools or missing
           // callbacks bias the next turn's FIFO matching.
           pending.length = 0;
+          // A queued SDK handler can still claim its check after result.
+          // Expire it in place instead of turning it into an unchecked call.
+          editGeneration++;
           for (const [id, delivery] of resolved) if (delivery.live && delivery.mirror) resolved.delete(id);
           for (const [id, req] of toolUseToReqId) if (!stash?.has(req)) toolUseToReqId.delete(id);
         }
@@ -430,7 +459,10 @@ export function rewriter(s: Session, stash?: ToolStash, register?: (id: string) 
     if (m.type === "user") turns++;
     if (m.type === "control_request") {
       controls.add(m.request_id);
-      if (m.request?.subtype === "interrupt") approvals.clear();
+      if (m.request?.subtype === "interrupt") {
+        editGeneration++;
+        approvals.clear();
+      }
       if (m.request?.subtype === "set_permission_mode") {
         pendingMode = m.request_id;
         s.mode = m.request.mode;

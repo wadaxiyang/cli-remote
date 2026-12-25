@@ -1,5 +1,5 @@
 // Local model responses for the long-running native CLI pair. Each backend
-// gets one outstanding synthetic prompt. Only a fixed command can be sent.
+// gets one outstanding synthetic prompt. Only fixed fixture tools can be sent.
 import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { codexBinary } from "../../src/distribution/runtime";
@@ -8,7 +8,8 @@ import { stream } from "./claude-stream";
 import { codexConfig, codexStream } from "./codex-stream";
 
 const command = "pwd >> executions && sleep 0.3 && cat marker";
-type Probe = { prompt: string; marker: string; work: string; calls: number };
+const edits = { direct: "valid.txt", queued: "queued.txt", linked: "link/item.txt" };
+type Probe = { prompt: string; marker: string; work: string; calls: number; edit?: keyof typeof edits };
 
 export function nativeModels(center: string, watchAuth = false) {
   const claude = process.env.CLI_REMOTE_TEST_CLAUDE_BIN ??
@@ -35,12 +36,18 @@ export function nativeModels(center: string, watchAuth = false) {
       const id = crypto.randomUUID();
       if (probe.calls === 1) {
         if (!last || !JSON.stringify(last).includes(probe.prompt)) return invalid();
+        if (cc && probe.edit) return stream(body.model, { name: "mcp__cc__Write",
+          input: { file_path: edits[probe.edit], content: probe.marker } });
         return cc ? stream(body.model, { name: "mcp__cc__Bash", input: { command } }) :
           codexStream(body.model, { type: "function_call", name: "exec_command", id: "fc_" + id,
             call_id: "c_" + id, arguments: JSON.stringify({ cmd: "pwd && cat marker && sleep 0.3" }) }, id);
       }
       const result = cc ? last?.content?.findLast((b: any) => b.type === "tool_result") :
         last?.type === "function_call_output" ? last : undefined;
+      if (cc && probe.edit) {
+        if (!result || !!result.is_error !== (probe.edit !== "direct")) return invalid();
+        return stream(body.model, undefined, "edit checked");
+      }
       if (!result || !JSON.stringify(result).includes(probe.marker) ||
           (!cc && !JSON.stringify(result).includes(probe.work))) return invalid();
       return cc ? stream(body.model, undefined, probe.marker) : codexStream(body.model, {
@@ -70,8 +77,8 @@ exec ${quote(realpathSync(claude))} "$@"
 `, { mode: 0o700 });
     return {
       authCount: () => statSync(auth).size,
-      start(backend: string, marker: string, work: string) {
-        const probe = { prompt: "probe " + crypto.randomUUID(), marker, work, calls: 0 };
+      start(backend: string, marker: string, work: string, edit?: keyof typeof edits) {
+        const probe = { prompt: "probe " + crypto.randomUUID(), marker, work, calls: 0, edit };
         probes.set(backend, probe);
         return { prompt: probe.prompt, calls: () => probe.calls, verified: () => !failed && probe.calls === 2 };
       },

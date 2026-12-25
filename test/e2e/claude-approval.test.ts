@@ -1,10 +1,71 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { interruptWriter } from "../sqlite-holder";
 import { entry } from "./client";
 import { nativeModels } from "./native-models";
 import { laboratory } from "./reliability";
 import { until } from "./transport";
+
+for (const kind of ["linked", "queued"] as const)
+test("Claude acceptEdits does not write through a " + kind + " project redirect", async () => {
+  const lab = await laboratory(process.env.CLI_REMOTE_TEST_SSH === "1");
+  const w = lab.worker(0);
+  let models: ReturnType<typeof nativeModels> | undefined;
+  try {
+    models = nativeModels(lab.center);
+    const peer = await w.open("cc", false);
+    const { sessionId } = await peer.call("session/new", { cwd: w.work, mcpServers: [] });
+    await peer.call("session/set_config_option", { sessionId, configId: "mode", value: "acceptEdits" });
+    const prompt = (text: string) => peer.call("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+    const marker = crypto.randomUUID(), valid = models.start("cc", marker, w.work, "direct");
+    expect((await prompt(valid.prompt)).stopReason).toBe("end_turn");
+    expect(valid.verified()).toBeTrue();
+    expect(readFileSync(join(w.work, "valid.txt"), "utf8")).toBe(marker);
+    expect(peer.events).not.toContain("session/request_permission");
+    const other = join(w.home, "item.txt");
+    writeFileSync(other, "untouched");
+    const check = models.start("cc", marker, w.work, kind);
+    let reply: ReturnType<typeof prompt> | undefined;
+    if (kind === "linked") {
+      symlinkSync(w.home, join(w.work, "link"));
+      reply = prompt(check.prompt);
+    } else {
+      const locks = [...new Bun.Glob("cli-remote/file-locks/*.lock").scanSync({ cwd: w.env.XDG_STATE_HOME, absolute: true })];
+      expect(locks).toHaveLength(1);
+      await interruptWriter(w.home, locks[0]!, async () => {
+        reply = prompt(check.prompt);
+        void reply.catch(() => {});
+        // Only inspect the disposable ACP client's own adapter child.
+        await until("Claude adapter waiting for its project lock", () => {
+          const tasks = "/proc/" + peer.pid + "/task";
+          return readdirSync(tasks).some(task => {
+            try {
+              const children = readFileSync(join(tasks, task, "children"), "utf8").trim().split(/\s+/);
+              return children.some(pid => {
+                if (!pid) return false;
+                const dir = "/proc/" + pid + "/fd";
+                return readdirSync(dir).some(fd => {
+                  try { return readlinkSync(join(dir, fd)) === locks[0]; } catch { return false; }
+                });
+              });
+            } catch { return false; }
+          });
+        });
+        symlinkSync(other, join(w.work, "queued.txt"));
+      });
+    }
+    const reason = await reply!.then(result => result.stopReason, () => "failed");
+    expect(readFileSync(other, "utf8")).toBe("untouched");
+    expect(peer.events.filter(e => e === "session/request_permission")).toHaveLength(kind === "linked" ? 1 : 0);
+    expect(reason).toBe("end_turn");
+    expect(check.verified()).toBeTrue();
+    expect(models.ok()).toBeTrue();
+  } finally {
+    try { await lab.close(); }
+    finally { models?.close(); }
+  }
+}, 25000);
 
 test("Claude cancels during SSH loss before a late approval can run the pending command", async () => {
   const lab = await laboratory(process.env.CLI_REMOTE_TEST_SSH === "1");

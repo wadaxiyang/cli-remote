@@ -60,12 +60,13 @@ export type StashedResult =
   | { tool: "Grep"; output: GrepOutput }
   | { tool: "NotebookEdit"; output: NotebookEditOutput };
 
-/** Per-session map from MCP `tools/call` JSON-RPC `requestId` to its native structured output. */
-export type ToolStash = Map<string, StashedResult>;
+export type EditGrant = (name: string, path: string | undefined) => boolean;
+/** Per-query correlation with the SDK's local MCP request ID in both directions. */
+export type ToolStash = Map<string, StashedResult> & { edits?: Map<string, EditGrant> };
 
 export const workspace = (root: string, state = process.env.XDG_STATE_HOME || join(home, ".local/state")): Workspace =>
   ({ root, cwd: root, state });
-export const abs = (ws: Workspace, p: string) =>
+export const abs = (ws: Pick<Workspace, "root">, p: string) =>
   p === "~" || p.startsWith("~/") || p.startsWith("~\\") ? resolve(home, p.slice(2)) : isAbsolute(p) ? p : resolve(ws.root, p);
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }] });
 const err = (text: string) => ({ ...ok(text), isError: true });
@@ -164,14 +165,22 @@ function defineTool<Schema extends Record<string, z.ZodType>>(
       schema,
       (args, rawExtra) => {
         const extra = rawExtra as McpExtra | undefined;
+        const requestId = extra?.requestId === undefined ? undefined : String(extra.requestId);
+        const editGrant = requestId === undefined ? undefined : stash?.edits?.get(requestId);
+        if (requestId !== undefined) stash?.edits?.delete(requestId);
         const stashResult = (result: StashedResult) => {
-          if (stash && extra?.requestId !== undefined) stash.set(String(extra.requestId), result);
+          if (requestId !== undefined) stash?.set(requestId, result);
         };
         const signal = turn ? AbortSignal.any([turn(), ...(extra?.signal ? [extra.signal] : [])]) : extra?.signal;
         signal?.throwIfAborted();
         const check = () => {
           signal?.throwIfAborted();
           turn?.().throwIfAborted();
+          if (editGrant) {
+            const input = args as { file_path?: string; notebook_path?: string };
+            if (!editGrant(name, name === "NotebookEdit" ? input.notebook_path : input.file_path))
+              throw new Error("Claude edit approval expired or target changed");
+          }
         };
         const run = () => {
           check();
