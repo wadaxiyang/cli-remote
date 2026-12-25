@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { entry } from "./client";
 import { nativeModels } from "./native-models";
 import { laboratory } from "./reliability";
 import { until } from "./transport";
@@ -75,6 +76,87 @@ exec "$0.model" "$@"
   } finally {
     decision.resolve(false);
     worker.online();
+    try { await lab.close(); }
+    finally { models?.close(); }
+  }
+}, 30_000);
+
+test("a concurrent Claude status helper stays separate across a project tool disconnect", async () => {
+  const lab = await laboratory(process.env.CLI_REMOTE_TEST_SSH === "1");
+  const w = lab.worker(0), roles = join(w.home, "ssh-roles");
+  const hold = join(lab.center, "hold-status"), pid = join(lab.center, "status-pid");
+  const connections = () => readdirSync(roles).map(name => name.replace(/^\d+\./, "")).sort();
+  const decision = Promise.withResolvers<boolean>(), requests: string[] = [];
+  let helper: Bun.Subprocess | undefined;
+  let models: ReturnType<typeof nativeModels> | undefined;
+  try {
+    mkdirSync(roles);
+    models = nativeModels(lab.center);
+    const cli = join(lab.center, ".local/bin/claude");
+    renameSync(cli, cli + ".model");
+    // Only hold our own explicit status request. The adapter's --json
+    // probes keep running independently and must finish as usual.
+    writeFileSync(hold, "");
+    writeFileSync(cli, `#!/bin/sh
+if [ "$*" = "auth status" ]; then
+  echo "$$" > "$HOME/status-pid"
+  while [ -e "$HOME/hold-status" ]; do sleep 0.05; done
+fi
+exec "$0.model" "$@"
+`, { mode: 0o700 });
+    const marker = crypto.randomUUID(), file = join(w.work, "executions");
+    writeFileSync(join(w.work, "marker"), marker);
+    const probe = models.start("cc", marker, w.work);
+    const peer = await w.open("cc", id => {
+      requests.push(id);
+      return decision.promise;
+    });
+    const { sessionId } = await peer.call("session/new", { cwd: w.work, mcpServers: [] });
+    const turn = peer.call("session/prompt", { sessionId, prompt: [{ type: "text", text: probe.prompt }] });
+    void turn.catch(() => {});
+    await until("manual approval", () => requests.length > 0);
+    expect(requests).toEqual([sessionId]);
+    await until("project only", async () => (await lab.status()).instances.length === 1 &&
+      connections().join() === "worker");
+    const [project] = (await lab.status()).instances;
+    expect(project!.workerId).toBeTruthy();
+    helper = Bun.spawn([...entry, "cc", "--host", w.env.CLI_REMOTE_HOST, "--helper", "auth", "status"],
+      { cwd: w.work, env: w.env, stdio: ["ignore", "ignore", "ignore"] });
+    await until("helper started", async () => existsSync(pid) && !!readFileSync(pid, "utf8").trim() &&
+      (await lab.status()).instances.length === 2 && connections().join() === "helper,worker");
+    const helperPid = Number(readFileSync(pid, "utf8"));
+    const assertPair = async () => {
+      const { instances } = await lab.status();
+      expect(instances).toHaveLength(2);
+      expect(instances.find(i => i.workerId)).toMatchObject({ id: project!.id, pid: project!.pid, state: "running" });
+      expect(instances.find(i => !i.workerId)).toMatchObject({ pid: helperPid, state: "running" });
+      expect(connections()).toEqual(["helper", "worker"]);
+    };
+    await assertPair();
+    expect(existsSync(file)).toBeFalse();
+    decision.resolve(true);
+    await until("worker append", () => existsSync(file) && readFileSync(file, "utf8").length > 0);
+    await w.cut();
+    await until("project reattached", () => w.connection()?.state === "connected");
+    expect(w.connection()?.reconnects).toBe(1);
+    expect((await turn).stopReason).toBe("end_turn");
+    expect(peer.messages.filter(m => m === marker)).toHaveLength(1);
+    expect(probe.verified()).toBeTrue();
+    expect(requests).toEqual([sessionId]);
+    expect(readFileSync(file, "utf8")).toBe(w.work + "\n");
+    expect(existsSync(join(project!.cwd, "executions"))).toBeFalse();
+    await assertPair();
+    rmSync(hold);
+    expect(await helper.exited).toBe(0);
+    await until("helper released", () => connections().join() === "worker");
+    expect((await lab.status()).instances.map(i => i.id)).toEqual([project!.id]);
+    await peer.close();
+    await until("project released", async () => !(await lab.status()).instances.length && !connections().length);
+    expect(models.ok()).toBeTrue();
+  } finally {
+    decision.resolve(false);
+    rmSync(hold, { force: true });
+    if (helper) await helper.exited;
     try { await lab.close(); }
     finally { models?.close(); }
   }
