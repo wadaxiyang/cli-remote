@@ -182,12 +182,19 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     end: () => { sink.flush(); stdout.end(); },
   };
 
-  let queued = 0, acknowledged = 0, sent = 0;
+  // Bound the daemon's pending data while its child is blocked. Control
+  // frames stay independent. A single larger line can still travel alone.
+  const windowBytes = 1024 * 1024, windowLines = 256;
+  let queued = 0, acknowledged = 0, sent = 0, outstanding = 0;
   const flushInput = () => {
     const output = child?.stdin;
     if (!ready || !output?.writable || output.writableNeedDrain) return;
-    while (sent < nextIn) {
-      const line = inQueue.get(++sent)!;
+    while (sent < nextIn && sent - acknowledged < windowLines) {
+      const line = inQueue.get(sent + 1)!;
+      const size = Buffer.byteLength(line) + 1;
+      if (outstanding && outstanding + size > windowBytes) return;
+      sent++;
+      outstanding += size;
       if (!output.write(encodeMsg({ type: "in", seq: sent, line }))) {
         output.once("drain", () => { if (child?.stdin === output) flushInput(); });
         break;
@@ -240,7 +247,9 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     if (!Number.isSafeInteger(seq) || seq < acknowledged || seq > sent) return false;
     while (acknowledged < seq) {
       const key = ++acknowledged;
-      queued -= Buffer.byteLength(inQueue.get(key)!) + 1;
+      const size = Buffer.byteLength(inQueue.get(key)!) + 1;
+      outstanding -= size;
+      queued -= size;
       inQueue.delete(key);
     }
     if (stdin.isPaused() && queued < dataMaxBytes / 4) stdin.resume();
@@ -378,6 +387,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
           lastActivity = undefined;
           attempt = busyRetries = 0;
           sent = acknowledged;
+          outstanding = 0;
           settled();
           if (resumed) opts.onReconnecting?.(false);
           if (track && (resumed || opts.spawn.argv[0] === "claude")) linkState("connected");
@@ -408,6 +418,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
           sink.line(msg.line);
         } else if (msg.type === "ack_in") {
           if (!ack(msg.seq)) return reject("invalid daemon acknowledgement", 1);
+          flushInput();
         } else if (msg.type === "stderr") {
           if (typeof msg.text !== "string") return reject("invalid daemon diagnostic", 1);
           process.stderr.write(msg.text);

@@ -175,3 +175,28 @@ test("an initial conflict or a non-attachment busy response is final", async () 
     expect(state.missing).not.toBeTrue();
   }
 });
+
+for (const large of [false, true]) test("unacknowledged " + (large ? "large" : "small") + " inputs have a bounded send window across reattachment", async () => {
+  const window = large ? 1 : 256;
+  const lines = Array.from({ length: window + 2 }, (_, n) => (large && n < 2 ? "x".repeat(1024 * 1024) : "") + String(n));
+  const result = await mockAttach(`
+    const window = ${window};
+    ok(hello.spawn ? 0 : window);
+    replayed(0);
+    if (hello.spawn) {
+      for (let i = 1; i <= window; ++i) if ((await next()).seq !== i) { fail(); process.exit(); }
+      // Keep the pipe readable, but withhold acknowledgements. The next
+      // attachment confirms the accepted prefix and consumes the rest.
+      if (await Promise.race([next(), Bun.sleep(150).then(() => null)])) fail();
+      else process.exit();
+    } else {
+      for (let i = window + 1; i <= window + 2; ++i) {
+        const msg = await next();
+        if (msg.seq !== i || !msg.line.endsWith(String(i - 1))) { fail(); process.exit(); }
+        send({type: "ack_in", seq: i});
+      }
+      exit(0);
+    }
+  `, lines.join("\n") + "\n");
+  expect(result.code).toBe(0);
+});

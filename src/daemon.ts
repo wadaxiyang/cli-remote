@@ -137,6 +137,7 @@ type Instance = {
     owners: Set<string>; shared: boolean; lastActivity?: InstanceInfo["activity"];
     disconnectId?: string;
   };
+  inputBlocked?: boolean; flushInput?: () => void;
   drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number; resetSpool?: boolean;
@@ -348,7 +349,13 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
       if (!text) return;
       if (!send(inst.client, { type: "stderr", text })) inst.stderrPending = (inst.stderrPending + text).slice(-STDERR_TAIL_BYTES);
     };
-    child.stdin!.on("error", () => {});
+    // The pipe survives attachments. Keep one listener, never a callback
+    // for each stale socket, and only flush the current transport's queue.
+    const writable = () => {
+      inst.inputBlocked = false;
+      inst.flushInput?.();
+    };
+    child.stdin!.on("error", () => {}).on("drain", writable).on("close", writable);
     child.stdout!
       .on("data", (c: Buffer) => { stdoutParser.push(c); flushOut(); })
       .on("end", () => { stdoutParser.flush(); flushOut(); });
@@ -387,6 +394,30 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
     let querying = false;
     const endJson = (obj: object, cb?: () => void) => { parser.stop(); socket.end(`${JSON.stringify(obj)}\n`, cb); };
     const fail = (code: "gone" | "busy" | "refused", message: string) => endJson({ type: "error", code, message });
+
+    // Keep probes, close and cancellation controls readable while a child
+    // stops consuming stdin. Pending inputs belong to this attachment only.
+    // A replacement will send them again from its last acknowledged cursor.
+    const pending = new Map<number, string>();
+    const limit = Math.max(cap, DEFAULT_SPOOL_BYTES);
+    let pendingBytes = 0;
+    const cost = (line: string) => Math.max(64, Buffer.byteLength(line) + 1);
+    const writeInput = (inst: Instance, seq: number, line: string) => {
+      const stdin = inst.child.stdin;
+      if (!stdin?.writable) return fail("gone", "child input closed");
+      inst.inputBlocked = !stdin.write(line + "\n");
+      inst.inSeq = seq;
+      send(socket, { type: "ack_in", seq });
+    };
+    const flushInput = () => {
+      if (!attached || attached.client !== socket || attached.replaying) return;
+      for (const [seq, line] of pending) {
+        if (attached.inputBlocked || !socket.writable) return;
+        pending.delete(seq);
+        pendingBytes -= cost(line);
+        writeInput(attached, seq, line);
+      }
+    };
 
     const onLine = (raw: string) => {
       if (stopping) return fail("refused", "daemon stopping");
@@ -427,15 +458,14 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
         if (attached.replaying) return fail("refused", "input before replay completed");
         if (!Number.isSafeInteger(msg.seq) || msg.seq <= 0 || typeof msg.line !== "string" || msg.line.includes("\n"))
           return fail("refused", "invalid in message");
-        if (msg.seq <= attached.inSeq) return;
-        if (msg.seq !== attached.inSeq + 1) return fail("refused", "gap in daemon input");
-        if (!attached.child.stdin?.writable) return fail("gone", "child input closed");
-        if (!attached.child.stdin.write(msg.line + "\n") && !socket.isPaused()) {
-          socket.pause();
-          attached.child.stdin.once("drain", () => socket.resume());
-        }
-        attached.inSeq = msg.seq;
-        return void send(socket, { type: "ack_in", seq: msg.seq });
+        const received = attached.inSeq + pending.size;
+        if (msg.seq <= received) return;
+        if (msg.seq !== received + 1) return fail("refused", "gap in daemon input");
+        if (!attached.inputBlocked) return writeInput(attached, msg.seq, msg.line);
+        pendingBytes += cost(msg.line);
+        if (pendingBytes > limit) return fail("refused", "daemon input queue full");
+        pending.set(msg.seq, msg.line);
+        return;
       }
 
       if (req.launcherChange === true) {
@@ -622,7 +652,8 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
       inst.replaying = true;
       inst.child.stdout?.pause();
       socket.pause();
-      parser.setMaxBytes(Math.max(cap, DEFAULT_SPOOL_BYTES));
+      parser.setMaxBytes(limit);
+      inst.flushInput = flushInput;
       const onClose = () => {
         if (inst.client === socket) inst.drop?.(false);
       };
@@ -631,6 +662,8 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
         parser.stop();
         clearInterval(probeTimer);
         socket.off("close", onClose).off("error", onClose);
+        pending.clear();
+        inst!.flushInput = undefined;
         inst!.client = inst!.drop = undefined;
         socket.off("drain", pump);
         inst!.replaying = false;

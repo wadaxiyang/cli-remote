@@ -289,3 +289,86 @@ exec sh -c "$cmd"
     expect((await live.next()).line).toBe("still running");
   } finally { client.kill(); await client.exited; await lab.close(); }
 }, 15000);
+
+test("replacing a blocked Codex transport cannot bypass child input backpressure", async () => {
+  const lab = await fixture();
+  const hold = join(lab.home, "hold-input");
+  try {
+    writeFileSync(hold, "");
+    // Do not open stdin until the final attachment. Emit lengths only.
+    const sink = `
+      import { existsSync } from "node:fs";
+      import { createInterface } from "node:readline";
+      while (existsSync(process.env.HOME + "/hold-input")) await Bun.sleep(5);
+      for await (const line of createInterface({input: process.stdin})) console.log(line.length);
+    `;
+    writeFileSync(join(lab.home, ".local/bin/cli-remoted"),
+      "#!/bin/sh\nexec " + quote(process.execPath) + " --no-env-file -e " + quote(sink) + "\n");
+    const first = lab.start();
+    expect(await first.next()).toMatchObject({ type: "ok", in: 0 });
+    expect((await first.next()).type).toBe("replayed");
+    const bytes = 2 * 1024 * 1024;
+    first.send({ type: "in", seq: 1, line: "x".repeat(bytes) });
+    expect(await first.next()).toMatchObject({ type: "ack_in", seq: 1 });
+    const [initial] = await lab.status();
+    for (let epoch = 2; epoch <= 14; ++epoch) {
+      const next = lab.open(epoch);
+      expect(await next.next()).toMatchObject({ type: "ok", in: 1 });
+      expect((await next.next()).type).toBe("replayed");
+      next.send({ type: "in", seq: 2, line: epoch === 14 ? "second" : "superseded" });
+      next.send({ type: "in", seq: 2, line: "duplicate" });
+      next.send({ type: "in", seq: 3, line: "third" });
+      const [active] = await lab.status();
+      expect(active.pid).toBe(initial.pid);
+      if (epoch !== 14) continue;
+      rmSync(hold);
+      const received = [];
+      for (let n = 0; n < 5; ++n) received.push(await next.next());
+      expect(received.filter(m => m.type === "ack_in").map(m => m.seq)).toEqual([2, 3]);
+      expect(received.filter(m => m.type === "out").map(m => [m.seq, m.line]))
+        .toEqual([[1, String(bytes)], [2, "6"], [3, "5"]]);
+      expect((await lab.status())[0]).toMatchObject({ inSeq: 3, outSeq: 3 });
+    }
+  } finally { rmSync(hold, { force: true }); await lab.close(); }
+}, 10000);
+
+test("close and liveness replies still pass a blocked writer without submitting queued input", async () => {
+  const lab = await fixture(100);
+  try {
+    writeFileSync(join(lab.home, ".local/bin/cli-remoted"), "#!/bin/sh\nexec sleep 20\n");
+    const first = lab.start();
+    expect((await first.next()).type).toBe("ok");
+    expect((await first.next()).type).toBe("replayed");
+    first.send({ type: "in", seq: 1, line: "x".repeat(2 * 1024 * 1024) });
+    const answer = (p: {probe: number}) => first.send({ type: "codexAlive", probe: p.probe });
+    let ack = await first.next();
+    while (ack.type === "codexProbe") { answer(ack); ack = await first.next(); }
+    expect(ack).toMatchObject({ type: "ack_in", seq: 1 });
+    for (let seq = 2; seq <= 10; ++seq) first.send({ type: "in", seq, line: "queued" });
+    for (let i = 0; i < 4; ++i) {
+      const probe = await first.next();
+      expect(probe.type).toBe("codexProbe");
+      answer(probe);
+    }
+    expect((await lab.status())[0]).toMatchObject({ state: "running", inSeq: 1 });
+    first.send({ type: "close" });
+    await wait(async () => !(await lab.status()).length);
+  } finally { await lab.close(); }
+}, 10000);
+
+test("blocked non-Codex input cannot hide a disconnected worker from expiry", async () => {
+  const lab = await fixture(30000, 500);
+  try {
+    writeFileSync(join(lab.home, ".local/bin/cli-remoted"), "#!/bin/sh\nexec sleep 20\n");
+    const first = lab.open(1, { codexEpoch: undefined, spawn: { ...lab.spawn, argv: ["cli-remoted", "worker-acp"] } });
+    expect((await first.next()).type).toBe("ok");
+    expect((await first.next()).type).toBe("replayed");
+    first.send({ type: "in", seq: 1, line: "x".repeat(2 * 1024 * 1024) });
+    expect(await first.next()).toMatchObject({ type: "ack_in", seq: 1 });
+    first.send({ type: "in", seq: 2, line: "unconfirmed" });
+    first.socket.end();
+    await wait(async () => (await lab.status())[0]?.state === "detached");
+    expect((await lab.status())[0]?.inSeq).toBe(1);
+    await wait(async () => !(await lab.status()).length);
+  } finally { await lab.close(); }
+}, 10000);
