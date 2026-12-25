@@ -50,8 +50,8 @@ async function stage(dir: string, tmp: string, create: boolean) {
 
 // The workspace lock serializes our own tools. Check the observed revision
 // again after the async write for other editors. Never retry a publication.
-export async function save(path: string, content: string, before: BigIntStats | undefined, signal?: AbortSignal) {
-  signal?.throwIfAborted();
+export async function save(path: string, content: string, before: BigIntStats | undefined, check?: () => void) {
+  check?.();
   const target = before ? realpathSync(path) : path;
   const parent = dirname(target);
   if (before) checkTarget(target, before);
@@ -65,7 +65,7 @@ export async function save(path: string, content: string, before: BigIntStats | 
     const staged = await stage(dir, tmp, !before);
     const { file } = staged;
     try {
-      signal?.throwIfAborted();
+      check?.();
       await file.writeFile(content);
       const info = await file.stat({ bigint: true });
       if (info.size !== BigInt(Buffer.byteLength(content))) throw new Error("Incomplete file write.");
@@ -77,7 +77,7 @@ export async function save(path: string, content: string, before: BigIntStats | 
       }
       const named = staged.named && fstatSync(file.fd, { bigint: true });
       await file.sync();
-      signal?.throwIfAborted();
+      check?.();
       if ((before && realpathSync(path) !== target) ||
           (fd !== undefined && !sameFile(fstatSync(fd, { bigint: true }), statSync(parent, { bigint: true }))))
         throw new Error("File target changed during edit.");

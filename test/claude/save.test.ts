@@ -129,7 +129,7 @@ for (const fault of ["cancel", "kill", "replace", "retarget", "create", "move-di
             case "flush": throw Object.assign(new Error("Flush failed"), { code: "EIO" });
           }
         };
-        try { await save(file, "internal", await revision(file), controller.signal); }
+        try { await save(file, "internal", await revision(file), () => controller.signal.throwIfAborted()); }
         catch (e) { console.log(e.code ?? e.name); }
       `], { cwd: join(import.meta.dir, "../.."), env: { HOME: lab.home, TMPDIR: lab.home, PATH: process.env.PATH, FAULT: fault } });
       const linkCount = readFileSync(join(lab.home, "ready"), "utf8");

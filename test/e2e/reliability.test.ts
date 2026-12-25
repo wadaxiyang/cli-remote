@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { interruptWriter } from "../sqlite-holder";
 import { join } from "node:path";
 import { quote } from "../../src/wire";
 import { laboratory } from "./reliability";
@@ -564,6 +566,42 @@ test("a delayed fault observer still sees disconnect before the link is restored
 }, 15000);
 
 for (const backend of ["grok", "dsh"] as const) {
+  for (const change of ["permission", "target"]) test(backend + " refuses a queued Write after a " + change + " change", async () => {
+    const lab = await laboratory(real);
+    const w = lab.worker(0);
+    try {
+      const first = await w.open(backend, false);
+      const params = { cwd: w.work, mcpServers: [] };
+      const { sessionId } = await first.call("session/new", params);
+      await first.call("session/set_mode", { sessionId, modeId: "accept-edits" });
+      const second = await w.open(backend, false);
+      await second.call(backend === "dsh" ? "session/resume" : "session/load", { ...params, sessionId });
+      const dir = join(w.env.XDG_STATE_HOME, "cli-remote/file-locks");
+      mkdirSync(dir, { recursive: true });
+      const lock = join(dir, createHash("sha256").update(realpathSync(w.work)).digest("hex") + ".lock");
+      const fds = "/proc/" + first.pid + "/fd";
+      const file = join(w.work, "edit.txt"), other = join(w.home, "outside");
+      writeFileSync(other, "original");
+      let pending: ReturnType<typeof prompt> | undefined;
+      await interruptWriter(w.home, lock, async () => {
+        pending = prompt(first, sessionId, "write-once");
+        void pending.catch(() => {});
+        // Wait until the original MCP guard has already let the call in.
+        await until("edit waiting on the project lock", () => readdirSync(fds).some(fd => {
+          try { return readlinkSync(join(fds, fd)) === lock; } catch { return false; }
+        }), 2500);
+        if (change === "permission") await second.call("session/set_mode", { sessionId, modeId: "manual" });
+        else symlinkSync(other, file);
+      });
+      const result = await pending!;
+      expect(readFileSync(other, "utf8")).toBe("original");
+      expect(existsSync(file)).toBe(change === "target");
+      expect(result.stopReason).toBe("cancelled");
+      expect(first.events).not.toContain("session/request_permission");
+      expect(existsSync(join(lab.center, "edit.txt"))).toBeFalse();
+    } finally { await lab.close(); }
+  }, 20000);
+
   test(backend + " a second client changing this session to manual invalidates outstanding edit grants", async () => {
     const lab = await laboratory(real);
     const w = lab.worker(0);

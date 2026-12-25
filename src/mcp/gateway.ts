@@ -1,10 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomUUID } from "node:crypto";
 import { WebStandardStreamableHTTPServerTransport as Http } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { bridge, type Remote } from "./bridge";
 
 type Config = { command?: string; args?: string[]; env?: Record<string, string>; url?: string; http_headers?: Record<string, string> };
 type Factory = (signal: AbortSignal) => { connect(transport: Http): Promise<void> };
-type Guard = (method: string, params: Record<string, unknown>) => Promise<boolean>;
+// A guarded tools/call keeps its own revocable grant through the SDK's
+// async dispatch. Parallel requests can share one HTTP session and tool name.
+type Grant = () => AbortSignal;
+type Guard = (method: string, params: Record<string, unknown>) => Promise<boolean | Grant>;
 type Route = { create: Factory; secret: string; guard?: Guard; scope?: AbortSignal };
 type Session = { route: Route; transport: Http; controller: AbortController };
 
@@ -12,6 +16,7 @@ type Session = { route: Route; transport: Http; controller: AbortController };
 // original commands, environment and HTTP credentials on this worker.
 export function mcpGateway(signal: AbortSignal) {
   let review: { secret: string; handle: (body: unknown) => Promise<unknown> } | undefined;
+  const calls = new AsyncLocalStorage<Grant>();
   const routes = new Map<string, Route>();
   const sessions = new Map<string, Session>();
   const server = Bun.serve({
@@ -28,13 +33,14 @@ export function mcpGateway(signal: AbortSignal) {
       if (id) {
         const session = sessions.get(id);
         if (session?.route !== route) return new Response(null, { status: 404 });
+        let granted: boolean | Grant = true;
         if (route.guard && request.method === "POST") {
           const message = await request.clone().json() as { method: string; params?: Record<string, unknown> };
-          if (!message.method || !(await route.guard(message.method, message.params ?? {}))) {
-            return new Response(null, { status: 403 });
-          }
+          granted = !!message.method && await route.guard(message.method, message.params ?? {});
+          if (!granted) return new Response(null, { status: 403 });
         }
         if (session.controller.signal.aborted) return new Response(null, { status: 404 });
+        if (typeof granted === "function") return calls.run(granted, () => session.transport.handleRequest(request));
         return session.transport.handleRequest(request);
       }
       if (request.method !== "POST") return new Response(null, { status: 405 });
@@ -105,6 +111,7 @@ export function mcpGateway(signal: AbortSignal) {
     }));
   }
   return { port: server.port!, publish, expose,
+    currentTurn: () => calls.getStore()?.() ?? AbortSignal.abort(),
     onReview(secret: string, handle: (body: unknown) => Promise<unknown>) { review = { secret, handle }; },
   };
 }

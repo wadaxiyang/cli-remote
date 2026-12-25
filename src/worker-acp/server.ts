@@ -340,22 +340,29 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       function expose(peer: Peer, name: string, spec?: McpServer): McpServer {
         if (!/^worker(?:_[a-zA-Z0-9-]+)?$/.test(name) || names.has(name)) return invalid("invalid or duplicate MCP name");
         names.add(name);
-        const turn = () => session?.turn?.signal ?? AbortSignal.abort();
+        const turn = peer.gateway.currentTurn;
         const route = peer.gateway.expose(peer.link.ports.mcp, s => spec ? external(spec, s, turn) : localTools(cwd, undefined, turn).instance,
           async (method, args) => {
             if (method === "tools/list" && !spec) listed.resolve();
             if (method !== "tools/call") return true;
-            if (!session?.active || !session.ready || typeof args.name !== "string" || !permissionsMatch(session)) return false;
+            const s = session, signal = s?.turn?.signal;
+            if (!s || !signal || signal.aborted || !s.ready || typeof args.name !== "string" || !permissionsMatch(s)) return false;
             const title = name + "__" + args.name;
-            const index = session.approved.findIndex(a => a.title === title && isDeepStrictEqual(a.input, args.arguments));
+            // Consume an approval at most once. Re-check only its validity
+            // after queuing, without asking again or granting a later turn.
+            const valid = () => s.turn?.signal === signal && !signal.aborted && s.ready &&
+              !routes.signal.aborted && live.get(s.id) === s && permissionsMatch(s);
+            const grant = () => valid() ? signal : AbortSignal.abort();
+            const index = s.approved.findIndex(a => a.title === title && isDeepStrictEqual(a.input, args.arguments));
             if (index >= 0) {
-              session.approved.splice(index, 1);
-              return true;
+              s.approved.splice(index, 1);
+              return grant;
             }
-            if (session.grokReview?.consume(title, args.arguments)) return true;
-            if (automatic(session.mode, cwd, title, args.arguments, reviewer)) return true;
+            if (s.grokReview?.consume(title, args.arguments)) return grant;
+            const allowed = () => automatic(s.mode, cwd, title, args.arguments, reviewer);
+            if (allowed()) return () => valid() && allowed() ? signal : AbortSignal.abort();
             if (!permitsTeamTool(title, args.arguments)) return false;
-            return ask(session, title, args.arguments);
+            return await ask(s, title, args.arguments) && grant;
           }, routes.signal);
         return { type: "http", name, url: route.url,
           headers: Object.entries(route.http_headers).map(([name, value]) => ({ name, value })) };

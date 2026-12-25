@@ -73,7 +73,7 @@ export { ok, err };
 
 /** Runtime subset of MCP `RequestHandlerExtra`; `@anthropic-ai/claude-agent-sdk` types `extra` as `unknown`. */
 type McpExtra = { requestId?: RequestId; signal?: AbortSignal };
-type ToolContext = { signal?: AbortSignal; stashResult: (result: StashedResult) => void };
+type ToolContext = { signal?: AbortSignal; check: () => void; stashResult: (result: StashedResult) => void };
 type McpTextOrImage = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
 const RO: ToolAnnotations = { readOnlyHint: true };
@@ -168,7 +168,14 @@ function defineTool<Schema extends Record<string, z.ZodType>>(
         };
         const signal = turn ? AbortSignal.any([turn(), ...(extra?.signal ? [extra.signal] : [])]) : extra?.signal;
         signal?.throwIfAborted();
-        const run = () => handler(args as z.infer<z.ZodObject<Schema>>, ws, { signal, stashResult });
+        const check = () => {
+          signal?.throwIfAborted();
+          turn?.().throwIfAborted();
+        };
+        const run = () => {
+          check();
+          return handler(args as z.infer<z.ZodObject<Schema>>, ws, { signal, check, stashResult });
+        };
         return name === "Write" || name === "Edit" || name === "NotebookEdit" ? mutate(ws, signal, run) : run();
       },
       annotations ? { annotations } : undefined,
@@ -322,12 +329,12 @@ export const write = defineTool(
   "Write",
   "Writes a local file (creating parent directories and overwriting existing files). Prefer Edit for existing files.",
   { file_path: z.string().describe("Absolute path to write"), content: z.string().describe("File content") },
-  async ({ file_path, content }, ws, { signal, stashResult }) => {
+  async ({ file_path, content }, ws, { check, stashResult }) => {
     const path = abs(ws, file_path), file = Bun.file(path);
     const stat = await revision(path);
     const existed = stat !== undefined;
     const originalFile = stat && stat.size <= MAX_DIFF_BYTES ? await file.text() : null;
-    await save(path, content, stat, signal);
+    await save(path, content, stat, check);
     stashResult({
       tool: "Write",
       output: {
@@ -351,7 +358,7 @@ export const edit = defineTool(
     new_string: z.string().describe("Replacement text"),
     replace_all: z.boolean().optional().describe("Replace all occurrences (default false)"),
   },
-  async ({ file_path, old_string, new_string, replace_all }, ws, { signal, stashResult }) => {
+  async ({ file_path, old_string, new_string, replace_all }, ws, { check, stashResult }) => {
     const path = abs(ws, file_path), file = Bun.file(path);
     if (old_string === new_string) return err("No changes to make: old_string and new_string are exactly the same.");
     const replaceAll = Boolean(replace_all);
@@ -359,7 +366,7 @@ export const edit = defineTool(
     const stat = await revision(path);
     if (!stat) {
       if (old_string !== "") return err(`File does not exist: ${path}`);
-      try { await save(path, new_string, undefined, signal); }
+      try { await save(path, new_string, undefined, check); }
       catch (e) {
         if ((e as NodeJS.ErrnoException).code === "EEXIST") return err("Cannot create new file - file already exists.");
         throw e;
@@ -387,7 +394,7 @@ export const edit = defineTool(
     }
 
     const updated = replaceAll ? parts.join(new_string) : `${parts[0]}${new_string}${parts[1]}`;
-    await save(path, updated, stat, signal);
+    await save(path, updated, stat, check);
     stashResult({
       tool: "Edit",
       output: {
@@ -494,7 +501,7 @@ export const notebookEdit = defineTool(
     cell_type: z.enum(["code", "markdown"]).optional().describe("Cell type (required for edit_mode=insert)"),
     edit_mode: z.enum(["replace", "insert", "delete"]).optional().describe("replace (default), insert, or delete"),
   },
-  async ({ notebook_path, cell_id, new_source, cell_type, edit_mode = "replace" }, ws, { signal, stashResult }) => {
+  async ({ notebook_path, cell_id, new_source, cell_type, edit_mode = "replace" }, ws, { check, stashResult }) => {
     const path = abs(ws, notebook_path);
     if (!path.endsWith(".ipynb")) return err("File must be a Jupyter notebook (.ipynb file). For editing other file types, use the Edit tool.");
     const file = Bun.file(path);
@@ -546,7 +553,7 @@ export const notebookEdit = defineTool(
     }
 
     const updated_file = `${JSON.stringify(nb, null, 1)}\n`;
-    await save(path, updated_file, stat, signal);
+    await save(path, updated_file, stat, check);
     stashResult({
       tool: "NotebookEdit",
       output: {

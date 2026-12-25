@@ -27,13 +27,16 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
   let client: Promise<Client> | undefined;
   let unauthorized: StreamableHTTPClientTransport | SSEClientTransport | undefined;
 
-  const connect = () => (client ??= (async () => {
+  const start = async (closed: () => void) => {
     signal?.throwIfAborted();
     const c = new Client({ name: "cli-remote", version: "1.0.0" }), t = transport(config, cwd, auth);
     // The stdio process is already running while initialize is outstanding.
     const close = () => { void c.close().catch(() => {}); };
     signal?.addEventListener("abort", close, { once: true });
-    c.onclose = () => signal?.removeEventListener("abort", close);
+    c.onclose = () => {
+      signal?.removeEventListener("abort", close);
+      closed();
+    };
     try {
       await c.connect(t, { signal });
       signal?.throwIfAborted();
@@ -43,11 +46,19 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
       throw e;
     }
     return c;
-  })().catch((e) => {
-    client = undefined;
-    if (e instanceof UnauthorizedError) throw e;
-    throw new Error(`cli-remote could not reach the local MCP server ${name}: ${(e as Error).message}`);
-  }));
+  };
+  const connect = () => {
+    if (client) return client;
+    // Only a subsequent request may start a replacement. A call whose
+    // result was lost on close must never be sent to the new process.
+    const closed = () => { if (client === attempt) client = undefined; };
+    const attempt: Promise<Client> = start(closed).catch(e => {
+      closed();
+      if (e instanceof UnauthorizedError) throw e;
+      throw new Error(`cli-remote could not reach the local MCP server ${name}: ${(e as Error).message}`);
+    });
+    return client = attempt;
+  };
 
   const server = new McpServer({ name, version: "1.0.0" }, { capabilities: { tools: { listChanged: true } } });
   const authenticate = {
@@ -76,6 +87,12 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
     // Cached or guessed tool names must obey the same policy as discovery.
     if (policy && !restricted && isDelegationTool(req.params.name))
       return text("External delegation is disabled for this workspace team.", true);
+    const current = turn?.();
+    current?.throwIfAborted();
+    const check = () => {
+      current?.throwIfAborted();
+      turn?.().throwIfAborted();
+    };
     if (req.params.name === authenticate.name && auth) {
       try {
         await connect();
@@ -83,23 +100,25 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
       } catch (e) {
         if (!(e instanceof UnauthorizedError)) throw e;
       }
+      check();
       const login = auth.authorize((code) => unauthorized!.finishAuth(code));
       if (!login) return text(`${name} did not start an authorization. Try again in a new session.`, true);
       login.done.then(() => connect()).then(() => server.server.sendToolListChanged(), (e) => console.error(`cli-remote: authorizing ${name} failed: ${(e as Error).message}`));
       return text(`Opened ${login.url.href} in the user's browser. If it did not open, ask the user to open that URL. Once they approve, the tools of ${name} become available; wait for the user to say they are done before using them.`);
     }
-    const current = turn?.();
-    current?.throwIfAborted();
+    const callTool = async (params: Parameters<Client["callTool"]>[0]) => {
+      check();
+      const c = await connect();
+      check();
+      return c.callTool(params, undefined, { signal: current });
+    };
     try {
       if (restricted) {
         const call = restricted.resolve(req.params.name, req.params.arguments);
         if (!call) return text("This session cannot delegate that task.", true);
-        return await restricted.dispatch(call, async target => {
-          current?.throwIfAborted();
-          return (await connect()).callTool(target, undefined, { signal: current });
-        });
+        return await restricted.dispatch(call, callTool);
       }
-      return await (await connect()).callTool(req.params, undefined, { signal: current });
+      return await callTool(req.params);
     } catch (e) {
       if (!(e instanceof UnauthorizedError)) throw e;
       client?.then((c) => c.close()).catch(() => {});

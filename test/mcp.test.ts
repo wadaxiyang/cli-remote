@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bridge } from "../src/mcp/bridge";
@@ -122,5 +122,105 @@ test("Codex MCP proxy keeps worker secrets local and checks each session's endpo
     await client.close();
     signal.abort();
     backend.stop(true);
+  }
+});
+
+for (const fault of ["revoked", "exit"]) test("worker MCP: " + fault + " cannot authorize or replay a stale call", async () => {
+  const home = mkdtempSync(join(tmpdir(), "cr-bridge-call-"));
+  const lifetime = new AbortController(), turn = new AbortController();
+  let valid = true;
+  const proxy = bridge("fixture", {
+    type: "stdio", command: process.execPath, env: { HOME: home, TMPDIR: home, FAULT: fault },
+    args: ["--no-env-file", "-e", `
+      import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+      import { createInterface } from "node:readline";
+      appendFileSync("started", "s");
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, method, params } = JSON.parse(line);
+        if (id == null) continue;
+        let result = {};
+        if (method === "initialize") {
+          writeFileSync("ready", "");
+          while (process.env.FAULT === "revoked" && !existsSync("proceed")) await Bun.sleep(5);
+          result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } };
+        } else if (method === "tools/list") {
+          result = { tools: [{ name: "append", inputSchema: { type: "object" } }] };
+        } else if (method === "tools/call") {
+          appendFileSync("count", "x");
+          if (process.env.FAULT === "exit" && !existsSync("proceed")) process.exit(17);
+          result = { content: [{ type: "text", text: "done" }] };
+        }
+        console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      }
+    `],
+  }, home, lifetime.signal, () => valid ? turn.signal : AbortSignal.abort());
+  const [local, upstream] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1" });
+  const invoke = () => client.callTool({ name: "append", arguments: {} });
+  const count = (file: string) => existsSync(join(home, file)) ? readFileSync(join(home, file), "utf8").length : 0;
+  try {
+    await proxy.instance.connect(local);
+    await client.connect(upstream);
+    const pending = invoke().then(r => r.isError === true, () => true);
+    await until("MCP initializing", () => existsSync(join(home, "ready")));
+    if (fault === "revoked") {
+      valid = false;
+      writeFileSync(join(home, "proceed"), "");
+    }
+    expect(await pending).toBeTrue();
+    expect(count("started")).toBe(1);
+    expect(count("count")).toBe(fault === "exit" ? 1 : 0);
+    valid = true;
+    writeFileSync(join(home, "proceed"), "");
+    expect((await client.listTools()).tools.map(t => t.name)).toEqual(["append"]);
+    expect(count("started")).toBe(fault === "exit" ? 2 : 1);
+    expect(count("count")).toBe(fault === "exit" ? 1 : 0);
+    expect((await invoke()).content).toEqual([{ type: "text", text: "done" }]);
+    expect(count("count")).toBe(fault === "exit" ? 2 : 1);
+  } finally {
+    lifetime.abort();
+    await client.close();
+    await proxy.instance.close();
+    rmSync(home, { force: true, recursive: true });
+  }
+}, 10000);
+
+test("parallel calls on one HTTP session keep independent grants across awaits", async () => {
+  const lifetime = new AbortController(), gateway = mcpGateway(lifetime.signal);
+  const first = new AbortController(), second = new AbortController();
+  const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let issued = 0;
+  const route = gateway.expose(gateway.port, () => {
+    const server = new McpServer({ name: "fixture", version: "1" });
+    server.registerTool("probe", {}, async () => {
+      const original = gateway.currentTurn();
+      if (original === first.signal) { entered.resolve(); await finish.promise; }
+      const current = gateway.currentTurn();
+      const text = current !== original ? "changed" : current.aborted ? "stopped" : current === second.signal ? "active" : "unknown";
+      return { content: [{ type: "text", text }] };
+    });
+    return server;
+  }, async method => {
+    if (method !== "tools/call") return true;
+    const grant = ++issued === 1 ? first : second;
+    return () => grant.signal;
+  });
+  const client = new Client({ name: "test", version: "1" });
+  const transport = new StreamableHTTPClientTransport(new URL(route.url), { requestInit: { headers: route.http_headers } });
+  try {
+    await client.connect(transport);
+    const a = client.callTool({ name: "probe" });
+    await entered.promise;
+    first.abort();
+    const b = await client.callTool({ name: "probe" });
+    expect(b.content).toEqual([{ type: "text", text: "active" }]);
+    finish.resolve();
+    expect((await a).content).toEqual([{ type: "text", text: "stopped" }]);
+    expect(issued).toBe(2);
+    expect(gateway.currentTurn().aborted).toBeTrue();
+  } finally {
+    finish.resolve();
+    lifetime.abort();
+    await client.close();
   }
 });
