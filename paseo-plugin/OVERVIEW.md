@@ -85,6 +85,8 @@ Search for `cli-remote` in the workspace **Command Center**. The dashboard follo
 - **Session connection** shows the selected agent's transport, live status, retry count and successful reconnects. The workspace view lists connections for this workspace and center. Workers through v0.1.3 lack live status. Update the worker CLI and open a new session to start tracking.
 - **Logs** filters the last 100 worker events. **Cleanup** requires a preview and a separate confirmation within 60 seconds. These operations cover the worker user account across projects.
 
+For a session-in-use error, see [Codex session recovery](#codex-session-recovery).
+
 While a Remote agent runs, the chat footer and **Session connection** show automatic retries. Codex reports upstream retries and overload. All four daemon transports report SSH reconnects, which take priority until replay finishes. The countdown shows when the next attempt starts. If the delay is unavailable, the footer shows elapsed time. The notice clears on progress or completion and stays out of the conversation history. Update both CLIs and the plugin to enable timing.
 
 In a worker project directory, run `cli-remote connections --json --watch` to follow changes for all local ACP clients. Each line contains a complete snapshot.
@@ -130,3 +132,13 @@ Use **Import session** in a workspace or **Show all** for other projects on this
 Run `npm ci`, `npm run typecheck` and `npm test` in `paseo-plugin/` with Node.js 22.16 or newer. Tests use the real Paseo SDK and a fixture ACP process.
 
 Adapted from [AkaraChen/cc-remote](https://github.com/AkaraChen/cc-remote/tree/95f5d792534bdbe20a57794645a95394b81adff2/paseo-plugin) under the [MIT license](LICENSE).
+
+## Codex session recovery
+
+On the original worker, select the saved Codex agent and open **Session connection → Check Codex session**. Failed or closed agents also offer a check in the chat footer. This requires compatible worker and center CLIs, a running daemon with recovery support and a verified session mapping.
+
+- If a client is still connected, close it first. A lost connection can take time to detect. Shared or ambiguous instances cannot be stopped here.
+- For a disconnected instance, check its last known activity and estimated retention time. Wait for automatic release (30 minutes by default) or choose **Stop old instance and reopen…**. Confirm in the panel. If the client reconnects, check again. This can interrupt work and invalidate approvals. Saved history stays available.
+- With no matching relay, choose **Retry connection**. If the old process stopped but reopening is unconfirmed, check again. The plugin only requests a reload of the selected saved agent and never resends a prompt. Check for completed actions before continuing.
+
+To stop the disconnected instance directly from the original worker project, run `cli-remote codex recovery <session-id> --release` and reopen the conversation in your client. This takes effect immediately. Omit `--release` to inspect only. Find the native session ID with `cli-remote sessions --backend codex`.

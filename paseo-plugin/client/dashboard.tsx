@@ -14,6 +14,7 @@ import {
 import { ConnectionSettings } from "./connection-settings";
 import { useWords } from "./locale";
 import { RetryNotice, LinkDetails, Card, Button, Detail, line, name, time, stateText, type Colors, type Texts } from "./widgets";
+import { CodexRecovery } from "./recovery";
 import { WorkerConnections } from "./overview";
 import { useForeground, useHealth } from "./health";
 
@@ -121,7 +122,13 @@ export function RetryFooter({ host, agentId, theme }: PluginChatFooterItemProps)
   const agent = useAgent(agentId);
   const visible = useForeground();
   const settings = useSettings(connectionSettings);
-  if (!visible || settings.status !== "ready" || agent?.status !== "running") return null;
+  if (!visible || settings.status !== "ready" || !agent) return null;
+  if (agent.provider === ids.codex && settings.values.codex && settings.values.codexDaemon &&
+      (agent.status === "error" || agent.status === "closed")) {
+    return <CodexRecovery compact key={JSON.stringify([host.id, settings.revision, agent.workspaceId, agentId])}
+      c={theme.colors} workspaceId={agent.workspaceId} agentId={agentId} />;
+  }
+  if (agent.status !== "running") return null;
   const backend = backends.find(b => ids[b] === agent.provider);
   if (!backend) return null;
   return <SessionRetry key={JSON.stringify([host.id, settings.revision, agent.workspaceId, agentId, backend])}
@@ -141,11 +148,16 @@ function SessionRetry({ c, workspaceId, agentId, backend }: SessionProps & { bac
 
 export function AgentConnection(props: PluginAgentPanelProps) {
   const agent = useAgent(props.params.agentId);
+  const settings = useSettings(connectionSettings);
   const workspace = useWorkspace(props.workspaceId);
   const c = props.theme.colors;
   return <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }}>
     <Text selectable style={{ color: c.foreground }}>{agent?.title ?? agent?.provider} · {props.host.label}</Text>
     <Text selectable style={{ color: c.foregroundMuted }}>{workspace?.directory}</Text>
+    {agent?.provider === ids.codex && agent.workspaceId === props.workspaceId && settings.status === "ready" &&
+      settings.values.codex && settings.values.codexDaemon &&
+      <CodexRecovery key={JSON.stringify([props.host.id, settings.revision, props.workspaceId, props.params.agentId])}
+        c={c} workspaceId={props.workspaceId} agentId={props.params.agentId} />}
     <Connections key={props.params.agentId} c={c} workspaceId={props.workspaceId} agentId={props.params.agentId} />
   </ScrollView>;
 }

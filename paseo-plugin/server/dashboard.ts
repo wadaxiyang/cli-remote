@@ -11,6 +11,7 @@ import {
 import { doctor, launch, run, status, sync } from "./launch";
 import { retryNotice } from "../shared/retry";
 import { selections } from "./selections";
+import { registerRecovery } from "./recovery";
 import { quotaAlerts, usageSource } from "./usage";
 
 type Read = () => Promise<Connection>;
@@ -65,6 +66,7 @@ export function dashboard(server: PluginServerContext, read: Read, active = sele
   timer.unref();
 
   const clean = maintenance(read);
+  registerRecovery(server, read, active, directory);
   server.handle(cleanup, ({ token }) => clean(token));
   server.handle(recentLogs, async () =>
     z.array(eventSchema).parse(await json(await read(), ["logs", "--lines", "100"])));

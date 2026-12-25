@@ -62,7 +62,7 @@ cli-remote codex doctor
 | ID | 每个用户安装首次使用时生成的随机 UUID。主机名相同的工作机可以分别登记。请勿跨机器复制 `~/.config/cli-remote/node-id`。 |
 | WORKER / ARCH / VERSION | 工作机最近一次上报的主机名、CPU 架构和程序版本。 |
 | ACTIVE / DETACHED | 当前连接的守护进程实例数和断线后等待重连的实例数。SSH 直连和历史会话不计入。守护进程不可用时显示 `?`，JSON 返回 `null`。 |
-| LAST CONTACT | 中心机最后收到登记或连接信息的 UTC 时间。长会话期间没有额外心跳。 |
+| LAST CONTACT | 中心机最后收到登记或连接信息的 UTC 时间。Codex 的传输探测不刷新工作机名册。 |
 
 名册保存在中心机用户的 `~/.cli-remote/workers/`。绑定、同步、检查连接、查询额度和通过守护进程连接或重连时都会刷新登记。临时指定其他 SSH 目标不会改变原绑定，也不会向那个目标登记。工作机 ID 仅用于显示和统计，认证仍由 SSH 负责。
 

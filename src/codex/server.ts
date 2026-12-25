@@ -38,7 +38,10 @@ export async function serve(host: string, doctor: boolean, permission?: CodexMod
       process.stdout.write(JSON.stringify({ method: "cliRemote/reconnecting", params: { pending } }) + "\n");
     });
     const bridge = new Bridge(sessions, channel,
-      frame => channel.ssh.stdin.write(JSON.stringify(frame) + "\n"),
+      frame => {
+        if (frame.method === "thread/start" || frame.method === "thread/resume") channel.ssh.openingThread?.();
+        channel.ssh.stdin.write(JSON.stringify(frame) + "\n");
+      },
       doctor ? report : frame => process.stdout.write(JSON.stringify(frame) + "\n"),
       stop, () => { if (!doctor) { clearTimeout(timer); linkState("connected"); } });
     if (!doctor) channel.ssh.drainWhenIdle?.(() => bridge.idle, stop, () => bridge.activity);

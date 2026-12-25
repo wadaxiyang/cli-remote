@@ -268,6 +268,14 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
           expect(list.sessions.map((s: any) => s.sessionId)).toEqual([sessionId]);
           await acp.call("session/load", { ...params, sessionId });
         }
+        if (reconnect) {
+          const check = Bun.spawnSync([...entry, "codex", "recovery", sessionId, "--json"],
+            { cwd: work, env, timeout: 20_000 });
+          expect(check.exitCode, check.stderr.toString()).toBe(0);
+          const state = JSON.parse(check.stdout.toString());
+          expect(state.state).toBe("connected");
+          expect(state.confirm).toBeUndefined();
+        }
         // A workspace-write sandbox can apply this patch without asking.
         // Require approval for the write even on hosts with working user namespaces.
         await acp.call("session/set_mode", { sessionId, modeId: "read-only" });
@@ -435,6 +443,40 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
         expect(readFileSync(join(work, "approved.txt"), "utf8")).toBe("once\nonce\n");
       } finally { await acp.close(); }
     }
+    if (reconnect) {
+      // Leave a real writer detached. During the outage the dying client
+      // cannot reattach or reach the auxiliary SSH cleanup command.
+      const before = inputs.length;
+      const params = { cwd: work, sessionId: reviewed, mcpServers: [] };
+      const outage = join(dir, "unreachable");
+      const old = client("codex", work, env, false);
+      try {
+        await old.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+        await old.call("session/load", params);
+        writeFileSync(outage, "offline");
+        await transport!.cut();
+        await until("worker offline", () => connections(work, env)[0]?.state === "reconnecting");
+      } finally {
+        try { await old.close(); }
+        finally { rmSync(outage, { force: true }); }
+      }
+      const check = (release = false) => {
+        const result = Bun.spawnSync([...entry, "codex", "recovery", reviewed, "--json", ...(release ? ["--release"] : [])],
+          { cwd: work, env, stdin: "ignore", timeout: 20_000 });
+        expect(result.exitCode, result.stderr.toString()).toBe(0);
+        return JSON.parse(result.stdout.toString());
+      };
+      // One explicit command, with no preview, input or confirmation code.
+      expect(check(true)).toEqual({ state: "released" });
+      const resumed = client("codex", work, env, false);
+      try {
+        await resumed.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+        await resumed.call("session/load", params);
+        expect(check().state).toBe("connected");
+        expect(inputs.length).toBe(before);
+        expect(readFileSync(join(work, "approved.txt"), "utf8")).toBe("once\nonce\n");
+      } finally { await resumed.close(); }
+    }
     const listing = Bun.spawnSync([...entry, "sessions", "--all", "--backend", "codex", "--json"], { cwd: home, env });
     expect(JSON.parse(listing.stdout.toString()).sessions).toContainEqual(expect.objectContaining({ sessionId, cwd: work }));
     const files = [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: home, absolute: true, dot: true })];
@@ -446,4 +488,4 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
-}, binary ? 150_000 : 60_000);
+}, binary ? 165_000 : 75_000);

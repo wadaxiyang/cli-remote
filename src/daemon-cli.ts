@@ -118,6 +118,17 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
     try { return await ask<T>(req); } catch { log("daemon: not running"); return undefined; }
   };
 
+  if (sub === "codex-recovery" && argv.length === 1) {
+    if (machine()?.role !== "center") throw new Error("Not a center");
+    const { inputLine, recoveryRequest, recoveryReply } = await import("./codex/recovery");
+    let raw: unknown;
+    try { raw = JSON.parse(await inputLine()); } catch { throw new Error("Invalid recovery request"); }
+    const request = recoveryRequest.safeParse(raw);
+    if (!request.success) throw new Error("Invalid recovery request");
+    const result = await ask({ codexRecovery: request.data }, undefined, 6000);
+    console.log(JSON.stringify(recoveryReply.parse(result)));
+    return 0;
+  }
   if (sub === "serve") { await serve(); return 0; }
   if (sub === "attach") { await door(); return 0; }
   if (sub === "stop") { console.log((await stopDaemon()) ? "stopped" : "daemon: not running"); return 0; }

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { owner, recoveryRequest } from "./codex/recovery";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -130,6 +132,11 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 type Instance = {
   history?: HistoryTarget;
   attachKey?: string; centerId?: string; boundWorkerId?: string; isolated: boolean;
+  codex?: {
+    epoch: number;
+    owners: Set<string>; shared: boolean; lastActivity?: InstanceInfo["activity"];
+    disconnectId?: string;
+  };
   drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number; resetSpool?: boolean;
@@ -139,7 +146,7 @@ type Instance = {
 };
 
 /** Runs the long-lived daemon process listening on `~/.cli-remote/daemon.sock`. */
-export async function serve(dir = daemonDir()): Promise<void> {
+export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const sockPath = join(dir, "daemon.sock"), pidPath = join(dir, "daemon.pid");
   const cap = envNum("CLI_REMOTE_SPOOL_BYTES", DEFAULT_SPOOL_BYTES);
@@ -182,6 +189,11 @@ export async function serve(dir = daemonDir()): Promise<void> {
   };
   const detachInst = (inst: Instance) => {
     inst.state = "detached";
+    if (inst.codex) {
+      inst.codex.disconnectId = randomUUID();
+      inst.codex.lastActivity = inst.activity;
+      inst.activity = undefined;
+    }
     inst.detachedAt = Date.now();
     logEvent("channel", "detached");
     setLinger(inst, () => stopInstance(inst));
@@ -369,6 +381,8 @@ export async function serve(dir = daemonDir()): Promise<void> {
   server.on("connection", (socket) => {
     socket.on("error", () => {});
     let attached: Instance | undefined;
+    let probeTimer: ReturnType<typeof setInterval> | undefined;
+    let probe = 0, answered = 0;
     let historyCenter: string | undefined;
     let querying = false;
     const endJson = (obj: object, cb?: () => void) => { parser.stop(); socket.end(`${JSON.stringify(obj)}\n`, cb); };
@@ -382,6 +396,17 @@ export async function serve(dir = daemonDir()): Promise<void> {
       if (!req || typeof req !== "object" || Array.isArray(req)) return fail("refused", "invalid frame");
       if (attached) {
         const msg = req as ClientMsg;
+        if (msg.type === "codexOwner" && attached.codex) {
+          const c = attached.codex;
+          const ref = owner.safeParse(msg.owner).data;
+          if (msg.shared !== false || !ref || c.owners.size >= 128) c.shared = true;
+          if (ref && c.owners.size < 128) c.owners.add(ref);
+          return;
+        }
+        if (msg.type === "codexAlive" && attached.codex) {
+          if (Number.isSafeInteger(msg.probe) && msg.probe > answered && msg.probe <= probe) answered = msg.probe;
+          return;
+        }
         if (msg.type === "close") return void stopInstance(attached);
         if (msg.type === "history") {
           if (historyCenter && attached.history && attached.workerId && !attached.replaying &&
@@ -479,6 +504,29 @@ export async function serve(dir = daemonDir()): Promise<void> {
             ({ id, workerId, state, pid: child.pid, cwd, started, baseSeq, outSeq, inSeq, bytes, activity, detachedAt })),
         } : current);
       }
+      if (req.codexRecovery) {
+        const q = recoveryRequest.safeParse(req.codexRecovery).data;
+        if (!q || q.center !== nodeId()) return fail("refused", "Invalid recovery scope");
+        const matches = [...instances.values()].filter(i => i.state !== "exited" &&
+          i.workerId === q.worker && i.centerId === q.center && i.boundWorkerId === q.worker && i.codex?.owners.has(q.owner));
+        const inst = matches[0], c = inst?.codex;
+        if (!inst || !c) return endJson({ state: q.release ? "changed" : "absent" });
+        if (matches.length !== 1 || c.shared || c.owners.size !== 1) return endJson({ state: "shared" });
+        if (inst.state !== "detached" || inst.client || inst.replaying || !inst.detachedAt || !c.disconnectId)
+          return endJson({ state: "connected", activity: inst.activity });
+        const elapsedMs = Math.max(0, Date.now() - inst.detachedAt);
+        if (!q.release) return endJson({ state: "detached", lastActivity: c.lastActivity, elapsedMs,
+          remainingMs: Math.max(0, lingerMs - elapsedMs), disconnectId: c.disconnectId });
+        // No await between the final ownership/attachment check and removal.
+        if ((q.release !== true && q.release !== c.disconnectId) || elapsedMs >= lingerMs ||
+            inst.child.exitCode !== null || inst.child.signalCode !== null)
+          return endJson({ state: "changed" });
+        querying = true;
+        parser.stop();
+        inst.child.once("close", () => endJson({ state: "released" }));
+        stopInstance(inst);
+        return;
+      }
       if (typeof req.kill === "string") {
         const inst = instances.get(req.kill);
         if (inst) stopInstance(inst);
@@ -502,6 +550,11 @@ export async function serve(dir = daemonDir()): Promise<void> {
       if (req.attachKey !== undefined && (typeof req.attachKey !== "string" || req.attachKey.length !== 36))
         return fail("refused", "invalid attach key");
       if (req.worker !== undefined && typeof req.worker?.id !== "string") return fail("refused", "invalid worker");
+      const epoch = req.codexEpoch;
+      if (epoch !== undefined && (!Number.isSafeInteger(epoch) || epoch <= 0 || req.steal ||
+          !req.attachKey ||
+          (req.spawn && (req.spawn.argv?.[0] !== "cli-remoted" || req.spawn.argv?.[1] !== "codex-relay"))))
+        return fail("refused", "invalid Codex attachment");
       let inst = instances.get(req.id);
       if (!inst) {
         if (req.out !== 0 || !req.spawn) return fail("gone", "session not found");
@@ -518,17 +571,30 @@ export async function serve(dir = daemonDir()): Promise<void> {
         inst = created;
         inst.centerId = req.centerId;
         inst.boundWorkerId = req.worker?.id;
+        if (epoch !== undefined) inst.codex = { owners: new Set(), shared: false, epoch: 0 };
       }
       // Check before exposing cursors, evicting a live client or replaying.
       // Legacy v2 connections without a key may only resume keyless instances.
       if (inst.attachKey !== req.attachKey || inst.centerId !== req.centerId || inst.boundWorkerId !== req.worker?.id)
         return fail("refused", "connection identity changed");
+      // Stale SSH handshakes must never displace a newer transport.
+      if (inst.codex ? epoch === undefined || epoch <= inst.codex.epoch : epoch !== undefined)
+        return fail("refused", "invalid or stale Codex connection");
       if (inst.isolated && activeRuntimeIdentity() !== ccRuntime) {
         return fail("refused", "Claude runtime or connection changed");
       }
       if (req.out < inst.baseSeq || req.out > inst.outSeq) return fail("gone", "output sequence out of range or trimmed");
       if (inst.state === "exited" && req.out === inst.outSeq && !inst.stderrPending && inst.exitDelivered) return fail("gone", "session exited");
-      if (inst.client && !inst.client.destroyed) {
+      if (inst.codex) {
+        inst.codex.epoch = epoch;
+        inst.codex.disconnectId = undefined;
+        inst.activity = undefined;
+        // Retire the old transport only after checking ownership and cursor.
+        // The child and both sequence spaces survive the switch.
+        const old = inst.client;
+        inst.drop?.();
+        old?.destroy();
+      } else if (inst.client && !inst.client.destroyed) {
         if (inst.isolated) return fail("busy", CLAUDE_ATTACHED);
         if (!req.steal) return fail("busy", ATTACHED);
         send(inst.client, { type: "error", code: "busy", message: "session stolen" });
@@ -557,10 +623,13 @@ export async function serve(dir = daemonDir()): Promise<void> {
       inst.child.stdout?.pause();
       socket.pause();
       parser.setMaxBytes(Math.max(cap, DEFAULT_SPOOL_BYTES));
-      const onClose = () => inst!.drop?.(false);
+      const onClose = () => {
+        if (inst.client === socket) inst.drop?.(false);
+      };
       inst.drop = (end = true) => {
         if (inst!.client !== socket) return;
         parser.stop();
+        clearInterval(probeTimer);
         socket.off("close", onClose).off("error", onClose);
         inst!.client = inst!.drop = undefined;
         socket.off("drain", pump);
@@ -574,6 +643,24 @@ export async function serve(dir = daemonDir()): Promise<void> {
       // The client holds unacknowledged inputs until the entire replay is verified.
       // A detached child may have already exited, including with status zero.
       let cursor: number = req.out;
+      if (inst.codex) {
+        // An SSH proxy may keep the socket open forever, even mid-replay.
+        // Do not interleave probes with replay. Only expire the transport.
+        let previous = cursor, stalled = 0;
+        probeTimer = setInterval(() => {
+          if (inst.client !== socket) return;
+          if (inst.replaying) {
+            stalled = previous === cursor ? stalled + 1 : 0;
+            previous = cursor;
+            if (stalled < 3) return;
+          } else if (probe - answered < 2) {
+            send(socket, { type: "codexProbe", probe: ++probe });
+            return;
+          }
+          inst.drop?.(false);
+          socket.destroy();
+        }, probeMs).unref();
+      }
       const pump = () => {
         if (inst.client !== socket || socket.destroyed) return;
         try {

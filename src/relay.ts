@@ -28,24 +28,36 @@ function sendPacket(output: Writable, key: Buffer, role: "center" | "worker", pa
   return output.write(Buffer.concat([iv, data, cipher.final(), cipher.getAuthTag()]).toString("base64") + "\n");
 }
 
-function link(input: Readable, output: Writable, key: Buffer, role: "center" | "worker",
+export function link(input: Readable, output: Writable, key: Buffer, role: "center" | "worker",
   rpc: Writable, signal: AbortSignal, control: (packet: Extract<Packet, { type: "ready" | "open" | "unavailable" | "retry" }>) => void,
   fail: (error: Error) => void) {
   const sockets = new Map<number, Socket>();
   const closing = new Set<Socket>();
-  const blocked = new Set<Writable>();
+  const blocked = new Map<Writable, () => void>();
   const incoming = Buffer.from(role === "center" ? "worker" : "center");
 
   function send(packet: Packet) {
     if (signal.aborted) return;
     return sendPacket(output, key, role, packet);
   }
+  // RPC, exec and MCP share one output. One drain wakes all sources that
+  // this link paused, even when many sockets fill the pipe together.
+  const paused = new Set<Readable>();
+  function resumeSources() {
+    const sources = [...paused];
+    paused.clear();
+    for (const stream of sources) if (!signal.aborted && !stream.destroyed) stream.resume();
+  }
   function forward(id: number, stream: Readable) {
+    stream.once("close", () => {
+      if (paused.delete(stream) && !paused.size) output.off("drain", resumeSources);
+    });
     stream.on("data", (data: Buffer) => {
       for (let i = 0; i < data.length; i += 65536) {
         if (send({ type: "data", id, data: data.subarray(i, i + 65536).toString("base64") }) === false && !stream.isPaused()) {
           stream.pause();
-          output.once("drain", () => { if (!signal.aborted) stream.resume(); });
+          if (!paused.size) output.once("drain", resumeSources);
+          paused.add(stream);
         }
       }
     });
@@ -68,13 +80,13 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
       if (msg.type === "data") {
         const dest = msg.id === 0 ? rpc : sockets.get(msg.id);
         if (dest && !dest.write(Buffer.from(msg.data, "base64")) && !blocked.has(dest)) {
-          blocked.add(dest);
           input.pause();
           const resume = () => {
             dest.off("drain", resume).off("close", resume);
             blocked.delete(dest);
             if (!blocked.size && !signal.aborted) input.resume();
           };
+          blocked.set(dest, resume);
           dest.once("drain", resume).once("close", resume);
         }
       } else if (msg.type === "close") {
@@ -93,6 +105,9 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
   output.on("error", fail);
   signal.addEventListener("abort", () => {
     parser.stop();
+    output.off("drain", resumeSources);
+    paused.clear();
+    for (const release of blocked.values()) release();
     for (const socket of sockets.values()) socket.destroy();
     for (const socket of closing) socket.destroy();
     closing.clear();
@@ -193,7 +208,7 @@ export function connectRelay(ssh: string[],
   const stdin = new PassThrough(), stdout = new PassThrough();
   return new Promise<{
     stdin: Writable; stdout: Readable; drainWhenIdle: DrainWhenIdle; canDrain: () => boolean;
-    registerSession: (id: string) => void;
+    registerSession: (id: string) => void; openingThread: () => void;
     ports: Ports; cwd?: string; version?: string; autoReview?: boolean; reviewSecret: string;
   }>((resolve, reject) => {
     function stop(error: Error) {
@@ -210,7 +225,7 @@ export function connectRelay(ssh: string[],
         if (!msg.ports?.mcp || (local.exec && !msg.ports.exec)) return stop(new Error("missing relay port"));
         resolve({
           stdin, stdout, drainWhenIdle: remote.drainWhenIdle, canDrain: remote.canDrain,
-          registerSession: remote.registerSession,
+          registerSession: remote.registerSession, openingThread: remote.openingThread,
           reviewSecret: reviewSecret(key), ports: msg.ports, cwd: msg.cwd, version: msg.version, autoReview: msg.autoReview,
         });
       }

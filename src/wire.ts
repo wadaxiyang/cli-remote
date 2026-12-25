@@ -24,12 +24,15 @@ export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export type SpawnSpec = { claude?: import("./claude/runtime").ClaudeBinding; argv: string[]; cwd: string; env: Record<string, string> };
 export type ClientMsg =
-  | { type: "hello"; attachKey?: string; centerId?: string; replay?: boolean; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean; drain?: boolean }
+  | { type: "hello"; codexEpoch?: number; attachKey?: string; centerId?: string; replay?: boolean; clientVersion?: string; protocol: number; id: string; out: number; worker?: import("./registry").Worker; spawn?: SpawnSpec; steal?: boolean; drain?: boolean }
   | { type: "in"; seq: number; line: string }
   | { type: "activity"; value: "idle" | "running" | "approval" }
   | { type: "history"; entry: import("./history-registration").Registration }
+  | { type: "codexOwner"; owner?: string; shared: boolean }
+  | { type: "codexAlive"; probe: number }
   | { type: "close" };
 export type ServerMsg =
+  | { type: "codexProbe"; probe: number }
   | { type: "drain" }
   | { type: "replayed"; out: number; bytes: number; lingerMs: number }
   | { type: "ok"; protocol: number; in: number; history?: true }
@@ -44,7 +47,7 @@ export type InstanceInfo = {
   id: string; workerId?: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
   started: number; baseSeq: number; outSeq: number; inSeq: number; bytes: number;
 };
-export type Control = { catalog: "grok" | "cc"; refresh: boolean; scope?: import("./claude/model-settings").Scope } | { versions: "all" | import("./backends").Backend } | { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
+export type Control = { codexRecovery: import("./codex/recovery").RecoveryRequest } | { catalog: "grok" | "cc"; refresh: boolean; scope?: import("./claude/model-settings").Scope } | { versions: "all" | import("./backends").Backend } | { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
 export const encodeMsg = (msg: ClientMsg | ServerMsg): string => `${JSON.stringify(msg)}\n`;
 
 const stripCr = (b: Buffer, start: number, end: number) =>

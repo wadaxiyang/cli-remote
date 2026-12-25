@@ -1,3 +1,4 @@
+import "./recovery";
 import "./claude-login";
 import "./assignments";
 import "./team";
