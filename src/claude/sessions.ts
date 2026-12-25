@@ -10,14 +10,18 @@ export const projectsDir = () => join(Bun.env.CLAUDE_CONFIG_DIR ?? join(home, ".
 
 // The parent pins the workspace directory for ACP. The SDK mirror runs
 // in a separate process and can still be flushing after the parent exits.
-function currentMirror(cwd: string) {
+export function mirrorRoot() {
   const config = process.env.CLAUDE_CONFIG_DIR;
-  if (!config || !process.env.CLI_REMOTE_CENTER_ID) return true;
+  if (!config || !process.env.CLI_REMOTE_CENTER_ID) return;
+  if (!process.env.CLI_REMOTE_CC_RUNTIME) return config;
+  if (realpathSync(config) !== config) throw new Error("invalid Claude mirror directory");
+  return dirname(dirname(config));
+}
+
+function currentMirror(cwd: string) {
   try {
-    const runtime = process.env.CLI_REMOTE_CC_RUNTIME;
-    if (runtime && realpathSync(config) !== config) return false;
-    const base = runtime ? dirname(dirname(config)) : config;
-    return workspaceProject("cc", base, true) === realpathSync(cwd);
+    const base = mirrorRoot();
+    return !base || workspaceProject("cc", base, true) === realpathSync(cwd);
   } catch { return false; }
 }
 

@@ -1,11 +1,12 @@
 import { consumePolicy, policy } from "../session-policy";
 import type { HookCallbackMatcher, Options } from "@anthropic-ai/claude-agent-sdk";
 import { bridgeAll } from "../mcp/bridge";
+import { workspaceGuard } from "../platform";
 import { modelSettings } from "./model-settings";
 import { localMcpServers } from "./mcp";
 import { LOCAL, PREFIX, READS, REMOVED, widenMatcher } from "./names";
 import { environment } from "./prompt";
-import { localTranscript, mirror } from "./sessions";
+import { localTranscript, mirror, mirrorRoot } from "./sessions";
 import { daemonEnabled, probeHost, rsh, spawner, uploadTranscript, useDaemon } from "./ssh";
 import { localTools, type ToolStash } from "./tools";
 
@@ -36,6 +37,17 @@ export function remote(host: string) {
   consumePolicy();
   return async (options: Options): Promise<Options> => {
     const cwd = options.cwd ?? process.cwd();
+    // The SDK runs worker tools in this process, including after an
+    // asynchronous permission round trip or a wait for the project lock.
+    const root = mirrorRoot();
+    const present = root && workspaceGuard("cc", root, cwd);
+    const signal = options.abortController?.signal ?? new AbortController().signal;
+    const check = () => {
+      signal.throwIfAborted();
+      if (present && !present()) throw new Error("Claude workspace changed");
+      return signal;
+    };
+    check();
     const needProbe = daemonEnabled() || options.allowDangerouslySkipPermissions !== false;
     // Discovery queries intentionally leave hooks and MCP disabled upstream.
     // Keep the remote launcher but do not instantiate project integrations.
@@ -48,6 +60,7 @@ export function remote(host: string) {
       needProbe ? probeHost(host) : undefined,
       resume || options.continue || typeof options.settings === "string" ? undefined : modelSettings(cwd),
     ]);
+    check();
     const viaDaemon = useDaemon(probe);
     if (!process.env.CLI_REMOTE_CC_RUNTIME && transcript && resume) await uploadTranscript([...rsh(), "-T", host], resume, cwd, transcript, options.abortController?.signal);
     const forbidBypass = Boolean(probe?.root && !probe.sandbox);
@@ -70,7 +83,10 @@ export function remote(host: string) {
       spawnClaudeCodeProcess: spawner(host, cwd, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }, viaDaemon, transcript ? resume : undefined, stash),
       additionalDirectories: [],
       systemPrompt: withEnvironment(options.systemPrompt, joinParts(env, policy?.instructions), !!(resume || options.continue)),
-      mcpServers: discovery ? {} : { ...bridgeAll({ ...local, ...options.mcpServers }, cwd, options.abortController?.signal), cc: localTools(cwd, stash) },
+      mcpServers: discovery ? {} : {
+        ...bridgeAll({ ...local, ...options.mcpServers }, cwd, signal, check),
+        cc: localTools(cwd, stash, check),
+      },
       toolAliases: { ...options.toolAliases, ...Object.fromEntries(LOCAL.map((t) => [t, PREFIX + t])) },
       disallowedTools: [...(options.disallowedTools ?? []), ...REMOVED, ...(policy ? ["Agent", "Task", "TeamCreate", "SendMessage"] : [])],
       allowedTools: [...(options.allowedTools ?? []), ...READS.map((t) => PREFIX + t)],

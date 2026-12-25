@@ -19,7 +19,8 @@ function transport(config: Remote, cwd: string, authProvider?: LocalOAuth) {
   return new StdioClientTransport({ command: config.command, args: config.args, env: { ...(process.env as Record<string, string>), ...config.env }, cwd, stderr: "inherit" });
 }
 
-export function bridge(name: string, config: Remote, cwd: string, signal?: AbortSignal, turn?: () => AbortSignal) {
+export function bridge(name: string, config: Remote, cwd: string, signal?: AbortSignal, turn?: () => AbortSignal,
+  checkWorkspace?: () => void) {
   const restricted = policy?.delegation.server === name ? restrictedTools(policy.delegation) : undefined;
   const auth = !restricted && (config.type === "http" || config.type === "sse")
     ? logins.get(config.url) ?? logins.set(config.url, new LocalOAuth(config.url, (config as { oauth?: OAuthOptions }).oauth)).get(config.url)
@@ -48,6 +49,7 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
     return c;
   };
   const connect = () => {
+    checkWorkspace?.();
     if (client) return client;
     // Only a subsequent request may start a replacement. A call whose
     // result was lost on close must never be sent to the new process.
@@ -90,6 +92,7 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
     const current = turn?.();
     current?.throwIfAborted();
     const check = () => {
+      checkWorkspace?.();
       current?.throwIfAborted();
       turn?.().throwIfAborted();
     };
@@ -134,5 +137,6 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
 }
 
 /** Every server in the session's config runs locally, so every one is bridged. */
-export const bridgeAll = (servers: Record<string, McpServerConfig> = {}, cwd: string, signal?: AbortSignal) =>
-  Object.fromEntries(Object.entries(servers).map(([name, config]) => [name, config.type === "sdk" ? config : bridge(name, config as Remote, cwd, signal)]));
+export const bridgeAll = (servers: Record<string, McpServerConfig> = {}, cwd: string, signal?: AbortSignal, checkWorkspace?: () => void) =>
+  Object.fromEntries(Object.entries(servers).map(([name, config]) => [name, config.type === "sdk" ? config :
+    bridge(name, config as Remote, cwd, signal, undefined, checkWorkspace)]));
