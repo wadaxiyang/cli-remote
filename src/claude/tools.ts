@@ -13,11 +13,12 @@ import { structuredPatch } from "diff";
 import { imageSize } from "image-size";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { home, WINDOWS } from "../platform";
+import { remainingGroup, sameGroup } from "../process-group";
 import { revision, save } from "./save";
 
 export type Workspace = { root: string; cwd: string; state: string };
@@ -574,37 +575,18 @@ export const notebookEdit = defineTool(
 );
 
 const groups = new Set<number>();
-// A detached shell can exit before a job started with "&". On Linux a
-// surviving member of the original process group and session is evidence
-// that the group ID has not been recycled. Never retain a bare, reaped PID.
 const survivors = new Map<number, Map<number, string>>();
-function memberStart(pid: number, group: number) {
-  try {
-    const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    if (fields[0] !== "Z" && Number(fields[2]) === group && Number(fields[3]) === group) return fields[19];
-  } catch { /* Absent or unreadable. */ }
-}
 function ownsGroup(group: number, members: Map<number, string>) {
-  for (const [pid, start] of members) if (memberStart(pid, group) === start) return true;
+  if (sameGroup(group, members)) return true;
   survivors.delete(group);
   return false;
 }
 function shellExited(group: number) {
   groups.delete(group);
-  if (process.platform !== "linux") return;
-  try {
-    // Ordinary commands leave no process group. Avoid scanning /proc then.
-    if (!process.kill(-group, 0) || lstatSync("/proc/" + group, { throwIfNoEntry: false })) return;
-    for (const [id, members] of survivors) ownsGroup(id, members);
-    const members = new Map<number, string>();
-    for (const name of readdirSync("/proc")) {
-      if (!/^\d+$/.test(name)) continue;
-      const start = memberStart(Number(name), group);
-      if (start) members.set(Number(name), start);
-    }
-    if (members.size) survivors.set(group, members);
-  } catch { /* The group is gone or cannot be verified. */ }
+  const members = remainingGroup(group);
+  if (!members) return;
+  for (const [id, previous] of survivors) ownsGroup(id, previous);
+  survivors.set(group, members);
 }
 export function hasRunningCommands() {
   if (groups.size) return true;

@@ -4,6 +4,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { channel, type DrainWhenIdle, type Reattachment } from "./channel";
 import { retryTiming, type RetryTiming } from "./codex/retry";
+import { remainingGroup, sameGroup } from "./process-group";
 import { createLineParser } from "./wire";
 
 const reviewSecret = (key: Buffer) => createHmac("sha256", key).update("dsh-review/v1").digest("hex");
@@ -136,19 +137,39 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
   delete process.env.CLI_REMOTE_RETRY_TIMING;
   const app = backend !== "codex" ? spawn(dsh?.bin ?? backend, dsh?.args ?? ["agent", "--no-leader", "stdio"], {
     ...(reviewPort && { env: { ...process.env, CLI_REMOTE_REVIEW_PORT: String(reviewPort), CLI_REMOTE_REVIEW_SECRET: reviewSecret(key) } }),
-    stdio: ["pipe", "pipe", "ignore"],
+    detached: process.platform === "linux", stdio: ["pipe", "pipe", "ignore"],
   }) : spawn("codex", ["app-server", "--stdio"], {
     env: { ...process.env, CODEX_EXEC_SERVER_URL: "none",
       ...(timing && { RUST_LOG: (process.env.RUST_LOG || "error") + ",codex_core::responses_retry=warn" }) },
-    stdio: "pipe",
+    detached: process.platform === "linux", stdio: "pipe",
   });
+  let helpers: Map<number, string> | undefined;
+  const running = () => !!app.pid && app.exitCode === null && app.signalCode === null;
   function stop() {
     if (controller.signal.aborted) return;
     controller.abort();
     process.stdin.pause();
     app.stdin.end();
-    app.kill();
-    setTimeout(() => app.kill("SIGKILL"), 1500).unref();
+    if (running()) app.kill();
+  }
+  app.once("exit", () => {
+    if (app.pid) helpers = remainingGroup(app.pid);
+    if (helpers) stop(); // A surviving helper may hold the stdio pipes open.
+  });
+
+  async function reap() {
+    // The daemon CLI calls process.exit as soon as serveRelay returns.
+    // An unref'ed escalation timer alone cannot enforce this deadline.
+    const deadline = performance.now() + 1500;
+    while (running() && performance.now() < deadline) await Bun.sleep(15);
+    if (running()) app.kill("SIGKILL");
+    while (running() && performance.now() < deadline + 500) await Bun.sleep(15);
+    const group = app.pid;
+    if (!group || !helpers || !sameGroup(group, helpers)) return;
+    try { process.kill(-group, "SIGTERM"); } catch {}
+    while (sameGroup(group, helpers) && performance.now() < deadline) await Bun.sleep(15);
+    if (sameGroup(group, helpers)) try { process.kill(-group, "SIGKILL"); } catch {}
+    while (sameGroup(group, helpers) && performance.now() < deadline + 500) await Bun.sleep(15);
   }
   process.once("SIGTERM", stop).once("SIGINT", stop);
   process.stdin.once("end", stop);
@@ -192,7 +213,7 @@ export async function serveRelay(backend: "grok" | "dsh" | "codex") {
       if (controller.signal.aborted) resolve();
       else controller.signal.addEventListener("abort", () => resolve(), { once: true });
     });
-  } finally { stop(); }
+  } finally { stop(); await reap(); }
 }
 
 export function connectRelay(ssh: string[],
