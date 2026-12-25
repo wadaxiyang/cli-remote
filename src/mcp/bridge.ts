@@ -19,8 +19,10 @@ function transport(config: Remote, cwd: string, authProvider?: LocalOAuth) {
   return new StdioClientTransport({ command: config.command, args: config.args, env: { ...(process.env as Record<string, string>), ...config.env }, cwd, stderr: "inherit" });
 }
 
-export function bridge(name: string, config: Remote, cwd: string, signal?: AbortSignal, turn?: () => AbortSignal,
-  checkWorkspace?: () => void) {
+type Checks = { turn?: () => AbortSignal; checkWorkspace?: () => void };
+
+export function bridge(name: string, config: Remote, cwd: string, signal?: AbortSignal,
+  { turn, checkWorkspace }: Checks = {}) {
   const restricted = policy?.delegation.server === name ? restrictedTools(policy.delegation) : undefined;
   const auth = !restricted && (config.type === "http" || config.type === "sse")
     ? logins.get(config.url) ?? logins.set(config.url, new LocalOAuth(config.url, (config as { oauth?: OAuthOptions }).oauth)).get(config.url)
@@ -92,6 +94,7 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
     const current = turn?.();
     current?.throwIfAborted();
     const check = () => {
+      signal?.throwIfAborted();
       checkWorkspace?.();
       current?.throwIfAborted();
       turn?.().throwIfAborted();
@@ -139,4 +142,4 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
 /** Every server in the session's config runs locally, so every one is bridged. */
 export const bridgeAll = (servers: Record<string, McpServerConfig> = {}, cwd: string, signal?: AbortSignal, checkWorkspace?: () => void) =>
   Object.fromEntries(Object.entries(servers).map(([name, config]) => [name, config.type === "sdk" ? config :
-    bridge(name, config as Remote, cwd, signal, undefined, checkWorkspace)]));
+    bridge(name, config as Remote, cwd, signal, { checkWorkspace })]));

@@ -14,7 +14,12 @@ type Session = { route: Route; transport: Http; controller: AbortController };
 
 // Codex ACP normalizes stdio and HTTP into config.mcp_servers. Keep the
 // original commands, environment and HTTP credentials on this worker.
-export function mcpGateway(signal: AbortSignal) {
+export function mcpGateway(signal: AbortSignal, present: () => boolean = () => true) {
+  const checkWorkspace = () => {
+    signal.throwIfAborted();
+    if (!present()) throw new Error("worker workspace changed");
+  };
+  checkWorkspace();
   let review: { secret: string; handle: (body: unknown) => Promise<unknown> } | undefined;
   const calls = new AsyncLocalStorage<Grant>();
   const routes = new Map<string, Route>();
@@ -22,6 +27,7 @@ export function mcpGateway(signal: AbortSignal) {
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     async fetch(request) {
+      if (signal.aborted || !present()) return new Response(null, { status: 403 });
       const path = new URL(request.url).pathname;
       if (path === "/dsh-review" && review && request.method === "POST" &&
           request.headers.get("x-cli-remote-token") === review.secret) {
@@ -40,6 +46,7 @@ export function mcpGateway(signal: AbortSignal) {
           if (!granted) return new Response(null, { status: 403 });
         }
         if (session.controller.signal.aborted) return new Response(null, { status: 404 });
+        if (!present()) return new Response(null, { status: 403 });
         if (typeof granted === "function") return calls.run(granted, () => session.transport.handleRequest(request));
         return session.transport.handleRequest(request);
       }
@@ -62,6 +69,7 @@ export function mcpGateway(signal: AbortSignal) {
       });
       try {
         lifetime.throwIfAborted();
+        checkWorkspace();
         await route.create(lifetime).connect(transport);
         lifetime.throwIfAborted();
         return await transport.handleRequest(request);
@@ -85,6 +93,7 @@ export function mcpGateway(signal: AbortSignal) {
   }, { once: true });
 
   function expose(remotePort: number, create: Factory, guard?: Guard, scope?: AbortSignal) {
+    checkWorkspace();
     scope?.throwIfAborted();
     const path = "/" + randomUUID(), secret = randomBytes(32).toString("hex");
     const route = { create, secret, guard, scope };
@@ -107,7 +116,7 @@ export function mcpGateway(signal: AbortSignal) {
       if (spec.command && !spec.url) config = { type: "stdio", command: spec.command, args: spec.args, env: spec.env };
       else if (spec.url && !spec.command && /^https?:\/\//.test(spec.url)) config = { type: "http", url: spec.url, headers: spec.http_headers };
       else throw new Error("unsupported MCP transport");
-      return [name, expose(remotePort, signal => bridge(name, config, process.cwd(), signal).instance, undefined, scope)];
+      return [name, expose(remotePort, signal => bridge(name, config, process.cwd(), signal, { checkWorkspace }).instance, undefined, scope)];
     }));
   }
   return { port: server.port!, publish, expose,

@@ -3,11 +3,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bridge } from "../src/mcp/bridge";
 import { mcpGateway } from "../src/mcp/gateway";
+import { Sessions } from "../src/sessions";
 import { until } from "./e2e/transport";
 
 test("revoking one MCP route closes its transport and leaves siblings available", async () => {
@@ -70,6 +71,64 @@ test("an aborted MCP route closes a stdio child still negotiating initialize", a
     rmSync(dir, { force: true, recursive: true });
   }
 }, 10000);
+
+test("Codex MCP cannot finish an authorized call in a replaced project after upstream startup", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-mcp-owner-")), project = join(root, "project");
+  mkdirSync(project);
+  const sessions = new Sessions("codex", "center", project, "worker", root);
+  const lifetime = new AbortController();
+  const gateway = mcpGateway(lifetime.signal, sessions.present);
+  const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let calls = 0;
+  const backend = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    async fetch(req) {
+      if (req.method !== "POST") return new Response(null, { status: 405 });
+      const { method, id, params } = await req.json() as any;
+      if (id == null) return new Response(null, { status: 202 });
+      if (method === "initialize") {
+        ready.resolve();
+        await release.promise;
+        return Response.json({ jsonrpc: "2.0", id, result: {
+          protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "test", version: "1" },
+        } });
+      }
+      if (method === "tools/call") calls++;
+      return Response.json({ jsonrpc: "2.0", id, result: { content: [] } });
+    },
+  });
+  const client = new Client({ name: "test", version: "1" });
+  try {
+    const config = { sample: { url: backend.url.href } };
+    const { url, http_headers: headers } = gateway.publish(config, gateway.port).sample!;
+    const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } });
+    await client.connect(transport);
+    const result = client.callTool({ name: "sample", arguments: {} }).then(r => !!r.isError, () => true);
+    await ready.promise;
+    renameSync(project, join(root, "old"));
+    mkdirSync(project);
+    release.resolve();
+    const refused = await result;
+    expect(calls).toBe(0);
+    expect(refused).toBeTrue();
+    expect((await fetch(url, { headers: { ...headers, "mcp-session-id": transport.sessionId! } })).status).toBe(403);
+    expect(() => gateway.publish(config, gateway.port)).toThrow();
+  } finally {
+    release.resolve();
+    await client.close();
+    lifetime.abort();
+    backend.stop(true);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an aborted gateway cannot publish a new endpoint", () => {
+  const lifetime = new AbortController();
+  const gateway = mcpGateway(lifetime.signal);
+  lifetime.abort();
+  expect(() => gateway.publish({ sample: { command: "unused" } }, gateway.port)).toThrow();
+  expect(() => mcpGateway(lifetime.signal)).toThrow();
+});
 
 test("Codex MCP proxy keeps worker secrets local and checks each session's endpoint", async () => {
   const signal = new AbortController();
@@ -153,7 +212,7 @@ for (const fault of ["revoked", "exit"]) test("worker MCP: " + fault + " cannot 
         console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
       }
     `],
-  }, home, lifetime.signal, () => valid ? turn.signal : AbortSignal.abort());
+  }, home, lifetime.signal, { turn: () => valid ? turn.signal : AbortSignal.abort() });
   const [local, upstream] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "1" });
   const invoke = () => client.callTool({ name: "append", arguments: {} });

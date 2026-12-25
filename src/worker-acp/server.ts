@@ -35,7 +35,7 @@ function external(server: McpServer, signal: AbortSignal, turn: () => AbortSigna
   const pairs = (items: { name: string; value: string }[]) => Object.fromEntries(items.map(i => [i.name, i.value]));
   return bridge(server.name, "command" in server
     ? { type: "stdio", command: server.command, args: server.args, env: pairs(server.env) }
-    : { type: server.type, url: server.url, headers: pairs(server.headers) }, process.cwd(), signal, turn).instance;
+    : { type: server.type, url: server.url, headers: pairs(server.headers) }, process.cwd(), signal, { turn }).instance;
 }
 
 class Session {
@@ -100,7 +100,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       const controller = new AbortController();
       const lifetime = AbortSignal.any([signal, controller.signal]);
       const attachment: Reattachment = {};
-      const gateway = mcpGateway(lifetime);
+      const gateway = mcpGateway(lifetime, sessions.present);
       const fail = (error: Error) => {
         if (!client || !attachment.missing) return stop(error);
         for (const s of live.values()) if (s.attachment === attachment) s.turn?.abort();

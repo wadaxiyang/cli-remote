@@ -34,7 +34,7 @@ export async function serve(host: string, doctor: boolean, permission?: CodexMod
     const sessions = new Sessions("codex", host, process.cwd());
     // Local CODEX_PATH notification. The adapter waits before accepting a
     // new turn. On loss its normal process supervisor resumes the thread.
-    const channel = await connect(host, controller.signal, stop, doctor ? undefined : pending => {
+    const channel = await connect(host, controller.signal, stop, sessions.present, doctor ? undefined : pending => {
       process.stdout.write(JSON.stringify({ method: "cliRemote/reconnecting", params: { pending } }) + "\n");
     });
     const bridge = new Bridge(sessions, channel,
