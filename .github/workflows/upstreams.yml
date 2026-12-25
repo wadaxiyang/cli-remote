@@ -99,10 +99,8 @@ jobs:
       - run: bun run typecheck
       - name: Validate Codex App Server and Exec Server
         run: bun scripts/check-protocols.ts
-      - name: Install Codex sandbox dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap
+      - name: Prepare and verify Codex sandbox
+        run: bash .github/scripts/codex-sandbox.sh
       - name: Run mock model and regression tests
         run: bun test
       - name: Prepare loopback SSH

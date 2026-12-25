@@ -79,10 +79,8 @@ jobs:
           test "$LITE" = "v$(bun -p 'require("./package.json").version')"
           bun install --frozen-lockfile --ignore-scripts
           bun scripts/catalog.ts prepare
-      - name: Install Codex sandbox dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap
+      - name: Prepare and verify Codex sandbox
+        run: bash .github/scripts/codex-sandbox.sh
       - name: Exercise adapters, approvals and model discovery
         run: |
           bun run check:deps

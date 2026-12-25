@@ -22,10 +22,8 @@ jobs:
           node-version: "24"
       - run: npm test --prefix history-web
       - run: bash scripts/test-claude-baseline.sh
-      - name: Install Codex sandbox dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap
+      - name: Prepare and verify Codex sandbox
+        run: bash .github/scripts/codex-sandbox.sh
       - name: Check tag and test
         run: |
           test "$GITHUB_REF_NAME" = "v$(bun -p 'require("./package.json").version')"
