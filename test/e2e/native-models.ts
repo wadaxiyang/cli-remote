@@ -1,6 +1,6 @@
 // Local model responses for the long-running native CLI pair. Each backend
 // gets one outstanding synthetic prompt. Only a fixed command can be sent.
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { codexBinary } from "../../src/distribution/runtime";
 import { quote } from "../../src/wire";
@@ -10,7 +10,7 @@ import { codexConfig, codexStream } from "./codex-stream";
 const command = "pwd >> executions && sleep 0.3 && cat marker";
 type Probe = { prompt: string; marker: string; work: string; calls: number };
 
-export function nativeModels(center: string) {
+export function nativeModels(center: string, watchAuth = false) {
   const claude = process.env.CLI_REMOTE_TEST_CLAUDE_BIN ??
     require.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`);
   const probes = new Map<string, Probe>();
@@ -58,13 +58,18 @@ exec ${quote(codexBinary())} "$@"
 `, { mode: 0o700 });
     mkdirSync(join(center, ".codex"));
     writeFileSync(join(center, ".codex/config.toml"), codexConfig(server.port));
+    // One byte per invocation, no arguments, output or account information.
+    const auth = join(center, "status-starts");
+    if (watchAuth) writeFileSync(auth, "");
     writeFileSync(join(bin, "claude"), `#!/bin/sh
+${watchAuth ? 'case " $* " in *" auth status "*) printf . >> "$HOME/status-starts" ;; esac' : ""}
 export ANTHROPIC_BASE_URL=http://127.0.0.1:${server.port}
 export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 GIT_ALLOW_PROTOCOL=file
 export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
 exec ${quote(realpathSync(claude))} "$@"
 `, { mode: 0o700 });
     return {
+      authCount: () => statSync(auth).size,
       start(backend: string, marker: string, work: string) {
         const probe = { prompt: "probe " + crypto.randomUUID(), marker, work, calls: 0 };
         probes.set(backend, probe);

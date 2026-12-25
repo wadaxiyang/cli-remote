@@ -23,6 +23,8 @@ const real = process.env.CLI_REMOTE_TEST_SSH === "1";
 const native = process.env.SOAK_NATIVE === "1";
 if (native && workers !== 2) throw Error("SOAK_NATIVE requires two workers");
 const approvalMs = process.env.SOAK_APPROVAL_MS ? option("APPROVAL_MS", 1, 3000) : 0;
+const watchAuth = process.env.SOAK_WATCH_AUTH === "1";
+if (watchAuth && !(native && real && approvalMs)) throw Error("auth observation needs native SSH with an approval wait");
 let stage = "setup";
 if (process.platform !== "linux" || process.env.CLI_REMOTE_TEST_BIN) throw Error("run the source fixture on Linux");
 
@@ -95,7 +97,7 @@ async function run() {
   process.once("SIGINT", stop).once("SIGTERM", stop);
   const emit = (event: string, data: object) => console.log(JSON.stringify({ event, ms: elapsed(), ...data }));
   const counts = () => ({ opened, completed, cuts, recovered, executions, cycles });
-  let procRetries = 0;
+  let procRetries = 0, recordedProbes = 0;
   const seen = new Map<number, string>();
   const monitors: string[] = [];
   const role = (pid: number) => {
@@ -125,8 +127,8 @@ async function run() {
     return data;
   };
   try {
-    emit("start", { format: 5, utc: new Date().toISOString(), duration, workers, turns, interval, real, native, approvalMs, spoolBytes, scheduler });
-    if (native) models = nativeModels(lab.center);
+    emit("start", { format: 5, utc: new Date().toISOString(), duration, workers, turns, interval, real, native, approvalMs, watchAuth, spoolBytes, scheduler });
+    if (native) models = nativeModels(lab.center, watchAuth);
     const baseline = await sample("baseline");
     const lanes = Array.from({ length: workers }, (_, index) => {
       const lane = lab.worker(index);
@@ -148,9 +150,12 @@ async function run() {
         const backend = native ? (second ? "cc" : "codex") : (second ? "dsh" : "grok");
         // Simulate a user considering a request. Keep the usual tool deadline
         // and check that the worker has made no change while permission is pending.
-        const approval = approvalMs && backend !== "codex" ? { session: "", offset: -1, ms: -1 } : undefined;
+        const approval = approvalMs && backend !== "codex" ? { session: "", offset: -1, ms: -1, open: false } : undefined;
+        // The upstream can share its initial probe with the first prompt.
+        // Account for every status invocation from before opening this lane.
+        const auth = watchAuth && backend === "cc" ? { seen: models!.authCount(), count: 0, first: true } : undefined;
         const peer = await lane.open(backend, approval ? async id => {
-          if (!approval.session || id !== approval.session || approval.offset < 0) return false;
+          if (!approval.open || id !== approval.session || approval.offset < 0) return false;
           const offset = approval.offset;
           approval.offset = -1;
           const start = performance.now();
@@ -160,7 +165,17 @@ async function run() {
               await delayMs(Math.ceil(remaining), undefined, { signal: interrupt.signal });
               remaining = approvalMs - (performance.now() - start);
             }
-            if (stopping || statSync(lane.file).size !== offset) return false;
+            if (auth) {
+              await until("status helper", () => stopping || !approval.open || (models!.authCount() > auth.seen &&
+                !readdirSync(join(lane.home, "ssh-roles")).some(file => file.endsWith(".helper"))));
+              if (!approval.open || stopping) return false;
+              const now = models!.authCount();
+              auth.count = now - auth.seen;
+              auth.seen = now;
+              if (auth.count < 1 || auth.count > (auth.first ? 2 : 1)) return false;
+              auth.first = false;
+            }
+            if (!approval.open || stopping || statSync(lane.file).size !== offset) return false;
             approval.ms = Math.round(performance.now() - start);
             return true;
           } catch { return false; }
@@ -172,7 +187,7 @@ async function run() {
           reads = (await import("../test/e2e/read-counter")).readCounter(join(lane.work, "marker"));
         }
         opened++;
-        return { peer, lane, sessionId, backend, index, approval };
+        return { peer, lane, sessionId, backend, index, approval, auth };
       }));
       // Claude's short-lived auth helper also attaches to this daemon.
       // Pin all registered project instances immediately, then wait for the
@@ -192,7 +207,7 @@ async function run() {
       for (let turn = 0; turn < turns; turn++) {
         stage = "disconnect and replay";
         const faults = peers.map(({ lane }) => ({ phase: "prepare", ms: elapsed(), before: lane.attempts() }));
-        const results = await Promise.allSettled(peers.map(async ({ peer, lane, sessionId, backend, index, approval }) => {
+        const results = await Promise.allSettled(peers.map(async ({ peer, lane, sessionId, backend, index, approval, auth }) => {
           const fault = faults[index]!;
           const mark = (phase: string) => { fault.phase = phase; fault.ms = elapsed(); };
           const marker = crypto.randomUUID();
@@ -202,12 +217,15 @@ async function run() {
           check(statSync(lane.file).size === offset, "unexpected late execution");
           mark(backend === "codex" ? "worker read" : "worker append");
           const probe = models?.start(backend, marker, lane.work);
-          if (approval) { approval.ms = -1; approval.offset = offset; }
+          if (approval) { approval.ms = -1; approval.offset = offset; approval.open = true; }
           const reply = peer.call("session/prompt", { sessionId, prompt: [{ type: "text", text: probe?.prompt ?? "probe" }] });
           // Attach a rejection handler even if fault injection itself fails.
           void reply.catch(() => {});
           if (backend === "codex") await until("worker read", () => reads!.count() > turn);
-          else await until("worker append", () => statSync(lane.file).size > offset);
+          else {
+            try { await until("worker append", () => statSync(lane.file).size > offset); }
+            finally { if (approval) approval.open = false; }
+          }
           const before = fault.before = lane.attempts();
           const start = performance.now();
           cuts++;
@@ -244,7 +262,11 @@ async function run() {
           executions++;
           completed++;
           if (approval) check(approval.ms >= approvalMs && approval.offset === -1, "invalid approval wait");
-          emit("recovered", { backend, index, attempts, latency, completionMs, approvalWaitMs: approval?.ms });
+          if (auth) {
+            recordedProbes += auth.count;
+            check(recordedProbes === models!.authCount(), "late status helper");
+          }
+          emit("recovered", { backend, index, attempts, latency, completionMs, approvalWaitMs: approval?.ms, probes: auth?.count });
         }));
         for (const [index, result] of results.entries()) {
           if (result.status !== "rejected") continue;
@@ -298,6 +320,7 @@ async function run() {
       stage = "idle sample";
       const idle = await sample("idle");
       check(!idle.ssh && !idle.replay && !idle.orphans && !idle.zombies && !idle.temporary, "incomplete cleanup");
+      if (watchAuth) check(recordedProbes === models!.authCount(), "unexpected status helper at close");
       stage = "idle assertions";
       for (const lane of lanes) {
         check(readFileSync(lane.file, "utf8") === (lane.work + "\n").repeat(lane.writes), "wrong worker path");

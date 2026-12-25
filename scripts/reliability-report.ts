@@ -9,7 +9,8 @@ const numeric = [...disk, "daemonRss", "daemonFds", "rss", "fds", "children", "s
   "bytes", "files", "dbBytes", "temporary", "instances", "closing", "replay"] as const;
 type Metric = typeof numeric[number] | typeof observer[number] | typeof scheduler[number];
 type Sample = Record<Metric | "ms" | "maxReplay" | "baseSeq" | "outSeq", number>;
-type Recovery = { ms: number; latency: number; backend: string; completionMs: number; attempts: number; approvalWaitMs?: number };
+type Recovery = { ms: number; latency: number; backend: string; completionMs: number; attempts: number;
+  approvalWaitMs?: number; probes?: number };
 
 function distribution(values: number[]) {
   const sorted = values.sort((a, b) => a - b);
@@ -91,6 +92,8 @@ async function summarize(file: string) {
       (start.format === 5 && typeof start.scheduler !== "boolean") ||
       (start.approvalMs !== undefined &&
         (start.format !== 5 || !integer(start.approvalMs) || start.approvalMs > 3000)) ||
+      (start.watchAuth !== undefined && typeof start.watchAuth !== "boolean") ||
+      (start.watchAuth && !(start.native && start.real && start.approvalMs)) ||
       (start.native !== undefined && typeof start.native !== "boolean") ||
       (start.native && (start.workers !== 2 || !start.format)) ||
       ![start.duration, start.workers, start.turns, start.interval].every(positive) ||
@@ -126,7 +129,9 @@ async function summarize(file: string) {
     if (row.event === "recovered") {
       const waited = start.approvalMs && row.backend !== "codex";
       if (waited ? !integer(row.approvalWaitMs) || row.approvalWaitMs < start.approvalMs ||
-          row.approvalWaitMs + row.completionMs > row.ms + 1 : row.approvalWaitMs !== undefined) throw Error();
+          row.approvalWaitMs + row.completionMs > row.ms - previousSample.ms + 2 : row.approvalWaitMs !== undefined) throw Error();
+      if (start.watchAuth && row.backend === "cc" ? !positive(row.probes) || row.probes > (turn ? 1 : 2)
+        : row.probes !== undefined) throw Error();
       if (!integer(row.index) || row.index >= start.workers || lanes.has(row.index) || !integer(row.latency) ||
           row.backend !== pair[(row.index + idle.length) % 2] ||
           (start.format && (!positive(row.attempts) || !integer(row.completionMs) || row.completionMs < row.latency))) throw Error();
@@ -200,6 +205,7 @@ async function summarize(file: string) {
     ...environment, ...counters, native: start.native === true, sampling, replayWindow,
     approvalWait: start.approvalMs ? { requestedMs: start.approvalMs,
       actualMs: distribution(recoveries.flatMap(r => r.approvalWaitMs === undefined ? [] : [r.approvalWaitMs])) } : undefined,
+    statusProbes: start.watchAuth ? recoveries.reduce((count, row) => count + (row.probes ?? 0), 0) : undefined,
     attempts: start.format ? recoveries.reduce((n, r) => n + r.attempts, 0) : null,
     completionMs: start.format ? latency(recoveries, "completionMs") : null,
     latencyMs: { all: latency(recoveries), ...Object.fromEntries(pair.map(name =>
