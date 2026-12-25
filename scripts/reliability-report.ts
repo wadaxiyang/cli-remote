@@ -3,9 +3,12 @@ export {};
 // Summarize the soak's aggregate JSONL. An interrupted/truncated run cannot
 // silently become a 100% success report. Never echo input lines or paths.
 const disk = ["pluginBytes", "historyBytes", "bunCacheBytes", "codexDbBytes"] as const;
+const observer = ["samplerRss", "samplerFds", "freeBytes", "procRetries"] as const;
+const scheduler = ["daemonCpuUs", "daemonWaitUs"] as const;
 const numeric = [...disk, "daemonRss", "daemonFds", "rss", "fds", "children", "ssh", "orphans", "zombies",
   "bytes", "files", "dbBytes", "temporary", "instances", "closing", "replay"] as const;
-type Sample = Record<typeof numeric[number] | "ms" | "maxReplay" | "baseSeq" | "outSeq", number>;
+type Metric = typeof numeric[number] | typeof observer[number] | typeof scheduler[number];
+type Sample = Record<Metric | "ms" | "maxReplay" | "baseSeq" | "outSeq", number>;
 type Recovery = { ms: number; latency: number; backend: string; completionMs: number; attempts: number };
 
 function distribution(values: number[]) {
@@ -19,8 +22,8 @@ function latency(rows: Recovery[], key: "latency" | "completionMs" = "latency") 
   return distribution(rows.map(r => r[key]));
 }
 
-function resources(rows: Sample[]) {
-  return Object.fromEntries(numeric.map(key => {
+function resources(rows: Sample[], extra: Metric[]) {
+  return Object.fromEntries([...numeric, ...extra].map(key => {
     const values = rows.map(row => row[key]);
     if (!values.every(Number.isFinite)) return [key, null];
     let min = Infinity, max = -Infinity;
@@ -29,7 +32,7 @@ function resources(rows: Sample[]) {
   }));
 }
 
-function slope(rows: Sample[], key: "daemonRss" | "rss" = "daemonRss") {
+function slope(rows: Sample[], key: "daemonRss" | "rss" | "samplerRss" = "daemonRss") {
   if (rows.length < 2) return null;
   const mean = rows.reduce((n, row) => n + row.ms, 0) / rows.length;
   const covariance = rows.reduce((n, row) => n + (row.ms - mean) * row[key], 0);
@@ -83,22 +86,27 @@ async function summarize(file: string) {
     return { ...environment, rounds: start.rounds, periodSeconds: start.period,
       dshReview: start.dshReview, nativeGrok: start.nativeGrok === true, passed: done.passed, backends };
   }
-  if (baseline?.event !== "baseline" || ![undefined, 2, 3, 4].includes(start.format) ||
-      (start.format === 4 && !positive(start.spoolBytes)) ||
+  if (baseline?.event !== "baseline" || ![undefined, 2, 3, 4, 5].includes(start.format) ||
+      (start.format >= 4 && !positive(start.spoolBytes)) ||
+      (start.format === 5 && typeof start.scheduler !== "boolean") ||
       (start.native !== undefined && typeof start.native !== "boolean") ||
       (start.native && (start.workers !== 2 || !start.format)) ||
       ![start.duration, start.workers, start.turns, start.interval].every(positive) ||
       done.ms < start.duration * 1000) throw Error();
   const pair = start.native ? ["codex", "cc"] : ["grok", "dsh"];
-  const replayWindow = start.format === 4 ? {
+  const replayWindow = start.format >= 4 ? {
     capacityPerInstance: start.spoolBytes, maxPerInstance: 0, advancedSamples: 0, outputLines: 0, unavailableLines: 0,
   } : undefined;
-  const hasDisk = start.format === 3 || start.format === 4;
-  const metrics = numeric.filter(k => {
+  const hasDisk = start.format >= 3;
+  const hasScheduler = start.format === 5 && start.scheduler;
+  const extra = start.format === 5 ? [...observer, ...(hasScheduler ? scheduler : [])] : [];
+  const metrics: Metric[] = numeric.filter(k => {
     if (k === "temporary") return start.format || k in baseline;
     return hasDisk || !disk.some(name => name === k);
   });
+  metrics.push(...extra);
   const sampled = (row: Sample) => metrics.every(k => integer(row[k])) && row.daemonRss && row.daemonFds &&
+    (start.format !== 5 || (row.samplerRss && row.samplerFds)) &&
     (!hasDisk || disk.reduce((n, key) => n + row[key], row.dbBytes) <= row.bytes) &&
     (!replayWindow || ([row.maxReplay, row.baseSeq, row.outSeq].every(integer) &&
       row.maxReplay <= replayWindow.capacityPerInstance && row.maxReplay <= row.replay &&
@@ -110,6 +118,7 @@ async function summarize(file: string) {
   if (!sampled(baseline) || !cleared(baseline) || [baseline.opened, baseline.completed, baseline.executions,
     baseline.cuts, baseline.recovered, baseline.cycles].some(n => n !== 0)) throw Error();
   const lanes = new Set<number>();
+  let previousSample = baseline;
   let turn = 0;
   for (const row of rows.slice(2, -1)) {
     if (row.event === "recovered") {
@@ -123,6 +132,9 @@ async function summarize(file: string) {
     if (!sampled(row) || row.opened !== (idle.length + 1) * start.workers ||
         row.completed !== recoveries.length || row.completed !== row.executions ||
         row.completed !== row.cuts || row.completed !== row.recovered) throw Error();
+    if ((start.format === 5 && row.procRetries < previousSample.procRetries) ||
+        (hasScheduler && scheduler.some(k => row[k] < previousSample[k]))) throw Error();
+    previousSample = row;
     if (row.event === "active") {
       if (++turn > start.turns || row.cycles !== idle.length || lanes.size !== start.workers ||
           row.instances !== start.workers || row.ssh !== (start.real ? start.workers : 0)) throw Error();
@@ -185,7 +197,11 @@ async function summarize(file: string) {
       [name, latency(recoveries.filter(r => r.backend === name))])) },
     attemptsByBackend: start.format ? Object.fromEntries(pair.map(name => [name,
       recoveries.filter(r => r.backend === name).reduce((n, r) => n + r.attempts, 0)])) : null,
-    baseline: Object.fromEntries(metrics.map(key => [key, baseline[key]])), active: resources(active), idle: resources(idle), hourly,
+    baseline: Object.fromEntries(metrics.map(key => [key, baseline[key]])), active: resources(active, extra), idle: resources(idle, extra), hourly,
+    daemonMainThread: hasScheduler ? { cpuUs: previousSample.daemonCpuUs - baseline.daemonCpuUs,
+      waitUs: previousSample.daemonWaitUs - baseline.daemonWaitUs } : undefined,
+    activeSamplerMiBPerHour: start.format === 5 ? { all: slope(active, "samplerRss"),
+      secondHalf: slope(active.filter(r => r.ms >= done.ms / 2), "samplerRss") } : undefined,
     activeDaemonMiBPerHour: { all: slope(active), secondHalf: slope(active.filter(r => r.ms >= done.ms / 2)) },
     activeTreeMiBPerHour: { all: slope(active, "rss"), secondHalf: slope(active.filter(r => r.ms >= done.ms / 2), "rss") },
     idleDaemonMiBPerHour: { all: slope(idle), secondHalf: slope(idle.filter(r => r.ms >= done.ms / 2)) },

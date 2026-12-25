@@ -1,12 +1,13 @@
 // Linux-only soak. Emit aggregate JSONL on stdout, never raw ACP/SSH traffic.
 import { Database } from "bun:sqlite";
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delayMs } from "node:timers/promises";
 import { DEFAULT_SPOOL_BYTES } from "../src/wire";
 import { laboratory } from "../test/e2e/reliability";
 import { nativeModels } from "../test/e2e/native-models";
 import { until } from "../test/e2e/transport";
+import { readProcessTree } from "./reliability-proc";
 
 function option(name: string, fallback: number, max: number) {
   const n = Number(process.env["SOAK_" + name] ?? fallback);
@@ -100,13 +101,28 @@ function files(root: string) {
       if (/^center\/\.codex\/[^/]+\.sqlite(?:-wal|-shm)?$/.test(file)) codexDbBytes += info.size;
       files++;
       bytes += info.size;
-      if (/(?:^|\/)cli-remote-(?:pwd|bg|ps|exec|acp)-/.test(file)) temporary++;
+      if (/(?:^|\/)(?:cli-remote-(?:pwd|bg|ps|exec|acp)-|\.cli-remote-[\da-f-]{36}\.tmp$|(?:node-id|\.(?:project|scope|recovery-key))\.[\da-f-]{36}$)/.test(file))
+        temporary++;
       if (/\/daemon\.db(?:-wal|-shm)?$/.test(file)) dbBytes += info.size;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
   return { bytes, files, dbBytes, temporary, pluginBytes, historyBytes, bunCacheBytes, codexDbBytes };
+}
+
+// Keep the observer separate from the measured process tree. schedstat
+// describes only the daemon main thread, including time runnable off CPU.
+const scheduler = existsSync("/proc/self/schedstat");
+function observation(root: string, pid: number) {
+  const { bavail, bsize } = statfsSync(root);
+  const samplerRss = Number(readFileSync("/proc/self/status", "utf8").match(/VmRSS:\s+(\d+)/)?.[1]);
+  const samplerFds = readdirSync("/proc/self/fd").length;
+  const metrics = { samplerRss, samplerFds, freeBytes: bavail * bsize };
+  if (!scheduler) return metrics;
+  const [daemonCpuUs, daemonWaitUs] = readFileSync("/proc/" + pid + "/schedstat", "utf8")
+    .trim().split(/\s+/).map(n => Math.floor(Number(n) / 1000));
+  return { ...metrics, daemonCpuUs, daemonWaitUs };
 }
 
 async function run() {
@@ -122,19 +138,25 @@ async function run() {
   process.once("SIGINT", stop).once("SIGTERM", stop);
   const emit = (event: string, data: object) => console.log(JSON.stringify({ event, ms: elapsed(), ...data }));
   const counts = () => ({ opened, completed, cuts, recovered, executions, cycles });
+  let procRetries = 0;
+  const tree = (pid: number) => readProcessTree(() => resources(pid), () => procRetries++);
+  let daemon: number | undefined;
   const sample = async (event: string) => {
     const { pid, instances, closing } = await lab.status();
+    daemon ??= pid;
+    check(daemon === pid, "daemon replaced");
     const replay = instances.reduce((n, i) => n + i.bytes, 0);
     const maxReplay = Math.max(0, ...instances.map(i => i.bytes));
     const baseSeq = instances.reduce((n, i) => n + i.baseSeq, 0);
     const outSeq = instances.reduce((n, i) => n + i.outSeq, 0);
     check(maxReplay <= spoolBytes && instances.every(i => i.baseSeq <= i.outSeq), "invalid replay window");
-    const data = { ...resources(pid), ...files(lab.dir), instances: instances.length, closing, replay, maxReplay, baseSeq, outSeq };
+    const data = { ...await tree(pid), procRetries, ...files(lab.dir), ...observation(lab.dir, pid),
+      instances: instances.length, closing, replay, maxReplay, baseSeq, outSeq };
     emit(event, { ...counts(), ...data });
     return data;
   };
   try {
-    emit("start", { format: 4, utc: new Date().toISOString(), duration, workers, turns, interval, real, native, spoolBytes });
+    emit("start", { format: 5, utc: new Date().toISOString(), duration, workers, turns, interval, real, native, spoolBytes, scheduler });
     if (native) models = nativeModels(lab.center);
     const baseline = await sample("baseline");
     const lanes = Array.from({ length: workers }, (_, index) => {
@@ -273,7 +295,7 @@ async function run() {
       stage = "child cleanup";
       await until("idle", async () => {
         const { instances, closing, pid } = await lab.status();
-        const state = resources(pid);
+        const state = await tree(pid);
         return !instances.length && !closing && !state.orphans && !state.zombies && state.children === baseline.children;
       });
       cycles++;

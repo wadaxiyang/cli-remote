@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readProcessTree } from "../scripts/reliability-proc";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,6 +95,23 @@ test("soak reports require a complete, ordered run with every lane and resource 
     });
     expect(run(twice(2, 9)).exitCode).toBe(1);
     expect(run(twice(3, 7)).exitCode).toBe(1);
+    const observed = (scheduler: boolean) => window.map((r, i) => {
+      if (i === 0) return { ...r, format: 5, scheduler };
+      if (i === 1 || i === 4 || i === 5)
+        return { ...r, samplerRss: 8000 + i, samplerFds: 15, freeBytes: 8192 - i, procRetries: i,
+          ...(scheduler && { daemonCpuUs: i * 100, daemonWaitUs: i * 2 }) };
+      return r;
+    });
+    expect(JSON.parse(run(observed(true)).stdout.toString())).toMatchObject({
+      daemonMainThread: { cpuUs: 400, waitUs: 8 }, active: { samplerRss: { last: 8004 } },
+      idle: { freeBytes: { min: 8187 }, samplerFds: { max: 15 } },
+    });
+    expect(JSON.parse(run(observed(false)).stdout.toString())).not.toHaveProperty("daemonMainThread");
+    for (const fields of [{ samplerRss: undefined }, { samplerFds: 0 }, { freeBytes: -1 }, { procRetries: 0 },
+      { daemonCpuUs: 99 }, { daemonWaitUs: 11 }, { daemonWaitUs: undefined }])
+      expect(run(observed(true).map((r, i) => i === 4 ? { ...r, ...fields } : r)).exitCode).toBe(1);
+    for (const fields of [{ scheduler: undefined }, { format: 6 }])
+      expect(run(observed(true).map((r, i) => i === 0 ? { ...r, ...fields } : r)).exitCode).toBe(1);
     const adapters = [
       { event: "start", ms: 0, utc: new Date(0).toISOString(), rounds: 1, period: 0, real: true, dshReview: true },
       ...["codex", "cc", "grok", "dsh"].map((backend, i) => ({ backend, event: "case", round: 1, ok: true,
@@ -119,6 +137,21 @@ test("soak reports require a complete, ordered run with every lane and resource 
     expect(JSON.parse(run(nativeGrok(true)).stdout.toString()).nativeGrok).toBeTrue();
     expect(run(nativeGrok("yes")).exitCode).toBe(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("only a transient proc permission error can discard a partial tree sample", async () => {
+  let retries = 0;
+  const retry = () => retries++;
+  const denied = Object.assign(new Error("denied"), { code: "EACCES" });
+  expect(await readProcessTree(() => {
+    if (!retries) throw denied;
+    return { children: 3 };
+  }, retry)).toEqual({ children: 3 });
+  expect(retries).toBe(1);
+  await expect(readProcessTree(() => { throw denied; }, retry)).rejects.toBe(denied);
+  expect(retries).toBe(2);
+  await expect(readProcessTree(() => { throw new Error("other"); }, retry)).rejects.toThrow("other");
+  expect(retries).toBe(2);
 });
 
 test("outage reports require a live return and a distinct naturally expired execution", () => {
