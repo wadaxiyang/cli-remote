@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { connect } from "node:net";
 import { join } from "node:path";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { ask } from "../src/daemon";
 import { PROTOCOL, type ServerMsg } from "../src/wire";
@@ -27,6 +27,56 @@ function door(lab: Lab, id: string, params: object) {
     expect(await next()).toMatchObject({ type: "replayed" });
   } };
 }
+
+test("a peer keeping its write side open cannot retain completed daemon control replies", async () => {
+  const lab = await laboratory(false);
+  const clients: ReturnType<typeof connect>[] = [];
+  try {
+    const { pid } = await lab.status();
+    const fds = () => readdirSync("/proc/" + pid + "/fd").length;
+    const before = fds();
+    await Promise.all(Array.from({ length: 12 }, (_, i) => new Promise<void>((resolve, reject) => {
+      const s = connect({ path: join(lab.state, "daemon.sock"), allowHalfOpen: true });
+      clients.push(s);
+      let response = "";
+      s.on("data", data => { response += data; });
+      s.on("error", reject).once("end", () => {
+        try {
+          const reply = JSON.parse(response);
+          if (i % 2) expect(reply.code).toBe("refused");
+          else expect(reply.pid).toBe(pid);
+          resolve();
+        } catch (error) { reject(error); }
+      });
+      s.write(i % 2 ? "invalid\n" : '{"version":true}\n');
+    })));
+    await until("completed daemon clients released", () => fds() <= before, 1500);
+    expect((await lab.status()).pid).toBe(pid);
+  } finally {
+    for (const s of clients) s.destroy();
+    await lab.close();
+  }
+});
+
+test("the daemon bounds an incomplete first frame while a confirmed idle session survives", async () => {
+  const lab = await laboratory(false);
+  const idle = door(lab, "steady", { spawn });
+  const pending = [connect(join(lab.state, "daemon.sock")), connect(join(lab.state, "daemon.sock"))];
+  try {
+    for (const socket of pending) socket.on("error", () => {}).resume();
+    pending[1]!.write('{"type":');
+    await idle.ready();
+    await until("incomplete handshakes closed", () => pending.every(s => s.destroyed), 7000);
+    idle.send({ type: "in", seq: 1, line: "still here" });
+    expect(await idle.next()).toMatchObject({ type: "ack_in", seq: 1 });
+    expect(await idle.next()).toMatchObject({ type: "out", seq: 1, line: "still here" });
+    idle.send({ type: "close" });
+  } finally {
+    idle.socket.destroy();
+    for (const s of pending) s.destroy();
+    await lab.close();
+  }
+}, 10000);
 
 test("a detached instance cannot be claimed with a changed or omitted worker identity", async () => {
   const lab = await laboratory(false);

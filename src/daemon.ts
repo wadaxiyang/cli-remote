@@ -22,6 +22,7 @@ import {
 } from "./wire";
 
 const STDERR_TAIL_BYTES = 8 * 1024;
+const FIRST_FRAME_MS = 5000;
 const CHILD_GRACE_MS = 3000;
 export const SHUTDOWN_MS = CHILD_GRACE_MS + 500;
 const envNum = (name: string, fallback: number) => {
@@ -442,6 +443,13 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
   };
 
   function accept(socket: Socket) {
+    // This is the local Unix socket. Neither connecting to SSH nor waiting
+    // for daemon startup consumes the deadline for the first complete line.
+    const firstFrame = setTimeout(() => socket.destroy(), FIRST_FRAME_MS).unref();
+    socket.once("close", () => clearTimeout(firstFrame));
+    // allowHalfOpen preserves asynchronous replies after a client's EOF.
+    // Once our own output has flushed, do not wait for another peer FIN.
+    socket.once("finish", () => socket.destroy());
     let attached: Instance | undefined;
     let probeTimer: ReturnType<typeof setInterval> | undefined;
     let probe = 0, answered = 0;
@@ -475,6 +483,7 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
     };
 
     const onLine = (raw: string) => {
+      if (!attached) clearTimeout(firstFrame);
       if (stopping) return fail("refused", "daemon stopping");
       if (attached && (attached.client !== socket || !raw)) return;
       let req: Record<string, any>;
