@@ -550,6 +550,68 @@ test("a long pending listing cannot retain a completed turn across a new start",
   expect(bridge.idle).toBeTrue();
 });
 
+test("a late completion cannot mark the next Codex prompt update as delivered", () => {
+  const { register, sessions, send, receive, bridge } = setup();
+  register();
+  const threadId = "update";
+  const before = process.env.PASEO_AGENT_ID;
+  process.env.PASEO_AGENT_ID = "fixture";
+  try {
+    sessions.record(threadId, { id: threadId });
+    send({ id: 1, method: "thread/resume", params: { threadId, developerInstructions: "new" } });
+    receive({ id: 1, result: { thread: { id: threadId } } });
+    const complete = (id: string) => receive({ method: "turn/completed",
+      params: { threadId, turn: { id, status: "completed" } } });
+    send({ id: 2, method: "turn/start", params: { threadId } });
+    receive({ id: 2, result: { turn: { id: "current", status: "inProgress" } } });
+    complete("older");
+    expect(sessions.metadata(threadId)).toEqual({});
+    receive({ method: "turn/completed", params: { threadId, turn: { id: "current", status: "interrupted" } } });
+    complete("current");
+    expect(sessions.metadata(threadId)).toEqual({});
+    send({ id: 3, method: "turn/start", params: { threadId } });
+    complete("fast");
+    expect(sessions.metadata(threadId)).toEqual({});
+    receive({ id: 3, result: { turn: { id: "fast", status: "inProgress" } } });
+    expect(sessions.metadata(threadId).clientPromptHash).toBeString();
+    expect(bridge.idle).toBeTrue();
+  } finally {
+    if (before === undefined) delete process.env.PASEO_AGENT_ID;
+    else process.env.PASEO_AGENT_ID = before;
+  }
+});
+
+for (const pending of ["turn/start", "thread/unsubscribe"])
+test("a late " + pending + " response cannot mutate a newly resumed Codex binding", () => {
+  const { register, sessions, receive, send, bridge, client, remote, failures } = setup();
+  register();
+  const threadId = "same";
+  sessions.record(threadId, { id: threadId });
+  const resume = (id: number) => {
+    send({ id, method: "thread/resume", params: { threadId } });
+    receive({ id, result: { thread: { id: threadId } } });
+  };
+  resume(1);
+  send({ id: 2, method: pending, params: { threadId } });
+  const turn = { id: "old", status: "inProgress" };
+  if (pending === "turn/start") receive({ method: "turn/started", params: { threadId, turn } });
+  receive({ method: "thread/closed", params: { threadId } });
+  resume(3);
+  // The adapter must get the answer to the original RPC exactly once.
+  const reply = { id: 2, result: pending === "turn/start" ? { turn } : { status: "unsubscribed" } };
+  receive(reply);
+  receive(reply);
+  expect(client.filter(f => f.id === 2)).toEqual([reply]);
+  const count = client.length;
+  receive({ id: 4, method: "item/commandExecution/requestApproval", params: { threadId, turnId: turn.id } });
+  expect(client).toHaveLength(count);
+  expect(remote.at(-1)).toMatchObject({ id: 4, error: { code: -32602 } });
+  expect(bridge.idle).toBeTrue();
+  send({ id: 5, method: "turn/start", params: { threadId } });
+  expect(remote.at(-1)).toMatchObject({ id: 5, params: { environments: [{ environmentId: "work", cwd: dir }] } });
+  expect(failures).toEqual([]);
+});
+
 test("Codex turn completion retires only that turn's approval and drops a late acceptance", () => {
   const { register, sessions, receive, send, remote, client, bridge } = setup();
   register();

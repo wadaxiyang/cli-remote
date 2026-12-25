@@ -10,6 +10,7 @@ import { legacyThread } from "./legacy";
 
 type Send = (message: Frame) => void;
 type Id = NonNullable<Frame["id"]>;
+type PromptChange = { hash: string; update?: string; turnId?: string };
 const historyEvents = new Set(["thread/name/updated", "thread/status/changed", "thread/readState/changed",
   "thread/closed", "thread/archived", "thread/unarchived", "thread/deleted"]);
 
@@ -23,12 +24,13 @@ export class Bridge {
   private reply?: Frame;
   private ready = false;
   private pending = new Map<Id, {
-    method: string; threadId?: string; instructions?: string; routes?: AbortController; completed?: Set<string>;
+    method: string; threadId?: string; instructions?: string; routes?: AbortController;
+    binding?: symbol; change?: PromptChange; completed?: Map<string, boolean>;
   }>();
   private routes = new Map<string, Set<AbortController>>();
-  private promptChanges = new Map<string, { hash: string; update?: string }>();
+  private promptChanges = new Map<string, PromptChange>();
   private verifying = new Map<Id, { frame: Frame; commit: () => boolean }>();
-  private active = new Set<string>();
+  private active = new Map<string, symbol>();
   private turns = new Map<string, string>();
   private reviews: AutoReviews;
   private requests = new Map<Id, { method: string; threadId?: string; turnId?: string; adapterId: string }>();
@@ -69,6 +71,15 @@ export class Bridge {
       this.reviews.observe("turn/completed", params);
       this.channel.retries?.observe("turn/completed", params);
     }
+  }
+
+  private completeChange(threadId: string, turnId: string, delivered: boolean) {
+    const change = this.promptChanges.get(threadId);
+    if (!change || change.turnId !== turnId) return;
+    delete change.turnId;
+    if (!delivered) return;
+    this.sessions.saveMetadata(threadId, { clientPromptHash: change.hash });
+    this.promptChanges.delete(threadId);
   }
 
   fromClient = (frame: Frame) => {
@@ -163,7 +174,8 @@ export class Bridge {
     if (id != null) {
       const instructions = process.env.PASEO_AGENT_ID && !policy && (method === "thread/start" || method === "thread/resume")
         ? p.developerInstructions : undefined;
-      this.pending.set(id, { method, threadId: p.threadId, instructions, routes });
+      this.pending.set(id, { method, threadId: p.threadId, instructions, routes, binding: this.active.get(p.threadId),
+        change: method === "turn/start" ? this.promptChanges.get(p.threadId) : undefined });
     }
     this.remote(frame.params ? frame : { ...frame, params: p });
   };
@@ -227,13 +239,21 @@ export class Bridge {
       if (request?.routes && !result?.thread) request.routes.abort();
       // turn/start acknowledges acceptance, not completion. Notifications
       // can arrive before the response, including a very short entire turn.
-      if (action === "thread/unsubscribe" && request?.threadId &&
-          ["notLoaded", "notSubscribed", "unsubscribed"].includes(result?.status)) this.release(request.threadId);
-      if (action === "turn/start" && request?.threadId && this.active.has(request.threadId) && result?.turn?.status === "inProgress" &&
-          !request.completed?.has(result.turn.id)) {
+      // A thread can be closed and loaded again before an older RPC returns.
+      // Forward that reply once, but only mutate its own live subscription.
+      const current = request.threadId && request.binding && this.active.get(request.threadId) === request.binding
+        ? request.threadId : undefined;
+      if (action === "thread/unsubscribe" && current &&
+          ["notLoaded", "notSubscribed", "unsubscribed"].includes(result?.status)) this.release(current);
+      if (action === "turn/start" && current && result?.turn?.id) {
         const owner = this.turns.get(result.turn.id);
-        if (owner && owner !== request.threadId) return this.fail(new Error("wrong turn owner"));
-        this.turns.set(result.turn.id, request.threadId);
+        if (owner && owner !== current) return this.fail(new Error("wrong turn owner"));
+        const completed = request.completed?.get(result.turn.id);
+        if (completed === undefined && result.turn.status === "inProgress") this.turns.set(result.turn.id, current);
+        if (request.change && this.promptChanges.get(current) === request.change) {
+          request.change.turnId = result.turn.id;
+          if (completed !== undefined) this.completeChange(current, result.turn.id, completed);
+        }
       }
       if (result && action === "thread/list") {
         result.data = result.data.filter((thread: { id: string }) => this.sessions.owns(thread.id));
@@ -253,7 +273,7 @@ export class Bridge {
         } else if (thread.id !== request?.threadId || !this.sessions.owns(thread.id)) {
           return this.fail(new Error("wrong resumed thread"));
         }
-        this.active.add(thread.id);
+        if (!this.active.has(thread.id)) this.active.set(thread.id, Symbol());
         if (request?.routes) {
           const scopes = this.routes.get(thread.id) ?? new Set<AbortController>();
           scopes.add(request.routes);
@@ -300,14 +320,11 @@ export class Bridge {
       // Only pending starts on this thread can still acknowledge this turn.
       // A slow unrelated RPC must not retain every prior completion.
       for (const request of this.pending.values()) {
-        if (request.method === "turn/start" && request.threadId === p.threadId)
-          (request.completed ??= new Set()).add(p.turn.id);
+        if (request.method === "turn/start" && request.threadId === p.threadId &&
+            request.binding === this.active.get(p.threadId) && !request.completed?.has(p.turn.id))
+          (request.completed ??= new Map()).set(p.turn.id, p.turn.status === "completed");
       }
-      const change = this.promptChanges.get(p.threadId);
-      if (change && p.turn.status === "completed") {
-        this.sessions.saveMetadata(p.threadId, { clientPromptHash: change.hash });
-        this.promptChanges.delete(p.threadId);
-      }
+      this.completeChange(p.threadId, p.turn.id, p.turn.status === "completed");
     }
     if (method === "thread/search/partial") return;
     // An on-disk thread may receive list metadata. Its turn events and
