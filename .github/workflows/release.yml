@@ -22,6 +22,10 @@ jobs:
           node-version: "24"
       - run: npm test --prefix history-web
       - run: bash scripts/test-claude-baseline.sh
+      - name: Install Codex sandbox dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
       - name: Check tag and test
         run: |
           test "$GITHUB_REF_NAME" = "v$(bun -p 'require("./package.json").version')"
@@ -32,7 +36,6 @@ jobs:
           bun test
       - name: Test standalone with ephemeral keys before release signing
         run: |
-          sudo apt-get update
           sudo apt-get install -y openssh-server gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           sudo mkdir -p /run/sshd
           bun run test:standalone

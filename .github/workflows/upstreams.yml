@@ -99,11 +99,14 @@ jobs:
       - run: bun run typecheck
       - name: Validate Codex App Server and Exec Server
         run: bun scripts/check-protocols.ts
+      - name: Install Codex sandbox dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
       - name: Run mock model and regression tests
         run: bun test
       - name: Prepare loopback SSH
         run: |
-          sudo apt-get update
           sudo apt-get install -y openssh-server gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           sudo mkdir -p /run/sshd
       - name: Test signed standalone installation and loopback SSH
