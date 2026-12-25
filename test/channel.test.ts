@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { channel, type Reattachment } from "../src/channel";
+import { DEFAULT_SPOOL_BYTES } from "../src/wire";
 
 async function mockAttach(handler: string, input = "", reattachment?: Reattachment, deadlineMs = 4000) {
   const command = `
@@ -33,6 +34,19 @@ async function mockAttach(handler: string, input = "", reattachment?: Reattachme
     return { code: await done, output };
   } finally { clearTimeout(timer); }
 }
+
+test("an unterminated worker input reaches the bound without ever receiving EOF", async () => {
+  // Reuse the same chunk. The parser must count streamed bytes even when
+  // no complete input exists and nothing has reached the SSH send queue.
+  const child = channel({ ssh: ["/bin/true"], spawn: { argv: ["fixture"], cwd: ".", env: {} } });
+  const chunk = Buffer.alloc(1024 * 1024, 97);
+  const error = Promise.withResolvers<string>();
+  child.once("error", e => error.resolve(e.message));
+  try {
+    for (let i = 0; i <= DEFAULT_SPOOL_BYTES / chunk.length; ++i) child.stdin!.write(chunk);
+    expect(await Promise.race([error.promise, Bun.sleep(500).then(() => "blocked")])).toBe("daemon input line too long");
+  } finally { child.kill("SIGTERM"); }
+});
 
 test("only an absent previously attached instance allows history recovery", async () => {
   const missing = 'send({type:"error",code:"gone",message:"session not found"})';

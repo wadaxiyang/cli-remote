@@ -17,7 +17,7 @@ import { registerWorker } from "./registry";
 import { historyEnabled, registerHistory, type HistoryTarget } from "./history-registration";
 import { home, nodeId, selfCmd } from "./platform";
 import {
-  ATTACHED, CLAUDE_ATTACHED, CATALOG_MAX_BYTES, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, readLine,
+  ATTACHED, CLAUDE_ATTACHED, CATALOG_MAX_BYTES, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, readLine, spoolBytes,
   type ClientMsg, type Control, type InstanceInfo, type ServerMsg, type SpawnSpec,
 } from "./wire";
 
@@ -187,7 +187,8 @@ type Instance = {
 export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const sockPath = join(dir, "daemon.sock"), pidPath = join(dir, "daemon.pid");
-  const cap = envNum("CLI_REMOTE_SPOOL_BYTES", DEFAULT_SPOOL_BYTES);
+  const cap = spoolBytes();
+  const limit = Math.max(cap, DEFAULT_SPOOL_BYTES);
   const lingerMs = envNum("CLI_REMOTE_LINGER_MS", 30 * 60 * 1000);
   // Incoming connections can arrive while the runtime and spool initialize.
   // Leave them unread until the parser and all dependencies are ready.
@@ -392,7 +393,14 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
         }
       }
     };
-    const stdoutParser = createLineParser((line) => pending.push(line), undefined, Infinity);
+    // A stalled writer may never finish its line. Bound that prefix before
+    // it enters SQLite and fail this instance without forwarding a fragment.
+    const stdoutParser = createLineParser(line => pending.push(line), () => {
+      if (instances.get(id) !== inst) return;
+      flushOut();
+      send(inst.client, { type: "error", code: "refused", message: "daemon output line too long" });
+      stopInstance(inst);
+    }, limit);
     const pushStderr = (text: string) => {
       if (!text) return;
       if (!send(inst.client, { type: "stderr", text })) inst.stderrPending = (inst.stderrPending + text).slice(-STDERR_TAIL_BYTES);
@@ -462,7 +470,6 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
     // stops consuming stdin. Pending inputs belong to this attachment only.
     // A replacement will send them again from its last acknowledged cursor.
     const pending = new Map<number, string>();
-    const limit = Math.max(cap, DEFAULT_SPOOL_BYTES);
     let pendingBytes = 0;
     const cost = (line: string) => Math.max(64, Buffer.byteLength(line) + 1);
     const writeInput = (inst: Instance, seq: number, line: string) => {

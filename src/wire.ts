@@ -7,6 +7,10 @@ export const CLAUDE_ATTACHED = "Claude session is already attached";
 export const CATALOG_MAX_BYTES = 512 * 1024;
 export const HANDSHAKE_MAX_BYTES = 64 * 1024;
 export const DEFAULT_SPOOL_BYTES = 64 * 1024 * 1024;
+export function spoolBytes() {
+  const n = Number(Bun.env.CLI_REMOTE_SPOOL_BYTES);
+  return Number.isSafeInteger(n) && n > 0 ? n : DEFAULT_SPOOL_BYTES;
+}
 export const REMOTE_PATH = `PATH="$HOME/.local/bin:$PATH"`;
 // Recheck on the actual SSH connection before any transcript or project data.
 export function centerGuard() {

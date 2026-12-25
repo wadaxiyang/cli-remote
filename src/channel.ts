@@ -8,7 +8,7 @@ import { realpathSync } from "node:fs";
 import { paseoView } from "./history-registration";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { boundWorker } from "./registry";
-import { ATTACHED, CLAUDE_ATTACHED, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, quote, REMOTE_PATH, type ServerMsg, type SpawnSpec } from "./wire";
+import { ATTACHED, CLAUDE_ATTACHED, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, quote, REMOTE_PATH, spoolBytes, type ServerMsg, type SpawnSpec } from "./wire";
 
 type Listener = (event: "exit" | "error", listener: (...args: any[]) => void) => unknown;
 export type DrainWhenIdle = (idle: () => boolean, close: () => void, activity?: () => Activity) => void;
@@ -109,7 +109,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   const codex = opts.spawn.argv[0] === "cli-remoted" && opts.spawn.argv[1] === "codex-relay";
   let epoch = 0;
   const steal = opts.steal ?? (Bun.env.CLI_REMOTE_STEAL === "1" || Bun.env.CLI_REMOTE_STEAL === "true");
-  const dataMaxBytes = Math.max(Number(Bun.env.CLI_REMOTE_SPOOL_BYTES) || 0, DEFAULT_SPOOL_BYTES);
+  const dataMaxBytes = Math.max(spoolBytes(), DEFAULT_SPOOL_BYTES);
   const stdin = new PassThrough(), stdout = new PassThrough(), events = new EventEmitter();
   const track = opts.workerHost && !opts.secondary;
   const attachment = opts.reattachment;
@@ -249,7 +249,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
       const key = ++acknowledged;
       const size = Buffer.byteLength(inQueue.get(key)!) + 1;
       outstanding -= size;
-      queued -= size;
+      queued -= Math.max(64, size);
       inQueue.delete(key);
     }
     if (stdin.isPaused() && queued < dataMaxBytes / 4) stdin.resume();
@@ -258,6 +258,9 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   const finish = (code: number | null, signal: NodeJS.Signals | null = null, err?: Error) => {
     if (finished) return;
     finished = true;
+    stdinParser.stop();
+    inQueue.clear();
+    history.clear();
     active.delete(stop);
     clearTimeout(sample);
     cancelDrain();
@@ -297,14 +300,17 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   };
   const pushIn = (line: string) => {
     if (finished) return;
-    queued += Buffer.byteLength(line) + 1;
+    // Account for the map entry even for empty or very short lines.
+    queued += Math.max(64, Buffer.byteLength(line) + 1);
     if (queued > dataMaxBytes) return void stop("SIGTERM", new Error("daemon input queue full"));
     inQueue.set(++nextIn, line);
     if (queued >= dataMaxBytes / 2) stdin.pause();
     changed();
     flushInput();
   };
-  const stdinParser = createLineParser(pushIn, undefined, Infinity);
+  const stdinParser = createLineParser(pushIn, () => {
+    stop("SIGTERM", new Error("daemon input line too long"));
+  }, dataMaxBytes);
   stdin.on("data", stdinParser.push).on("end", stdinParser.flush).on("error", () => {});
 
   const connect = () => {

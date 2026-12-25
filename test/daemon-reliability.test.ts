@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { ask } from "../src/daemon";
-import { PROTOCOL, type ServerMsg } from "../src/wire";
+import { DEFAULT_SPOOL_BYTES, PROTOCOL, type ServerMsg } from "../src/wire";
 import { laboratory } from "./e2e/reliability";
 import { until } from "./e2e/transport";
 import pkg from "../package.json";
@@ -74,6 +74,32 @@ test("the daemon bounds an incomplete first frame while a confirmed idle session
   } finally {
     idle.socket.destroy();
     for (const s of pending) s.destroy();
+    await lab.close();
+  }
+}, 10000);
+
+test("an unterminated child output is bounded before spooling and does not stop a sibling", async () => {
+  const lab = await laboratory(false);
+  const idle = door(lab, "sibling", { spawn });
+  const large = door(lab, "oversize", { spawn: { ...spawn, argv: ["/bin/sh", "-c",
+    "printf 'complete\\n'; head -c " + (DEFAULT_SPOOL_BYTES + 1) + " /dev/zero; exec sleep 20"] } });
+  try {
+    await idle.ready();
+    await large.ready();
+    expect(await large.next()).toMatchObject({ type: "out", seq: 1, line: "complete" });
+    const failure = await Promise.race([large.next(), Bun.sleep(3000).then(() => "blocked")]);
+    expect(failure).toEqual({ type: "error", code: "refused", message: "daemon output line too long" });
+    await until("oversize writer stopped", async () => {
+      const { instances, closing } = await lab.status();
+      return !closing && instances.length === 1 && instances[0]?.id === "sibling";
+    });
+    idle.send({ type: "in", seq: 1, line: "ok" });
+    expect(await idle.next()).toMatchObject({ type: "ack_in", seq: 1 });
+    expect(await idle.next()).toMatchObject({ type: "out", seq: 1, line: "ok" });
+    idle.send({ type: "close" });
+  } finally {
+    idle.socket.destroy();
+    large.socket.destroy();
     await lab.close();
   }
 }, 10000);
