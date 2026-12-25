@@ -128,6 +128,7 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 type Instance = {
   history?: HistoryTarget;
   attachKey?: string;
+  codex?: { key: string; epoch: number; centerId?: string; workerId?: string };
   drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number;
@@ -137,7 +138,7 @@ type Instance = {
 };
 
 /** Runs the long-lived daemon process listening on `~/.cli-remote/daemon.sock`. */
-export async function serve(dir = daemonDir()): Promise<void> {
+export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const sockPath = join(dir, "daemon.sock"), pidPath = join(dir, "daemon.pid");
   const cap = envNum("CLI_REMOTE_SPOOL_BYTES", DEFAULT_SPOOL_BYTES);
@@ -180,6 +181,7 @@ export async function serve(dir = daemonDir()): Promise<void> {
   };
   const detachInst = (inst: Instance) => {
     inst.state = "detached";
+    if (inst.codex) inst.activity = undefined;
     inst.detachedAt = Date.now();
     logEvent("channel", "detached");
     setLinger(inst, () => stopInstance(inst));
@@ -328,6 +330,8 @@ export async function serve(dir = daemonDir()): Promise<void> {
   server.on("connection", (socket) => {
     socket.on("error", () => {});
     let attached: Instance | undefined;
+    let probeTimer: ReturnType<typeof setInterval> | undefined;
+    let probe = 0, answered = 0;
     let historyCenter: string | undefined;
     let querying = false;
     const endJson = (obj: object, cb?: () => void) => { parser.stop(); socket.end(`${JSON.stringify(obj)}\n`, cb); };
@@ -339,6 +343,10 @@ export async function serve(dir = daemonDir()): Promise<void> {
       try { req = JSON.parse(raw); } catch { return fail("refused", "invalid json"); }
       if (attached) {
         const msg = req as ClientMsg;
+        if (msg.type === "codexAlive" && attached.codex) {
+          if (Number.isSafeInteger(msg.probe) && msg.probe > answered && msg.probe <= probe) answered = msg.probe;
+          return;
+        }
         if (msg.type === "close") return void stopInstance(attached);
         if (msg.type === "history") {
           if (historyCenter && attached.history && attached.workerId && !attached.replaying &&
@@ -455,6 +463,12 @@ export async function serve(dir = daemonDir()): Promise<void> {
       if (typeof req.id !== "string" || !req.id || !Number.isInteger(req.out) || req.out < 0) return fail("refused", "invalid hello");
 
       if (req.centerId !== undefined && req.centerId !== nodeId()) return fail("refused", "center identity changed");
+      const epoch = req.codexEpoch;
+      if (epoch !== undefined && (!Number.isSafeInteger(epoch) || epoch <= 0 || req.steal ||
+          typeof req.attachKey !== "string" || req.attachKey.length !== 36 ||
+          (req.worker !== undefined && typeof req.worker?.id !== "string") ||
+          (req.spawn && (req.spawn.argv?.[0] !== "cli-remoted" || req.spawn.argv?.[1] !== "codex-relay"))))
+        return fail("refused", "invalid Codex attachment");
       let inst = instances.get(req.id);
       if (!inst) {
         if (req.out !== 0 || !req.spawn) return fail("gone", "session not found");
@@ -467,13 +481,30 @@ export async function serve(dir = daemonDir()): Promise<void> {
         const created = start(req.id, req.spawn, req.attachKey);
         if ("error" in created) return fail("refused", created.error);
         inst = created;
+        if (epoch !== undefined) inst.codex = {
+          key: req.attachKey, epoch: 0, workerId: req.worker?.id, centerId: req.centerId,
+        };
       }
+      // Only the original channel knows this key. A delayed SSH handshake
+      // must never displace a newer connection, even after a second outage.
+      if (inst.codex ? epoch === undefined || inst.codex.key !== req.attachKey ||
+          inst.codex.workerId !== req.worker?.id || inst.codex.centerId !== req.centerId ||
+          epoch <= inst.codex.epoch : epoch !== undefined)
+        return fail("refused", "invalid or stale Codex connection");
       if (inst.attachKey && (req.attachKey !== inst.attachKey || req.centerId !== nodeId() || activeRuntimeIdentity() !== ccRuntime)) {
         return fail("refused", "Claude runtime or connection changed");
       }
       if (req.out < inst.baseSeq || req.out > inst.outSeq) return fail("gone", "output sequence out of range or trimmed");
       if (inst.state === "exited" && req.out === inst.outSeq && !inst.stderrPending && inst.exitDelivered) return fail("gone", "session exited");
-      if (inst.client && !inst.client.destroyed) {
+      if (inst.codex) {
+        inst.codex.epoch = epoch;
+        inst.activity = undefined;
+        // Retire the old transport only after checking ownership and cursor.
+        // The child and both sequence spaces survive the switch.
+        const old = inst.client;
+        inst.drop?.();
+        old?.destroy();
+      } else if (inst.client && !inst.client.destroyed) {
         if (inst.attachKey) return fail("busy", "Claude session is already attached");
         if (!req.steal) return fail("busy", "session is already attached (set CLI_REMOTE_STEAL=1 to take over)");
         send(inst.client, { type: "error", code: "busy", message: "session stolen" });
@@ -502,10 +533,13 @@ export async function serve(dir = daemonDir()): Promise<void> {
       inst.child.stdout?.pause();
       socket.pause();
       parser.setMaxBytes(Math.max(cap, DEFAULT_SPOOL_BYTES));
-      const onClose = () => inst!.drop?.(false);
+      const onClose = () => {
+        if (inst.client === socket) inst.drop?.(false);
+      };
       inst.drop = (end = true) => {
         if (inst!.client !== socket) return;
         parser.stop();
+        clearInterval(probeTimer);
         socket.off("close", onClose).off("error", onClose);
         inst!.client = inst!.drop = undefined;
         socket.off("drain", pump);
@@ -519,6 +553,24 @@ export async function serve(dir = daemonDir()): Promise<void> {
       // The client holds unacknowledged inputs until the entire replay is verified.
       // A detached child may have already exited, including with status zero.
       let cursor: number = req.out;
+      if (inst.codex) {
+        // An SSH proxy may keep the socket open forever, even mid-replay.
+        // Do not interleave probes with replay. Only expire the transport.
+        let previous = cursor, stalled = 0;
+        probeTimer = setInterval(() => {
+          if (inst.client !== socket) return;
+          if (inst.replaying) {
+            stalled = previous === cursor ? stalled + 1 : 0;
+            previous = cursor;
+            if (stalled < 3) return;
+          } else if (probe - answered < 2) {
+            send(socket, { type: "codexProbe", probe: ++probe });
+            return;
+          }
+          inst.drop?.(false);
+          socket.destroy();
+        }, probeMs).unref();
+      }
       const pump = () => {
         if (inst.client !== socket || socket.destroyed) return;
         try {

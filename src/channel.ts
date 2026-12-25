@@ -40,7 +40,9 @@ const killSoon = (p: ChildProcess, ms: number) => setTimeout(() => killIfAlive(p
 /** Reconnecting NDJSON channel to the remote `cli-remoted attach` door with bidirectional sequence resume. */
 export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: DrainWhenIdle; canDrain: () => boolean; registerSession: (id: string) => void } {
   const id = randomUUID();
-  const attachKey = opts.spawn.claude ? randomUUID() : undefined;
+  const codex = opts.spawn.argv[0] === "cli-remoted" && opts.spawn.argv[1] === "codex-relay";
+  const attachKey = opts.spawn.claude || codex ? randomUUID() : undefined;
+  let epoch = 0;
   const steal = opts.steal ?? (Bun.env.CLI_REMOTE_STEAL === "1" || Bun.env.CLI_REMOTE_STEAL === "true");
   const dataMaxBytes = Math.max(Number(Bun.env.CLI_REMOTE_SPOOL_BYTES) || 0, DEFAULT_SPOOL_BYTES);
   const stdin = new PassThrough(), stdout = new PassThrough(), events = new EventEmitter();
@@ -102,7 +104,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   let drainTimer: ReturnType<typeof setInterval> | undefined;
   let lastContact: number | undefined, replayBytes: number | undefined, lingerMs: number | undefined;
   let lastActivity: Activity | undefined, sample: ReturnType<typeof setTimeout> | undefined;
-  // Coalesce a burst of frames. No heartbeat, file polling or model calls while idle.
+  // Coalesce activity changes. A Codex probe also refreshes the last reported state.
   const report = () => {
     clearTimeout(sample);
     sample = undefined;
@@ -215,7 +217,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     let worker: ReturnType<typeof boundWorker>;
     try { worker = opts.workerHost ? boundWorker(opts.workerHost) : undefined; }
     catch { console.error("cli-remote: worker identity unavailable"); }
-    proc.stdin!.write(encodeMsg({ type: "hello", attachKey, replay: true, centerId: process.env.CLI_REMOTE_CENTER_ID, drain: true, clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
+    proc.stdin!.write(encodeMsg({ type: "hello", codexEpoch: codex ? ++epoch : undefined, attachKey, replay: true, centerId: process.env.CLI_REMOTE_CENTER_ID, drain: true, clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
 
     const detach = () => {
       cancelDrain();
@@ -278,6 +280,13 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
         }
         const msg = m as ServerMsg;
         if (!ready && msg.type !== "out" && msg.type !== "stderr") return reject("missing daemon replay confirmation", 1);
+        if (msg.type === "codexProbe" && codex) {
+          if (proc.stdin.writable && !proc.stdin.writableNeedDrain) {
+            if (!proc.stdin.write(encodeMsg({ type: "codexAlive", probe: msg.probe }))) proc.stdin.once("drain", flushInput);
+            lastActivity = undefined;
+          }
+          return;
+        }
         if (msg.type === "drain") return requestDrain();
         if (msg.type === "history_ack") { history.delete(msg.id); return; }
         if (msg.type === "out") {
