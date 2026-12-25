@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { quote } from "../../src/wire";
 import { laboratory } from "./reliability";
 import { requestReload } from "./daemon";
 import { until } from "./transport";
@@ -516,7 +517,9 @@ for (const backend of ["grok", "dsh"] as const) {
     try {
       const bin = join(lab.center, ".local/bin", backend);
       rmSync(bin);
-      symlinkSync(realpathSync(binary), bin);
+      // The managed DSH launcher resolves its bundled Node relative to $0.
+      // Invoke it at its installed path, just as the center does.
+      writeFileSync(bin, `#!/bin/sh\nexec ${quote(realpathSync(binary))} "$@"\n`, { mode: 0o700 });
       const handshake = join(w.home, "handshake");
       writeFileSync(handshake, "");
       const peer = await w.open(backend, false);
