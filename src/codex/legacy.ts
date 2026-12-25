@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSy
   readSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { knownCenter } from "../machine";
-import { nodeId, workspaceId } from "../platform";
+import { nodeId, readMarker, workspaceId } from "../platform";
 import type { Sessions } from "../sessions";
 
 // v0.1.x recorded the SSH name and worker UUID, but no center UUID. Only
@@ -16,15 +16,17 @@ export function legacyThread(sessions: Sessions, id: string) {
   const old = join(dirname(dir), workspaceId(host, worker, cwd, ""));
   const name = id + ".jsonl", source = join(old, name), dest = join(dir, name);
   const local = () => {
-    if (knownCenter(host) !== center || nodeId() !== worker || realpathSync(cwd) !== cwd ||
+    if (!sessions.present() || knownCenter(host) !== center || nodeId() !== worker || realpathSync(cwd) !== cwd ||
         basename(dir) !== workspaceId(host, worker, cwd, center) || realpathSync(dir) !== dir ||
         realpathSync(old) !== old || !lstatSync(source).isFile()) return false;
     for (const folder of [old, dir]) {
+      const scope = join(folder, ".scope");
+      if (lstatSync(scope, { throwIfNoEntry: false }) && readMarker(scope, 128) !== "codex/" + basename(folder)) return false;
       const marker = join(folder, ".project");
       const info = lstatSync(marker, { throwIfNoEntry: false });
       // Early UUID-based versions have the path only in the thread header.
       if (!info && folder === old) continue;
-      if (!info?.isFile() || info.size !== Buffer.byteLength(cwd) || readFileSync(marker, "utf8") !== cwd) return false;
+      if (!info?.isFile() || info.nlink !== 1 || info.size !== Buffer.byteLength(cwd) || readFileSync(marker, "utf8") !== cwd) return false;
     }
     return true;
   };

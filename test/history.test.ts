@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Sessions } from "../src/sessions";
@@ -34,6 +34,13 @@ test("offline import is scoped to worker ID, center and actual directory, includ
     expect(catalog(project, "--all")).toEqual(["first", "old"]);
     expect(catalog(project, "--all", "--backend", "grok")).toEqual(["old"]);
     expect(readFileSync(join(own.dir, ".project"), "utf8")).toBe(project);
+    renameSync(own.dir, join(dir, "old"));
+    const foreign = new Sessions("dsh", "primary", project, crypto.randomUUID(), state);
+    foreign.record("elsewhere", { created: "2025" });
+    renameSync(foreign.dir, own.dir);
+    expect(catalog(project, "--all")).toEqual(["old"]);
+    renameSync(own.dir, foreign.dir);
+    renameSync(join(dir, "old"), own.dir);
     writeFileSync(join(own.dir, ".project"), other);
     expect(catalog(other, "--all")).toEqual(["old"]);
   } finally { rmSync(dir, { recursive: true, force: true }); }

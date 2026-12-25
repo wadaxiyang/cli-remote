@@ -2,7 +2,7 @@ import { existsSync, closeSync, constants, lstatSync, openSync, readFileSync, re
 import { basename, dirname, join } from "node:path";
 import { backends, type Backend } from "./backends";
 import { knownCenter } from "./machine";
-import { home, nodeId, workspaceId, workspaceState } from "./platform";
+import { home, nodeId, workspaceId, workspaceProject, workspaceState } from "./platform";
 
 export type Summary = { backend: Backend; sessionId: string; cwd: string; title: string; updatedAt: string };
 
@@ -142,7 +142,7 @@ export async function listHistory(args: string[], host: (flag: string | undefine
       if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
       const dir = join(root, entry.name);
       try {
-        const project = readFileSync(join(dir, ".project"), "utf8");
+        const project = workspaceProject(backend, dir);
         if (entry.name !== workspaceId(target, machine, project) || realpathSync(project) !== project || !statSync(project).isDirectory()) continue;
         await collect(backend, dir, project);
       } catch { /* missing project or old scope without a verified path */ }

@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
 import { knownCenter, machine } from "../machine";
-import { nodeId } from "../platform";
+import { nodeId, publishOnce, readMarker } from "../platform";
 import { Sessions } from "../sessions";
 import { codexSsh } from "../ssh";
 import { centerGuard, readLine, REMOTE_PATH } from "../wire";
@@ -32,14 +32,11 @@ export function recoveryOwner(host: string, id: string, create: boolean) {
   const sessions = new Sessions("codex", host, realpathSync(process.cwd()));
   if (!sessions.owns(id)) throw new Error("Unknown Codex session in this worker project");
   const path = join(sessions.dir, ".recovery-key");
-  if (create) {
-    try { writeFileSync(path, randomUUID(), { mode: 0o600, flag: "wx" }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  }
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return;
-  if (!stat.isFile() || stat.mode & 0o077 || stat.size !== 36) throw new Error("Invalid recovery key");
-  const key = z.uuidv4().parse(readFileSync(path, "utf8"));
+  if (create) publishOnce(path, randomUUID());
+  if (!lstatSync(path, { throwIfNoEntry: false })) return;
+  let key: string;
+  try { key = z.uuidv4().parse(readMarker(path, 36, true)); }
+  catch { throw new Error("Invalid recovery key"); }
   return createHmac("sha256", key).update(JSON.stringify(["codex", basename(sessions.dir), id])).digest("hex");
 }
 

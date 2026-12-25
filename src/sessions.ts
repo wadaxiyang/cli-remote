@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { WorkerMode } from "./worker-acp/permissions";
 import { sessionMetadata, shortTitle } from "./history";
 import { atomicWrite } from "./distribution/files";
-import { workspaceState } from "./platform";
+import { workspaceGuard, workspaceState } from "./platform";
 
 type Metadata = { permissionId?: string; title?: string; instructionHash?: string; clientPromptHash?: string; mode?: WorkerMode };
 
@@ -14,17 +14,15 @@ type Metadata = { permissionId?: string; title?: string; instructionHash?: strin
 // thread is authoritative; never import arbitrary IDs from the server list.
 export class Sessions {
   readonly dir: string;
+  readonly present: () => boolean;
   constructor(private readonly backend: "codex" | "grok" | "dsh", readonly host: string, readonly cwd: string, machine?: string, state?: string) {
     this.dir = workspaceState(backend, host, cwd, machine, state);
+    this.present = workspaceGuard(backend, this.dir, cwd);
   }
 
   ids() {
     if (!this.present()) return [];
     return readdirSync(this.dir).filter(name => name.endsWith(".jsonl")).map(name => name.slice(0, -6)).filter(id => this.owns(id));
-  }
-
-  private present() {
-    return lstatSync(this.dir, { throwIfNoEntry: false })?.isDirectory();
   }
 
   owns(id: string) {

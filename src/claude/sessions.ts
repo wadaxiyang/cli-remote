@@ -2,10 +2,23 @@ import type { SessionKey, SessionStore, SessionStoreEntry } from "@anthropic-ai/
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { home } from "../platform";
+import { home, workspaceProject } from "../platform";
 import { atomicWrite } from "../distribution/files";
 
 export const projectsDir = () => join(Bun.env.CLAUDE_CONFIG_DIR ?? join(home, ".claude"), "projects");
+
+// The parent pins the workspace directory for ACP. The SDK mirror runs
+// in a separate process and can still be flushing after the parent exits.
+function currentMirror(cwd: string) {
+  const config = process.env.CLAUDE_CONFIG_DIR;
+  if (!config || !process.env.CLI_REMOTE_CENTER_ID) return true;
+  try {
+    const runtime = process.env.CLI_REMOTE_CC_RUNTIME;
+    if (runtime && realpathSync(config) !== config) return false;
+    const base = runtime ? dirname(dirname(config)) : config;
+    return workspaceProject("cc", base, true) === realpathSync(cwd);
+  } catch { return false; }
+}
 
 /** Claude Code's folder name for a project: the real path with every non-alphanumeric turned to `-`. */
 export function projectKey(cwd: string): string {
@@ -34,6 +47,7 @@ async function appendTranscript(file: string, entries: SessionStoreEntry[]) {
 /** Mirrors session transcripts written by the remote claude into the local projects folder. */
 export const mirror: SessionStore = {
   async append(key: SessionKey, entries: SessionStoreEntry[]) {
+    if (!currentMirror(process.cwd())) throw new Error("Claude workspace changed");
     const parts = key.subpath === undefined ? [] : [key.sessionId, ...key.subpath.split("/")];
     if (![key.projectKey, key.sessionId, ...parts].every(p => p && p !== "." && p !== ".." && !/[\\/]/.test(p)) ||
         (process.env.CLI_REMOTE_CC_RUNTIME && (key.projectKey !== projectKey(process.cwd()) || !/^[a-f0-9-]{36}$/i.test(key.sessionId)))) {
@@ -48,6 +62,7 @@ export const mirror: SessionStore = {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       if (!lstatSync(dir).isDirectory()) throw new Error("invalid Claude mirror directory");
     }
+    if (!currentMirror(process.cwd())) throw new Error("Claude workspace changed");
     const base = join(dir, name);
     if (!key.subpath) return appendTranscript(base + ".jsonl", entries);
     const rest = entries.filter((e) => e.type !== "agent_metadata");
@@ -60,7 +75,7 @@ export const mirror: SessionStore = {
 
 /** The local transcript of a session, preferring the one under this directory's project. */
 export function localTranscript(sessionId: string, cwd: string, exact = false): string | undefined {
-  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) return;
+  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId) || !currentMirror(cwd)) return;
   const own = join(projectsDir(), projectKey(cwd), `${sessionId}.jsonl`);
   if (!lstatSync(dirname(projectsDir()), { throwIfNoEntry: false })?.isDirectory()) return;
   if (!lstatSync(projectsDir(), { throwIfNoEntry: false })?.isDirectory()) return;

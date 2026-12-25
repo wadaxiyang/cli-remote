@@ -1,6 +1,6 @@
 import { interruptWriter } from "./sqlite-holder";
 import { expect, test } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { summaries } from "../src/history";
@@ -221,5 +221,60 @@ test("a legacy permission marker cannot be redirected, truncated or reused by a 
     rmSync(join(a.dir, "meta/same.json"));
     expect(() => a.create("same", "auto")).toThrow();
     expect(a.owns("same")).toBeFalse();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+for (const backend of ["cc", "codex", "grok", "dsh"] as const) {
+  test(backend + " rejects an intact state directory moved from another worker with the same project path", () => {
+    const root = mkdtempSync(join(tmpdir(), "cr-moved-"));
+    try {
+      const scope = (worker: string) => workspaceState(backend, "center", root, worker, root);
+      const local = scope("here"), foreign = scope("there");
+      renameSync(local, join(root, "old"));
+      renameSync(foreign, local);
+      expect(() => scope("here")).toThrow(/workspace/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+test("a running session cannot adopt a replacement directory or append to its transcript", () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-live-state-"));
+  try {
+    const a = new Sessions("dsh", "center", root, "a", root);
+    const b = new Sessions("dsh", "center", root, "b", root);
+    for (const s of [a, b]) s.create("shared", s === a ? "manual" : "accept-edits");
+    const file = join(a.dir, "shared.jsonl"), original = readFileSync(join(b.dir, "shared.jsonl"));
+    renameSync(a.dir, join(root, "old"));
+    renameSync(b.dir, a.dir);
+    expect(a.owns("shared")).toBeFalse();
+    expect(a.ids()).toEqual([]);
+    expect(a.metadata("shared").mode).toBeUndefined();
+    expect(() => a.record("shared", { updatedAt: "later" })).toThrow();
+    expect(() => a.saveMetadata("shared", { mode: "auto" })).toThrow();
+    expect(readFileSync(file)).toEqual(original);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("reject a wrong, symlinked or hard-linked project marker even at the expected directory name", () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-state-project-"));
+  try {
+    const project = join(root, "a"), other = join(root, "b");
+    mkdirSync(project);
+    mkdirSync(other);
+    const sessions = () => new Sessions("grok", "center", project, "a", root);
+    const s = sessions();
+    s.create("owned", "manual");
+    const path = join(s.dir, ".project");
+    writeFileSync(path, other);
+    expect(s.owns("owned")).toBeFalse();
+    expect(sessions).toThrow(/workspace/);
+    const otherMarker = join(root, "another-marker");
+    writeFileSync(otherMarker, project);
+    for (const link of [symlinkSync, linkSync]) {
+      rmSync(path);
+      link(otherMarker, path);
+      expect(s.owns("owned")).toBeFalse();
+      expect(sessions).toThrow(/workspace/);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

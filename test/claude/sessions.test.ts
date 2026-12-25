@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { workspaceState } from "../../src/platform";
 import { localTranscript, mirror, projectKey, projectsDir } from "../../src/claude/sessions";
 
 for (const operation of ["load", "append"]) test("Claude mirrors cannot " + operation + " a linked session outside their workspace", async () => {
@@ -56,6 +57,32 @@ test("Claude never imports a mirror if the workspace directory is replaced by a 
   } finally {
     if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Claude refuses to import or append to an intact mirror moved from another worker", async () => {
+  const original = process.env.CLAUDE_CONFIG_DIR, center = process.env.CLI_REMOTE_CENTER_ID;
+  const root = mkdtempSync(join(tmpdir(), "cr-cc-scope-"));
+  try {
+    process.env.CLI_REMOTE_CENTER_ID = crypto.randomUUID();
+    const scope = (worker: string) => workspaceState("cc", "primary", process.cwd(), worker, root);
+    const a = scope("a"), b = scope("b");
+    process.env.CLAUDE_CONFIG_DIR = b;
+    const key = { projectKey: projectKey(process.cwd()), sessionId: crypto.randomUUID() };
+    await mirror.append(key, [{ type: "system" }]);
+    expect(localTranscript(key.sessionId, process.cwd())).toBeDefined();
+    renameSync(a, join(root, "old"));
+    renameSync(b, a);
+    process.env.CLAUDE_CONFIG_DIR = a;
+    expect(localTranscript(key.sessionId, process.cwd())).toBeUndefined();
+    await expect(mirror.append(key, [{ type: "system" }])).rejects.toThrow();
+    expect(readFileSync(join(projectsDir(), key.projectKey, key.sessionId + ".jsonl"), "utf8")).toBe('{"type":"system"}\n');
+  } finally {
+    if (original === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = original;
+    if (center === undefined) delete process.env.CLI_REMOTE_CENTER_ID;
+    else process.env.CLI_REMOTE_CENTER_ID = center;
     rmSync(root, { recursive: true, force: true });
   }
 });

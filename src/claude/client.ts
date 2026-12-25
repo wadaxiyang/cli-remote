@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 import { mkdirSync, realpathSync } from "node:fs";
 import { localTranscript } from "./sessions";
 import { adapterProcess } from "../adapter";
-import { workspaceState, selfCmd } from "../platform";
+import { workspaceGuard, workspaceState, selfCmd } from "../platform";
 
 export function runClaude(target: string, initial?: string) {
   const [command, ...args] = selfCmd();
@@ -10,6 +10,7 @@ export function runClaude(target: string, initial?: string) {
   // can otherwise reach the remote CLI even when there is no local transcript.
   const cwd = process.cwd();
   const base = workspaceState("cc", target, cwd), runtime = process.env.CLI_REMOTE_CC_RUNTIME;
+  const present = workspaceGuard("cc", base, cwd);
   const config = runtime ? join(base, "runtimes", runtime) : base;
   mkdirSync(config, { recursive: true, mode: 0o700 });
   if (runtime) {
@@ -19,8 +20,9 @@ export function runClaude(target: string, initial?: string) {
     mkdirSync(join(dirname(base), ".external", process.env.CLI_REMOTE_CENTER_ID!), { recursive: true, mode: 0o700 });
   }
   process.env.CLAUDE_CONFIG_DIR = config;
-  const { fromClient, fromAgent, toClient, toAgent } = adapterProcess(command!, [...args, "cc", "--host", target, "--serve"], process.env);
+  const { fromClient, fromAgent, toClient, toAgent, shutdown } = adapterProcess(command!, [...args, "cc", "--host", target, "--serve"], process.env);
   fromClient(frame => {
+    if (!present()) return shutdown(new Error("Claude workspace changed"));
     const { id, method, params } = frame;
     if (!method) return toAgent(frame);
     const options = params?._meta?.claudeCode?.options;
@@ -47,6 +49,7 @@ export function runClaude(target: string, initial?: string) {
     toAgent(frame);
   });
   fromAgent(frame => {
+    if (!present()) return shutdown(new Error("Claude workspace changed"));
     if (runtime) {
       const caps = frame.result?.agentCapabilities ?? frame.result?.capabilities;
       for (const session of [caps?.session, caps?.sessionCapabilities]) {
