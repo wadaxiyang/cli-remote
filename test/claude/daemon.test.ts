@@ -349,8 +349,15 @@ describe("splitArgs, rsh, and uploadCommand", () => {
 
   test("uploadCommand compares byte size and replaces atomically via temp file", () => {
     const cmd = uploadCommand("sess-1", "/work/app", 4096);
-    expect(cmd).toContain("$(wc -c < \"$F\") -lt 4096");
-    expect(cmd).toContain('cat > "$F.tmp" && mv "$F.tmp" "$F"');
+    expect(cmd).toContain('size=$(wc -c < "$F")');
+    expect(cmd).toContain('[ "$size" -ge 4096 ]');
+    expect(cmd).toContain('T=$(mktemp ');
+    expect(cmd).toContain('cat > "$T" && [ "$(wc -c < "$T")" -eq 4096 ] || exit 1');
+    expect(cmd).toContain('mv -fT -- "$T" "$F"');
+    expect(cmd).toContain('mv -nT -- "$T" "$F"');
+    expect(cmd).not.toContain("$F.tmp");
+    expect(() => uploadCommand("../bad", "/work/app", 1)).toThrow();
+    expect(() => uploadCommand("sess-1", "/work/app", NaN)).toThrow();
   });
 });
 

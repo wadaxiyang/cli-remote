@@ -1,9 +1,43 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspaceState } from "../../src/platform";
 import { localTranscript, mirror, projectKey, projectsDir } from "../../src/claude/sessions";
+import { uploadTranscript } from "../../src/claude/ssh";
+
+test("Claude rechecks a previously located mirror before starting the upload transport", async () => {
+  const previous = process.env.CLAUDE_CONFIG_DIR;
+  const root = mkdtempSync(join(tmpdir(), "cr-send-"));
+  try {
+    process.env.CLAUDE_CONFIG_DIR = join(root, "config");
+    const id = crypto.randomUUID(), name = id + ".jsonl", cwd = process.cwd();
+    const dir = join(projectsDir(), projectKey(cwd)), other = join(root, "other"), dest = join(root, "received");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(other);
+    writeFileSync(join(dir, name), "original\n");
+    writeFileSync(join(other, name), "unrelated\n");
+    const source = localTranscript(id, cwd)!;
+    const send = () => uploadTranscript(["/bin/sh", "-c", 'cat > "$0"', dest], id, cwd, source);
+    renameSync(dir, dir + "-saved");
+    symlinkSync(other, dir);
+    await expect(send()).rejects.toThrow();
+    expect(existsSync(dest)).toBeFalse();
+    rmSync(dir);
+    mkdirSync(dir);
+    linkSync(join(other, name), source);
+    await expect(send()).rejects.toThrow();
+    expect(existsSync(dest)).toBeFalse();
+    rmSync(dir, { recursive: true });
+    renameSync(dir + "-saved", dir);
+    await send();
+    expect(readFileSync(dest, "utf8")).toBe("original\n");
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 for (const operation of ["load", "append"]) test("Claude mirrors cannot " + operation + " a linked session outside their workspace", async () => {
   const previous = process.env.CLAUDE_CONFIG_DIR;

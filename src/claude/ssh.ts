@@ -1,7 +1,7 @@
 import { linkState } from "../connections";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { checkVersion, parseVersion } from "../compatibility";
 import { channel, type Reattachment } from "../channel";
@@ -29,8 +29,46 @@ export const remoteCommand = (args: string[], env: Record<string, string>, cwd: 
 
 /** Copies a transcript from stdin into claude's projects folder on the host when missing or smaller. */
 export function uploadCommand(sessionId: string, cwd: string, localBytes: number): string {
+  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId) || !Number.isSafeInteger(localBytes) || localBytes < 0)
+    throw new Error("invalid Claude transcript");
   const projects = `"\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')"`;
-  return `${enter(cwd)} && ${writerLock(sessionId.toLowerCase())}P=${projects} && mkdir -p "$P" && F="$P"/${quote(`${sessionId}.jsonl`)} && if [ ! -f "$F" ] || [ $(wc -c < "$F") -lt ${Math.max(0, Math.floor(localBytes))} ]; then cat > "$F.tmp" && mv "$F.tmp" "$F"; else cat >/dev/null; fi`;
+  // SSH loss can deliver a clean EOF to cat. Only publish a complete
+  // snapshot, under the original writer lock, in the pinned directory.
+  const revision = `stat -c '%d:%i:%s:%y:%z:%h' -- "$F"`;
+  return `${enter(cwd)} && ${writerLock(sessionId.toLowerCase())}P=${projects} &&
+mkdir -p "$P" && [ ! -L "$P" ] && cd "$P" || exit 1
+F=${quote(sessionId + ".jsonl")}
+[ ! -L "$F" ] || exit 1
+before=
+if [ -e "$F" ]; then
+  [ -f "$F" ] && [ "$(stat -c %h -- "$F")" = 1 ] && before=$(${revision}) && size=$(wc -c < "$F") || exit 1
+  if [ "$size" -ge ${localBytes} ]; then cat >/dev/null; exit $?; fi
+fi
+T=$(mktemp .cli-remote-upload.XXXXXXXXXX) || exit 1
+trap 'rm -f -- "$T"' EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$T" && [ "$(wc -c < "$T")" -eq ${localBytes} ] || exit 1
+if [ -n "$before" ]; then
+  [ "$(${revision})" = "$before" ] && mv -fT -- "$T" "$F" || exit 1
+else
+  mv -nT -- "$T" "$F" && [ ! -e "$T" ] || exit 1
+fi
+trap - EXIT`;
+}
+
+// Probe and MCP setup may have awaited since the original lookup. Hand
+// SSH the descriptor we checked, never a path it would have to reopen.
+function startUpload<T>(sessionId: string, cwd: string, file: string, start: (command: string, fd: number) => T) {
+  const before = lstatSync(file, { bigint: true });
+  if (!before.isFile() || before.nlink !== 1n || localTranscript(sessionId, cwd) !== file)
+    throw new Error("Claude transcript changed");
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const actual = fstatSync(fd, { bigint: true });
+    if (actual.dev !== before.dev || actual.ino !== before.ino || actual.nlink !== 1n)
+      throw new Error("Claude transcript changed");
+    return start(uploadCommand(sessionId, cwd, Number(actual.size)), fd);
+  } finally { closeSync(fd); }
 }
 
 /** Asynchronously uploads a local transcript to the host before starting or attaching to claude. */
@@ -38,9 +76,9 @@ export async function uploadTranscript(
   sshBase: string[], sessionId: string, cwd: string, file: string, signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const proc = Bun.spawn([...sshBase, uploadCommand(sessionId, cwd, statSync(file).size)], {
-    stdin: Bun.file(file), stdout: "ignore", stderr: "inherit", windowsHide: true,
-  });
+  const proc = startUpload(sessionId, cwd, file, (command, stdin) => Bun.spawn([...sshBase, command], {
+    stdin, stdout: "ignore", stderr: "inherit", windowsHide: true,
+  }));
   const abort = () => { try { proc.kill(); } catch {} };
   signal?.addEventListener("abort", abort, { once: true });
   try {
@@ -197,8 +235,8 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
     const claude = bindingFor(cwd);
     if (claude && !useDaemon) throw new Error("external Claude requires cli-remoted");
     if (!claude && transcript && resume && resume !== uploadedResume && !options.signal?.aborted) {
-      const upload = Bun.spawnSync([...base, uploadCommand(resume, cwd, statSync(transcript).size)],
-        { stdin: Bun.file(transcript), stdout: "ignore", stderr: "inherit" });
+      const upload = startUpload(resume, cwd, transcript, (command, stdin) =>
+        Bun.spawnSync([...base, command], { stdin, stdout: "ignore", stderr: "inherit" }));
       if (!upload.success) throw new Error("Claude transcript upload failed. Check center identity and SSH");
     }
     const remoteDir = claude ? scopeDir(claude, process.env.CLI_REMOTE_CENTER_ID!) : hostDir(cwd);
