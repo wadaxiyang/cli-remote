@@ -4,7 +4,7 @@ Run Codex, Claude Code, Grok Build or DeepSeek Harness with the login on your ce
 
 ## Install on the worker
 
-Use Paseo 0.21.5 or later. Plugin 1.2.7 was tested with the Paseo 0.22.0 SDK. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
+Use Paseo 0.21.5 or later. Plugin 1.2.8 was tested with the Paseo 0.22.0 SDK. Install the current cli-remote Lite on the center and worker first. Sign in to the official CLIs on the center and run `cli-remote init center` there.
 
 On the machine running the Paseo daemon, bind the worker to your center. Skip this step if it is already bound.
 
