@@ -1,3 +1,66 @@
+diff --git a/dist/auth-status-reporter.js b/dist/auth-status-reporter.js
+index 6277b2e1c8ac41fc7e5b8d5e7edd935a2f00718d..74946fdb7b1b50263e3a9433aefff480d2c0517e 100644
+--- a/dist/auth-status-reporter.js
++++ b/dist/auth-status-reporter.js
+@@ -30,6 +30,16 @@ export class AuthStatusReporter {
+      *  a concurrent `initialize` and start-of-prompt read never spawn two CLI
+      *  processes. */
+     probing = null;
++    // Fresh probes may overlap. Reap every helper before the ACP process exits.
++    helpers = new Set();
++    closing = false;
++    async dispose() {
++        this.closing = true;
++        this.epoch++;
++        for (const helper of this.helpers)
++            helper.child.kill();
++        await Promise.allSettled(this.helpers);
++    }
+     /** Keeps the "session account told us nothing" note to one line per process
+      *  instead of one per session. */
+     loggedUninformativeAccount = false;
+@@ -235,18 +245,29 @@ export class AuthStatusReporter {
+         let stdout;
+         try {
+             const cliPath = await claudeCliPath();
++            if (this.closing)
++                return undefined;
+             const args = ["auth", "status", "--json"];
+             // `--settings` is a global CLI option: after the `auth status` subcommand the CLI rejects
+             // it with "unknown option '--settings'", so it has to come first.
+             if (context?.override)
+                 args.unshift("--settings", JSON.stringify(context.override));
+-            ({ stdout } = await execFileAsync(cliPath, args, {
++            const helper = execFileAsync(cliPath, args, {
+                 timeout: AUTH_STATUS_PROBE_TIMEOUT_MS,
+                 cwd: context?.manager.getCwd() ?? process.cwd(),
+                 env: context?.env ? { ...process.env, ...context.env } : process.env,
+-            }));
++            });
++            this.helpers.add(helper);
++            try {
++                ({ stdout } = await helper);
++            }
++            finally {
++                this.helpers.delete(helper);
++            }
+         }
+         catch (error) {
++            if (this.closing)
++                return undefined;
+             const failed = error;
+             // Node killed the child on the timeout. Whatever it printed so far is a
+             // truncated fragment, never valid JSON: report nothing and keep the last
+@@ -262,7 +283,8 @@ export class AuthStatusReporter {
+             // The logged-out case exits 1 while still printing valid JSON, so the
+             // stdout of a failed exec is parsed just like a successful one.
+             if (typeof failed?.stdout !== "string" || failed.stdout.trim().length === 0) {
+-                logger.error("claude auth status failed:", error instanceof Error ? error.message : String(error));
++                // execFile errors can include settings and helper stderr.
++                logger.error("claude auth status failed");
+                 return undefined;
+             }
+             stdout = failed.stdout;
 diff --git a/dist/claude-cli.d.ts b/dist/claude-cli.d.ts
 index 10c1514ff16d58747b4cf70648a2cd7d35f72187..e2d522f16155df9eb01da60ca0df337285d5f8b5 100644
 --- a/dist/claude-cli.d.ts
@@ -86,6 +149,37 @@ index 172e6fb7a2841252b4102abc50e808b9146a01b2..1e0433055fdf232fa052c7c53ebd78b4
 +export { setQueryOptionsTransform } from "./claude-cli.js";
 +export { SessionModeManager, startModeUnderPolicy } from "./session-mode.js";
  export { AUTH_STATUS_UPDATE_METHOD, } from "./auth-status.js";
+diff --git a/dist/serve.js b/dist/serve.js
+index 8feca08b087c617cce718b9892ec25c7bfdf0d96..c668866c575ef859e74d6f78d04c32c9f2fef92d 100644
+--- a/dist/serve.js
++++ b/dist/serve.js
+@@ -26,8 +26,11 @@ export function serveAcp(logger, options) {
+     // repeat only before any other request, so the first agent has no session
+     // to dispose.
+     let agent;
++    // An earlier initialize may still have an auth status helper running.
++    const reporters = new Set();
+     const onAgent = (created) => {
+         agent = created;
++        reporters.add(created.authStatus ?? created.auth.status);
+     };
+     const { closed } = acpProtocolRouter(logger, onAgent, options.protocols, {
+         onV2Agent: onAgent,
+@@ -35,7 +38,13 @@ export function serveAcp(logger, options) {
+     return {
+         closed,
+         dispose: async () => {
+-            await agent?.dispose();
++            const probes = Array.from(reporters, reporter => reporter.dispose());
++            try {
++                await agent?.dispose();
++            }
++            finally {
++                await Promise.all(probes);
++            }
+         },
+     };
+ }
 diff --git a/dist/session-effort.js b/dist/session-effort.js
 index bb44ac2e722a35b0f0f8abfa7acf75ba31c47ba0..ace88c8f4d74c7f1691758445fb0c6fcdc9d1d39 100644
 --- a/dist/session-effort.js
@@ -129,7 +223,7 @@ index f6e2ee5a763233ca9e3a26a09325824734cefd13..5854f3b4cac371fd588d076ffd5859d8
              };
          }
 diff --git a/dist/v1/acp-agent.js b/dist/v1/acp-agent.js
-index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb95275ffcbd73 100644
+index fb29aaab98dd114c31a875aa657b16af8cb59958..f1b4170c4a2bee30af173ac6fb84ff7ed6009f52 100644
 --- a/dist/v1/acp-agent.js
 +++ b/dist/v1/acp-agent.js
 @@ -21,7 +21,7 @@ import { AUTH_STATUS_UPDATE_METHOD, authStatusCapability, fromAccountInfo, gatew
@@ -141,12 +235,23 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
  import { randomUUID } from "node:crypto";
  import { steeringPriority } from "../steering-priority.js";
  import * as fs from "node:fs/promises";
-@@ -1327,6 +1327,17 @@ export class ClaudeAcpAgent {
+@@ -1327,6 +1327,28 @@ export class ClaudeAcpAgent {
          if (origin === "client")
              this.sessions[params.sessionId]?.idleCompaction?.disarm("prompt");
          const received = ++this.promptsReceived;
 +        // Hold only a new client prompt, before it has a UUID or enters the
 +        // query. A failed or interrupted turn never comes back through here.
++        const held = origin === "client" && this.sessions[params.sessionId];
++        while (held?.remoteSession?.pending) {
++            // Release cancelled prompts even if SSH stays offline. A cancel
++            // doesn't resolve the shared barrier or authorize a new query.
++            held.remotePromptCancel ??= new AbortController();
++            await held.remoteSession.pending.wait(held.remotePromptCancel.signal);
++            if (this.endedBeforeStart(params.sessionId, held, received)) {
++                events.ended({ stopReason: "cancelled" });
++                return;
++            }
++        }
 +        const ready = origin === "client" && this.remoteReady(params.sessionId);
 +        if (ready) {
 +            const previous = this.sessions[params.sessionId];
@@ -159,7 +264,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
          // Also a model list refresh that waits for a cycle of Claude Code in this
          // session: its `config_option_update` must not land in this prompt's turn.
          for (;;) {
-@@ -1843,6 +1854,8 @@ export class ClaudeAcpAgent {
+@@ -1843,6 +1865,8 @@ export class ClaudeAcpAgent {
              if (!(error instanceof RequestError && error.code === RequestError.sessionNotFound(sessionId).code)) {
                  throw error;
              }
@@ -168,7 +273,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
              this.logger.log(`session ${sessionId} has no stored conversation; starting a fresh query`);
              return await this.createSession(params, {
                  // A probe doesn't claim the id of the session it is describing.
-@@ -5446,6 +5459,12 @@ export class ClaudeAcpAgent {
+@@ -5446,6 +5470,12 @@ export class ClaudeAcpAgent {
                              await failActiveWithSessionFailure("auth_required", RequestError.authRequired(), messageText(message.message));
                              break;
                          }
@@ -181,7 +286,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
                          // AIR receives this provider condition on the terminal prompt
                          // response as a typed failure whose title is the exact assistant
                          // error text captured above. Do not duplicate that text as an
-@@ -5737,7 +5756,9 @@ export class ClaudeAcpAgent {
+@@ -5737,7 +5767,9 @@ export class ClaudeAcpAgent {
              // can answer with a clear "session ended" error.
              if (processDied) {
                  this.logger.error(`Session ${params.sessionId}: Claude Agent process died: ${message}`);
@@ -192,7 +297,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
                  this.closeQueryStream(session);
                  session.eagerToolCallSessions?.clear();
                  session.toolCallFields?.clear();
-@@ -5745,7 +5766,8 @@ export class ClaudeAcpAgent {
+@@ -5745,7 +5777,8 @@ export class ClaudeAcpAgent {
                  session.nativeSubagentRuntime?.clear();
                  session.asyncTaskRuntime?.clear();
                  this.replayedChildModels.delete(params.sessionId);
@@ -202,7 +307,16 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
              }
              else {
                  this.logger.error(`Session ${params.sessionId}: query stream error: ${message}`);
-@@ -6367,10 +6389,42 @@ export class ClaudeAcpAgent {
+@@ -5881,6 +5914,8 @@ export class ClaudeAcpAgent {
+         // cancelled by it).
+         const cancelledThrough = this.promptsReceived;
+         this.cancelledThrough.set(params.sessionId, cancelledThrough);
++        session.remotePromptCancel?.abort();
++        session.remotePromptCancel = undefined;
+         // Before anything awaits, so a model request that the consumer reads in
+         // the meantime is already judged against these prompts.
+         session.cancelledPrompts ??= new Set();
+@@ -6367,10 +6402,42 @@ export class ClaudeAcpAgent {
      async deleteSession(params) {
          return this.sessionReads.transition(params.sessionId, "close", () => this.inLifecycleQueue(params.sessionId, () => this.sessionIndex.deleteSession(params)));
      }
@@ -247,7 +361,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
          return this.serializeConfigurationChange(params.sessionId, () => this.selectSessionConfigOption(params));
      }
      /**
-@@ -7991,6 +8045,8 @@ export class ClaudeAcpAgent {
+@@ -7991,6 +8058,8 @@ export class ClaudeAcpAgent {
              // value ahead of the SDK flag layer.
              await session.query.applyFlagSettings(effortFlagSettings(value, session.ultracodeEnabled));
              session.configOptions = session.configOptions.map((o) => o.id === configId && typeof o.currentValue === "string" ? { ...o, currentValue: value } : o);
@@ -256,7 +370,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
              session.appliedEffortLevel = value !== "default" ? value : undefined;
              // "Default" clears the flag layer (toSdkEffortLevel → null), handing
              // effort back to the CLI's persisted per-model resolution — so it
-@@ -8643,7 +8699,8 @@ export class ClaudeAcpAgent {
+@@ -8643,7 +8712,8 @@ export class ClaudeAcpAgent {
          }
          // Each Claude Code process of this agent, a `session/options` probe too,
          // is never another writer of its session.
@@ -266,7 +380,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
          // Handle abort controller from meta options
          if (abortController?.signal.aborted) {
              throw new Error("Cancelled");
-@@ -8652,7 +8709,7 @@ export class ClaudeAcpAgent {
+@@ -8652,7 +8722,7 @@ export class ClaudeAcpAgent {
          try {
              q = query({
                  prompt: input,
@@ -275,7 +389,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
              });
          }
          catch (error) {
-@@ -8693,10 +8750,12 @@ export class ClaudeAcpAgent {
+@@ -8693,10 +8763,12 @@ export class ClaudeAcpAgent {
              // flag stays as it was decided before the CLI started. The mode is
              // decided again: `sessionModes.initialize` sets it on the query below.
              const cliSettings = await followQueryPolicy(q, settingsManager, this.logger);
@@ -290,7 +404,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
                  builtInDefault: builtInPermissionMode,
              }, { explicit: creationOpts.permissionMode, resumed: resumedPermissionMode }, { atStart: spawnSettings, withPolicy: settingsManager.getSettings() }, this.logger);
              timing.phase("cli-settings");
-@@ -8751,7 +8810,7 @@ export class ClaudeAcpAgent {
+@@ -8751,7 +8823,7 @@ export class ClaudeAcpAgent {
                  query: q,
                  requestedMode: startMode.mode,
                  builtInDefault: startMode.builtInDefault,
@@ -299,7 +413,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
                  currentModelInfo,
                  currentModelId: models.currentModelId,
                  allowBypass: startMode.allowBypass,
-@@ -8846,6 +8905,7 @@ export class ClaudeAcpAgent {
+@@ -8846,6 +8918,7 @@ export class ClaudeAcpAgent {
                  cwd: params.cwd,
                  sessionFingerprint: computeSessionFingerprint(params),
                  creationParams: params,
@@ -307,7 +421,7 @@ index fb29aaab98dd114c31a875aa657b16af8cb59958..140a409a864d4cb4b820be714cbb9527
                  unservedMcpServers,
                  settingsManager,
                  effortSettingsOverride: configuredSettingsObject,
-@@ -9075,6 +9135,13 @@ export class ClaudeAcpAgent {
+@@ -9075,6 +9148,13 @@ export class ClaudeAcpAgent {
          await this.restoreSessionChoices(sessionId, recreated, session);
          if (recreated.tornDown)
              return;

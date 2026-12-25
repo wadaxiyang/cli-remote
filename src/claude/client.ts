@@ -36,8 +36,11 @@ export function runClaude(target: string, initial?: string) {
     }
     const sessionId = params?.sessionId;
     const restore = (method === "session/options" && sessionId != null) || ["session/load", "session/resume", "session/delete", "session/fork"].includes(method);
-    if ((params?.cwd && params.cwd !== cwd) || (restore &&
-        (typeof sessionId !== "string" || !/^[a-f0-9-]{36}$/i.test(sessionId) || !localTranscript(sessionId, cwd)))) {
+    // ACP v1 also supports resuming via session/new metadata. The center
+    // might know that UUID even when this worker has no such conversation.
+    const owns = (value: unknown) => typeof value === "string" && /^[a-f0-9-]{36}$/i.test(value) && localTranscript(value, cwd);
+    if ((params?.cwd && params.cwd !== cwd) || (restore && !owns(sessionId)) ||
+        (options?.resume !== undefined && !owns(options.resume))) {
       if (id != null) toClient({ jsonrpc: "2.0", id, error: { code: -32602, message: "unknown session or wrong project directory" } });
       return;
     }

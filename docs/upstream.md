@@ -14,7 +14,9 @@ cli-remote 的 Claude Code 适配和公共基础代码来自 [AkaraChen/cc-remot
 
 工作机项目指令由 `src/instructions.ts` 读取。Claude 在恢复时设置 SDK 的 `systemPrompt.snapshot: false`，避免旧快照覆盖本次工作机规则。升级 SDK 时用 `test/e2e/claude.test.ts` 核对新建和恢复后的实际系统提示词。Codex 保留原生加载，用 `test/e2e/codex.test.ts` 核对工作机标记只出现一次。Grok 和 DSH 的首轮传递及恢复去重见 `test/e2e/worker-acp.test.ts`。
 
-Claude ACP 0.119.0 的 v1 补丁还处理两种情况。顶层合成限额消息由本轮错误返回，保留重置时间和错误数据。工作机收到守护进程明确的实例缺失响应后，在下一次输入前复用上游 `replaceSessionQuery`，禁用历史缺失时创建空会话的回退。升级时运行 `test/channel.test.ts` 和 `test/e2e/claude.test.ts`，检查限额去重、普通断线续跑、空闲及执行中重启、历史归属和请求次数。
+Claude ACP 0.119.0 的 v1 补丁还处理限额、断线恢复和取消。顶层合成限额消息由本轮错误返回，保留重置时间和错误数据。工作机收到守护进程明确的实例缺失响应后，在下一次输入前复用上游 `replaceSessionQuery`，禁用历史缺失时创建空会话的回退。新输入等待回放时，取消只终止本会话尚未提交的请求。保持共享通道的回放和其他会话继续工作。升级时运行 `test/channel.test.ts` 和 `test/e2e/claude.test.ts`，检查限额去重、普通断线续跑、空闲及执行中重启、审批和离线取消、历史归属和请求次数。故障注入和长时间测试的运行方式见[可靠性报告](reliability-report.md)。
+
+Claude ACP 的 v1、v2 在初始化时异步启动认证检查。连接释放时终止并等待所有还在运行的检查，包括重新协商前的检查。失败诊断只给出状态，避免输出参数或辅助程序的 stderr。升级时用 `test/claude/helper.test.ts` 验证两种协议、直接 SSH、daemon 探测和已启动的辅助进程。
 
 Codex ACP 2.16.1 的 v1 补丁保留上游限额错误码和数据，省去相同的正文提示。工作机 `CODEX_PATH` 包装进程只向本地适配器发送 `cliRemote/reconnecting` 通知。新轮次等待传输回放完成或旧进程退出，随后交给官方适配器检查和恢复原线程。升级时运行 `test/e2e/codex.test.ts`，检查 429、执行环境、消息次数和历史上下文。候选版试装同时检查两份适配器补丁。
 

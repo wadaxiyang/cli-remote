@@ -1,6 +1,9 @@
 import type { Readable } from "node:stream";
 
 export const PROTOCOL = 2;
+// Protocol v2 also uses "busy" for unrelated conditions such as updates.
+export const ATTACHED = "session is already attached (set CLI_REMOTE_STEAL=1 to take over)";
+export const CLAUDE_ATTACHED = "Claude session is already attached";
 export const CATALOG_MAX_BYTES = 512 * 1024;
 export const HANDSHAKE_MAX_BYTES = 64 * 1024;
 export const DEFAULT_SPOOL_BYTES = 64 * 1024 * 1024;

@@ -1,6 +1,6 @@
 // Minimal Grok/DSH ACP peer, with real HTTP MCP clients running on the center.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import baseline from "../../compatibility.json";
 import type { Frame } from "../../src/wire";
@@ -16,15 +16,15 @@ function request(method: string, params: object) {
   });
 }
 const dsh = process.argv[2] === "dsh";
-let uid = "00000000-0000-4000-8000-0000000000" + (dsh ? "1" : "2") + (existsSync(process.env.HOME + "/second") ? "2" : "1");
+const fixedId = "00000000-0000-4000-8000-0000000000" + (dsh ? "11" : "21");
 let auto = false;
 const choice = (provider: string) => ({ group: provider, name: provider, options: [
   { value: JSON.stringify([provider, "deepseek-flash"]), name: "Flash" },
 ] });
 const configOptions = dsh ? [{ id: "model", type: "select", name: "Model", currentValue: choice("deepseek-account").options[0].value,
   options: [choice("deepseek-account"), choice("deepseek-official")] }] : undefined;
-let active: Frame["id"];
-const tools = new Map<string, Client>();
+const active = new Map<string, Frame["id"]>();
+const sessions = new Map<string, Map<string, Client>>();
 const cwd = process.cwd();
 
 async function handle(frame: Frame) {
@@ -51,9 +51,15 @@ async function handle(frame: Frame) {
   }
   if (dsh && method === "session/set_config_option") return send({ id, result: { configOptions } });
   if (method === "session/new" || method === (dsh ? "session/resume" : "session/load")) {
+    const uid = p.sessionId ?? (existsSync(process.env.HOME + "/unique") ? crypto.randomUUID() : fixedId);
+    const tools = new Map<string, Client>();
     if (method === "session/new" && existsSync(process.env.HOME + "/recovery")) throw Error("unexpected new session");
     if (p.sessionId) {
-      uid = p.sessionId;
+      const hold = process.env.HOME + "/hold-restore";
+      if (existsSync(hold)) {
+        appendFileSync(hold + ".ready", "1");
+        while (existsSync(hold)) await Bun.sleep(10);
+      }
       if (!dsh && existsSync(process.env.HOME + "/recovery")) send({ method: "session/update", params: { sessionId: uid,
         update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "old transcript" } } } });
     }
@@ -82,13 +88,19 @@ async function handle(frame: Frame) {
         throw Error("member can discover external delegation");
       tools.set(server.name, client);
     }
-    return send({ id, result: { sessionId: p.sessionId ?? uid, configOptions, _meta: { currentWorkingDirectory: cwd } } });
+    sessions.set(uid, tools);
+    return send({ id, result: { sessionId: uid, configOptions, _meta: { currentWorkingDirectory: cwd } } });
   }
+  const uid = p.sessionId;
+  const tools = sessions.get(uid);
   if (method === "session/cancel") {
-    return send({ id: active, result: { stopReason: "cancelled" } });
+    const request = active.get(uid);
+    active.delete(uid);
+    if (request != null) send({ id: request, result: { stopReason: "cancelled" } });
+    return;
   }
-  if (method !== "session/prompt" || p.sessionId !== uid) throw Error("unsupported request");
-  active = id;
+  if (method !== "session/prompt" || !tools) throw Error("unsupported request");
+  active.set(uid, id);
   const task = p.prompt.at(-1).text;
   const content = JSON.stringify(p.prompt);
   appendFileSync(process.env.HOME + "/client-prompts", (content.match(/PASEO_(NEW|LOAD)/g) ?? []).join(",") + "\n");
@@ -105,6 +117,40 @@ async function handle(frame: Frame) {
     return send({ id, result: { stopReason: "end_turn" } });
   }
   if (task === "inspect") return send({ id, result: { stopReason: "end_turn" } });
+  if (task === "write-once") {
+    const hold = process.env.HOME + "/hold-write";
+    if (existsSync(hold)) {
+      writeFileSync(hold + ".ready", "");
+      while (existsSync(hold)) await Bun.sleep(10);
+    }
+    const result = await tools.get("worker")!.callTool({ name: "Write", arguments: {
+      file_path: "edit.txt", content: "approved change",
+    } }).catch(error => {
+      if (error instanceof StreamableHTTPError && error.code === 403) return { isError: true };
+      throw error;
+    });
+    return send({ id, result: { stopReason: result.isError ? "cancelled" : "end_turn" } });
+  }
+  if (task === "probe" || task === "probe-cancel" || task === "probe-job" || task === "probe-lost") {
+    const result = await tools.get("worker")!.callTool({ name: "Bash", arguments: {
+      command: task === "probe-cancel" ? "pwd >> executions; echo $$ > shell.pid; exec sleep 20"
+        : task === "probe-lost" ? "pwd >> executions; while test -f hold-result; do sleep 0.02; done; cat marker"
+        : task === "probe-job" ? "pwd >> executions; while test -f hold-job; do sleep 0.2; done & echo $! > job.pid; cat marker"
+        : "pwd >> executions; sleep 0.3; cat marker",
+    } }).catch(() => undefined);
+    if (active.get(uid) !== id) return;
+    const text = (result?.content as { text?: string }[] | undefined)?.[0]?.text;
+    if (!text || result?.isError) return send({ id, result: { stopReason: "cancelled" } });
+    const hold = process.env.HOME + "/hold-reply";
+    if (existsSync(hold)) {
+      writeFileSync(hold + ".ready", "");
+      while (existsSync(hold)) await Bun.sleep(10);
+    }
+    send({ method: "session/update", params: { sessionId: uid, update: {
+      sessionUpdate: "agent_message_chunk", content: { type: "text", text },
+    } } });
+    return send({ id, result: { stopReason: "end_turn" } });
+  }
   if (task === "wait") {
     writeFileSync(process.env.HOME + "/waiting", "1");
     return;
@@ -120,6 +166,12 @@ async function handle(frame: Frame) {
       toolInput: { tool_name: "worker__Read", tool_input: input },
     });
     if (hook.decision !== "continue") throw Error("upstream policy skipped");
+    if (task === "auto-held") {
+      // The center has sent the Auto notification. Hold the actual MCP
+      // request until the test has detached the worker.
+      writeFileSync(process.env.HOME + "/review-ready", "");
+      while (!existsSync(process.env.HOME + "/release")) await Bun.sleep(10);
+    }
     if (task === "auto-ask") {
       const answer = await request("session/request_permission", { sessionId: uid,
         toolCall: { toolCallId: "r", title: "worker__Read", rawInput: { tool_input: input } },

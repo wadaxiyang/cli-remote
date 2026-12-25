@@ -1,9 +1,10 @@
+import { installWorkerAgent } from "./worker-fixture";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cli } from "../../src/compatibility";
-import { quote } from "../../src/wire";
+import { faultTransport } from "./transport";
 import { binary, client, connections, entry, memberEnv } from "./client";
 import { daemonControl, requestReload } from "./daemon";
 import { historyFixture } from "./history";
@@ -25,20 +26,7 @@ test(backend + " uses worker MCP, guards center tools, scopes history, forwards 
     writeFileSync(join(center, "AGENTS.md"), "CENTER_ONLY_RULE");
     const counts = () => readFileSync(join(center, "rule-counts"), "utf8").trim().split("\n").map(row => JSON.parse(row));
     writeFileSync(join(work, "marker"), "worker-data");
-    writeFileSync(join(center, ".local/bin", backend), `#!/bin/sh
-if [ "${backend}" = dsh ]; then
-  if [ "$1" = --version ]; then echo "${cli.dsh.tested}"; exit 0; fi
-  [ "$1 $2 $3" = "--profile acp --patch" ] || exit 1
-  if [ "$5" = --dump-config ]; then
-    sed -e '/^- insert:/d' -e 's/^    - id:/- id:/' -e 's/^      name:/  name:/' "$4"
-    if [ -e "$HOME/bad-profile" ]; then echo "- id: tool-new"; fi
-    exit 0
-  fi
-else
-  [ "$*" = "agent --no-leader stdio" ] || exit 1
-fi
-exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts" "${backend}"
-`, { mode: 0o700 });
+    installWorkerAgent(center, backend);
     if (real) ssh = await loopback(dir, center, path);
     expect(daemonControl(center, path, "install").success).toBe(true);
     const env = { PASEO_WORKSPACE_ID: "test-workspace", CLI_REMOTE_DOWNLOAD: "ssh", HOME: work, PATH: path, SIDE: "worker", FAKE_HOST_HOME: center,
@@ -55,10 +43,8 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       expect(result.success).toBeTrue();
       expect(result.stdout.toString()).toContain("remote: DeepSeek Harness " + cli.dsh.tested);
     }
-    const pid = join(dir, "ssh.pid");
-    const wrapper = join(dir, "transport");
-    writeFileSync(wrapper, `#!/bin/sh\necho $$ > ${quote(pid)}\nexec ${env.CLI_REMOTE_SSH} "$@"\n`, { mode: 0o700 });
-    env.CLI_REMOTE_SSH = wrapper;
+    const transport = faultTransport(dir, env.CLI_REMOTE_SSH);
+    env.CLI_REMOTE_SSH = transport.wrapper;
     const open = async (root: string, approve: boolean, args: string[] = []) => {
       await peer?.close();
       peer = client(backend, root, { ...env, ...memberEnv }, approve, args);
@@ -86,15 +72,15 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       expect((await change(value)).configOptions).toEqual(configOptions);
     }
     expect(connections(work, env)).toMatchObject([{ backend, state: "connected", transport: "daemon" }]);
-    const prompt = (text: string) => ({ sessionId, prompt: [{ type: "text", text }] });
+    const prompt = (text: string, id = sessionId) => ({ sessionId: id, prompt: [{ type: "text", text }] });
     const running = first.call("session/prompt", prompt("run"));
     for (let i = 0; i < 200 && !existsSync(join(work, "cwd.txt")); i++) await Bun.sleep(20);
     expect(existsSync(join(work, "cwd.txt"))).toBe(true);
-    const dropped = Number(readFileSync(pid, "utf8"));
+    const dropped = transport.pid();
     expect(dropped).toBeGreaterThan(1);
-    process.kill(dropped, "SIGTERM");
+    await transport.cut();
     expect((await running).stopReason).toBe("end_turn");
-    expect(Number(readFileSync(pid, "utf8"))).not.toBe(dropped);
+    expect(transport.pid()).not.toBe(dropped);
     history.check(backend, sessionId, 1);
     expect(first.events).toContain("session/update");
     expect(first.events.filter(e => e === "session/request_permission")).toHaveLength(4);
@@ -170,16 +156,28 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
     const metadata = [...new Bun.Glob(".local/state/cli-remote/" + backend + "/*/meta/" + sessionId + ".json")
       .scanSync({ cwd: work, absolute: true, dot: true })];
     expect(metadata).toHaveLength(1);
+    // Reproduce the original pre-index format, including its creation row.
+    // A missing file beside a modern permission marker must instead fail.
+    const legacy = metadata[0].replace("/meta/" + sessionId + ".json", "/" + sessionId + ".jsonl");
+    const rows = readFileSync(legacy, "utf8").split("\n");
+    const { created } = JSON.parse(rows[0]!);
+    expect(typeof created).toBe("string");
+    rows[0] = JSON.stringify({ created });
+    writeFileSync(legacy, rows.join("\n"));
     rmSync(metadata[0]);
     await load("auto");
     const auto = await open(work, false);
+    // A new session needs a fresh ID, even when the old one predates metadata.
+    writeFileSync(join(center, "unique"), "");
     const fresh = await auto.call("session/new", params);
+    expect(fresh.sessionId).not.toBe(sessionId);
     expect(fresh.configOptions.at(-1).currentValue).toBe("auto");
     if (backend === "grok") {
+      const sessionId = fresh.sessionId;
       expect(mode.options[2].name).toBe("Auto review (Grok)");
       const run = async (text: string, expected: string, count: number, id = sessionId) => {
         const offset = auto.events.length;
-        const result = await auto.call("session/prompt", { ...prompt(text), sessionId: id });
+        const result = await auto.call("session/prompt", prompt(text, id));
         expect(result.stopReason).toBe(expected);
         expect(auto.events.slice(offset).filter(e => e === "session/request_permission")).toHaveLength(count);
       };
@@ -187,7 +185,6 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       for (const task of ["auto-ask", "auto-repeat", "auto-changed", "auto-truncated", "auto-disabled", "auto-failed"]) {
         await run(task, "cancelled", 1);
       }
-      writeFileSync(join(center, "second"), "");
       const second = await auto.call("session/new", params);
       expect(second.sessionId).not.toBe(sessionId);
       await auto.call("session/set_mode", { sessionId, modeId: "manual" });
@@ -199,16 +196,15 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/worker-acp-agent.ts
       await run("auto-read", "end_turn", 0, second.sessionId);
       await auto.call("session/set_config_option", { sessionId, configId: "mode", value: "auto" });
       await run("auto-read", "end_turn", 0);
-      rmSync(join(center, "second"));
       // Both Grok relay connections must drain before the daemon switches.
       const drained = await requestReload(center);
       await drained();
       const again = await open(work, true, ["--mode", "auto"]);
       const restored = await again.call("session/load", { ...params, sessionId });
       expect(restored.configOptions.at(-1).currentValue).toBe("auto");
-      expect((await again.call("session/prompt", prompt("auto-read"))).stopReason).toBe("end_turn");
+      expect((await again.call("session/prompt", prompt("auto-read", sessionId))).stopReason).toBe("end_turn");
       expect(again.events).not.toContain("session/request_permission");
-      expect((await again.call("session/prompt", prompt("auto-ask"))).stopReason).toBe("end_turn");
+      expect((await again.call("session/prompt", prompt("auto-ask", sessionId))).stopReason).toBe("end_turn");
       expect(again.events.filter(e => e === "session/request_permission")).toHaveLength(1);
     }
     const recovering = await open(work, true);

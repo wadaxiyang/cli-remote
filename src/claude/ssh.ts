@@ -51,10 +51,10 @@ export async function uploadTranscript(
 }
 
 /** Runs claude on the host with these arguments, for `cli-remote cc --cli`. */
-export function runRemote(host: string, args: string[], cwd: string): Promise<number> {
+export function runRemote(host: string, args: string[], cwd: string, signal?: AbortSignal): Promise<number> {
   const tty = process.stdin.isTTY && process.stdout.isTTY ? "-t" : "-T";
   const maintenance = `if ${external}; then ${REMOTE_PATH} exec cli-remoted cc-auth ${args.map(quote).join(" ")}; fi; `;
-  return Bun.spawn([...rsh(), tty, host, maintenance + remoteCommand(args, {}, cwd)], { stdio: ["inherit", "inherit", "inherit"] }).exited;
+  return Bun.spawn([...rsh(), tty, host, maintenance + remoteCommand(args, {}, cwd)], { signal, stdio: ["inherit", "inherit", "inherit"] }).exited;
 }
 
 const argument = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -73,6 +73,21 @@ export function useDaemon(probe?: HostProbe) {
 
 // Non-interactive ACP helpers (e.g. auth status) use the same service as
 // query(). An explicit --cli stays a separate, interactive SSH operation.
+export async function runHelper(host: string, args: string[]) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  process.once("SIGTERM", abort).once("SIGINT", abort);
+  try {
+    const probe = daemonEnabled() ? await probeHost(host, false, 4000, false, controller.signal) : undefined;
+    if (controller.signal.aborted) return 1;
+    // daemonHelper installs its own signal handlers before returning.
+    if (useDaemon(probe)) return daemonHelper(host, args, data => process.stdout.write(data));
+    return await runRemote(host, args, process.cwd(), controller.signal);
+  } finally {
+    process.off("SIGTERM", abort).off("SIGINT", abort);
+  }
+}
+
 export async function daemonHelper(host: string, args: string[], output: (chunk: string) => void) {
   const controller = new AbortController();
   const claude = bindingFor(process.cwd());
@@ -118,7 +133,7 @@ export function invalidateProbeCache(host?: string): void {
 }
 
 /** Probes remote uid, `IS_SANDBOX`, and `cli-remoted` version (reading its wrapper header first), optionally plus `claude --version`. */
-export async function probeHost(host: string, fresh = false, timeoutMs = 4000, withClaude = false): Promise<HostProbe> {
+export async function probeHost(host: string, fresh = false, timeoutMs = 4000, withClaude = false, signal?: AbortSignal): Promise<HostProbe> {
   const checkDaemon = daemonEnabled(), file = cachePath();
   const diskKey = `${host}\0${Bun.hash(JSON.stringify(rsh()))}\0${checkDaemon ? "1" : "0"}`, memKey = `${file}\0${diskKey}`;
   if (!fresh && !withClaude) {
@@ -136,7 +151,7 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
   const start = Date.now();
   let res: HostProbe = { ms: 0 }, claude: string | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const proc = Bun.spawn([...rsh(), "-T", host, cmd], { stdout: "pipe", stderr: withClaude ? "inherit" : "ignore", stdin: "ignore" });
+    const proc = Bun.spawn([...rsh(), "-T", host, cmd], { signal, stdout: "pipe", stderr: withClaude ? "inherit" : "ignore", stdin: "ignore" });
     const out = await Promise.race([
       Promise.all([proc.exited, new Response(proc.stdout).text()]).catch(() => null),
       new Promise<null>((r) => { timer = setTimeout(() => { try { proc.kill(); } catch {} r(null); }, timeoutMs); }),
@@ -176,11 +191,12 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
       (e): e is [string, string] => e[1] !== undefined && process.env[e[0]] !== e[1] && e[0] !== "CLAUDE_CONFIG_DIR",
     ));
     const base = [...rsh(), "-T", host];
-    const resume = argument(options.args, "--resume");
-    const transcript = resume && resume !== uploadedResume && !options.signal?.aborted ? localTranscript(resume, cwd) : undefined;
+    const { writer, resume } = sessionArgs(options.args);
+    const transcript = resume ? localTranscript(resume, cwd) : undefined;
+    if (resume && !transcript) throw new Error("unknown Claude session or wrong project directory");
     const claude = bindingFor(cwd);
     if (claude && !useDaemon) throw new Error("external Claude requires cli-remoted");
-    if (!claude && transcript && resume) {
+    if (!claude && transcript && resume && resume !== uploadedResume && !options.signal?.aborted) {
       const upload = Bun.spawnSync([...base, uploadCommand(resume, cwd, statSync(transcript).size)],
         { stdin: Bun.file(transcript), stdout: "ignore", stderr: "inherit" });
       if (!upload.success) throw new Error("Claude transcript upload failed. Check center identity and SSH");
@@ -188,7 +204,6 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
     const remoteDir = claude ? scopeDir(claude, process.env.CLI_REMOTE_CENTER_ID!) : hostDir(cwd);
     const mergedEnv = { ...added, ...env }, session = { cwd, hostDir: remoteDir, mode: argument(options.args, "--permission-mode") ?? "default" };
     if (useDaemon) {
-      const { writer } = sessionArgs(options.args);
       if (writer) {
         const worker = nodeId(), project = realpathSync(cwd);
         remoteSession.canResume = id => writer === id && worker === nodeId() && project === realpathSync(cwd) &&
@@ -200,7 +215,7 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
         signal: options.signal, onReject: () => invalidateProbeCache(host),
       }), session, stash);
     }
-    const child = spawn(base[0]!, [...base.slice(1), remoteCommand(options.args, mergedEnv, cwd, sessionArgs(options.args).writer)], { stdio: ["pipe", "pipe", "pipe"], signal: options.signal, windowsHide: true });
+    const child = spawn(base[0]!, [...base.slice(1), remoteCommand(options.args, mergedEnv, cwd, writer)], { stdio: ["pipe", "pipe", "pipe"], signal: options.signal, windowsHide: true });
     child.stdout!.once("data", () => linkState("connected"));
     child.once("exit", code => linkState(code ? "failed" : "closed"));
     child.stderr!.on("data", (chunk) => process.stderr.write(chunk));

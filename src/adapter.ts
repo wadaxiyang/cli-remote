@@ -5,6 +5,8 @@ import { frames, type Frame } from "./wire";
 export function adapterProcess(command: string, args: string[], env: NodeJS.ProcessEnv) {
   const adapter = spawn(command, args, { env, stdio: ["pipe", "pipe", "inherit"] });
   let closing = false;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const alive = () => adapter.exitCode === null && adapter.signalCode === null;
   function shutdown(error?: Error) {
     if (closing) return;
     closing = true;
@@ -14,11 +16,21 @@ export function adapterProcess(command: string, args: string[], env: NodeJS.Proc
     }
     process.stdin.pause();
     adapter.stdin.end();
-    setTimeout(() => adapter.kill("SIGTERM"), 3000).unref();
+    deadline = setTimeout(() => {
+      if (alive()) adapter.kill("SIGTERM");
+      deadline = setTimeout(() => {
+        // Only the owned adapter is a signal target. A descendant holding
+        // inherited pipes must not keep this closed ACP connection alive.
+        if (alive()) adapter.kill("SIGKILL");
+        adapter.stdin.destroy();
+        adapter.stdout.destroy();
+      }, 1500).unref();
+    }, 3000).unref();
   }
   adapter.on("error", shutdown);
   adapter.stdin.on("error", shutdown);
   adapter.on("close", code => {
+    clearTimeout(deadline);
     process.exitCode ||= code ?? 1;
     process.stdin.pause();
   });

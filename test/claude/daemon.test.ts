@@ -300,7 +300,7 @@ describe("splitArgs, rsh, and uploadCommand", () => {
         expect(custom).toContain(`ControlPath=${expectedSocket}`);
         expect(custom).toContain("ControlPersist=10m");
       }
-      expect(custom.slice(-4)).toEqual(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
+      expect(custom.slice(-4)).toEqual(["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]);
 
       for (const suppressed of [
         "ssh -o ControlMaster=no -p 2222",
@@ -314,7 +314,7 @@ describe("splitArgs, rsh, and uploadCommand", () => {
         Bun.env.CLI_REMOTE_SSH = suppressed;
         const out = rsh();
         expect(out).not.toContain("ControlMaster=auto");
-        expect(out.slice(-4)).toEqual(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
+        expect(out.slice(-4)).toEqual(["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]);
       }
 
       Bun.env.CLI_REMOTE_SSH = "tsh ssh";

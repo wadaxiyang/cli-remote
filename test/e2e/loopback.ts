@@ -1,14 +1,17 @@
 import { existsSync, writeFileSync } from "node:fs";
-import { userInfo } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { splitArgs } from "../../src/ssh";
 import { quote } from "../../src/wire";
 
 // Opt-in test only. Keep keys, host trust and the forced command inside the
 // disposable test directory. No system SSH configuration or user login needed.
-export async function loopback(dir: string, home: string, path: string) {
+export async function loopback(dir: string, home: string, path: string,
+  { multiplex = false, denyForward = false }: { multiplex?: boolean; denyForward?: boolean } = {}) {
   const sshd = Bun.which("sshd");
   if (!sshd) throw new Error("OpenSSH sshd is required for the loopback test");
+  // Bun reports "unknown" in a clean environment without USER.
+  const user = execFileSync("id", ["-un"], { encoding: "utf8" }).trim();
   const host = join(dir, "host-key"), key = join(dir, "client-key");
   for (const file of [host, key]) execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", file]);
   const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -24,29 +27,48 @@ exec env -i HOME="$PWD" CODEX_HOME="$PWD" SHELL=/bin/bash PATH=${quote(path)} sh
   const config = join(dir, "sshd_config"), pid = join(dir, "sshd.pid");
   writeFileSync(config, `Port ${port}
 ListenAddress 127.0.0.1
+LogLevel ERROR
 HostKey "${host}"
 PidFile "${pid}"
 AuthorizedKeysFile "${key}.pub"
-AllowUsers ${userInfo().username}
+AllowUsers ${user}
 AuthenticationMethods publickey
 StrictModes no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-AllowTcpForwarding remote
+AllowTcpForwarding ${denyForward ? "no" : "remote"}
 AllowStreamLocalForwarding no
 AllowAgentForwarding no
 PermitTTY no
 ForceCommand ${quote(command)}
 `);
   const server = Bun.spawn([sshd, "-D", "-e", "-f", config], { stderr: "inherit" });
-  const stop = async () => { server.kill(); await server.exited; };
-  for (let i = 0; i < 100 && server.exitCode == null; i++) {
-    if (existsSync(pid)) return {
-      stop,
-      ssh: `ssh -F /dev/null -i ${quote(key)} -p ${port} -o UserKnownHostsFile=${quote(known)} -o StrictHostKeyChecking=yes`,
-    };
-    await Bun.sleep(20);
+  let master: Bun.Subprocess | undefined;
+  const stopMaster = async () => {
+    if (master) { master.kill(); await master.exited; master = undefined; }
+  };
+  const stop = async () => {
+    await stopMaster();
+    server.kill();
+    await server.exited;
+  };
+  // Disable background masters by default. For a shared-link test, keep
+  // exactly one private foreground master, owned by this fixture.
+  const control = multiplex ? join(dir, "control") : "none";
+  const ssh = `ssh -F /dev/null -S ${quote(control)} -i ${quote(key)} -p ${port} -o UserKnownHostsFile=${quote(known)} -o StrictHostKeyChecking=yes`;
+  try {
+    for (let i = 0; i < 100 && server.exitCode == null; i++) {
+      if (existsSync(pid)) {
+        if (!multiplex || existsSync(control)) return { stop, ssh, stopMaster, command, port };
+        master ??= Bun.spawn([...splitArgs(ssh), "-M", "-N", "-o", "ControlPersist=no", "-o", "BatchMode=yes", "127.0.0.1"],
+          { stdio: ["ignore", "ignore", "ignore"] });
+        if (master.exitCode !== null) break;
+      }
+      await Bun.sleep(20);
+    }
+    throw new Error("temporary OpenSSH fixture did not start");
+  } catch (error) {
+    await stop();
+    throw error;
   }
-  await stop();
-  throw new Error("temporary sshd did not start");
 }

@@ -7,7 +7,7 @@ import { realpathSync } from "node:fs";
 import { paseoView } from "./history-registration";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { boundWorker } from "./registry";
-import { createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, quote, REMOTE_PATH, type ServerMsg, type SpawnSpec } from "./wire";
+import { ATTACHED, CLAUDE_ATTACHED, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, quote, REMOTE_PATH, type ServerMsg, type SpawnSpec } from "./wire";
 
 type Listener = (event: "exit" | "error", listener: (...args: any[]) => void) => unknown;
 export type DrainWhenIdle = (idle: () => boolean, close: () => void, activity?: () => Activity) => void;
@@ -24,7 +24,35 @@ export type SpawnLike = {
 
 // A caller may hold *new* work outside the channel until reattachment
 // settles. Never expose the input queue to a replacement process.
-export type Reattachment = { pending?: PromiseWithResolvers<void>; missing?: boolean };
+// A long outage may span many cancelled prompts. Remove their waiters
+// immediately instead of retaining a Promise.race per prompt until replay.
+export function replayBarrier() {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const waiters = new Set<() => void>();
+  let settled = false;
+  return {
+    promise,
+    resolve() {
+      settled = true;
+      resolve();
+      for (const wake of waiters) wake();
+    },
+    wait(signal?: AbortSignal) {
+      if (!signal || settled) return promise;
+      return new Promise<void>(done => {
+        const wake = () => {
+          waiters.delete(wake);
+          signal.removeEventListener("abort", wake);
+          done();
+        };
+        if (signal.aborted) return wake();
+        waiters.add(wake);
+        signal.addEventListener("abort", wake);
+      });
+    },
+  };
+}
+export type Reattachment = { pending?: ReturnType<typeof replayBarrier>; missing?: boolean };
 export type ChannelOptions = {
   reattachment?: Reattachment;
   onReconnecting?: (pending: boolean) => void;
@@ -32,15 +60,51 @@ export type ChannelOptions = {
   remoteCommand?: string; killCommand?: (id: string) => string; onReject?: () => void;
 };
 
-const killIfAlive = (p: ChildProcess | undefined, sig: NodeJS.Signals = "SIGTERM") => {
-  if (p && p.exitCode === null && p.signalCode === null) try { p.kill(sig); } catch {}
-};
-const killSoon = (p: ChildProcess, ms: number) => setTimeout(() => killIfAlive(p), ms).unref();
+// On disconnect the final SSH command may be the only way to release
+// the remote instance before its TTL. Keep it referenced until reaped.
+// Claude explicitly exits after disposal, so it must join these tasks too.
+const active = new Set<() => void>();
+const closing = new Set<Promise<void>>();
+export async function shutdownChannels() {
+  // The SDK may defer its last kill() until the process exit event. Begin
+  // all remaining closes before joining the SSH cleanup processes.
+  for (const stop of active) stop();
+  await Promise.all(closing);
+}
+
+function retire(proc: ChildProcess, graceMs: number, signal: NodeJS.Signals = "SIGTERM") {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  closing.add(promise);
+  let timer: ReturnType<typeof setTimeout>;
+  const kill = (sig: NodeJS.Signals) => {
+    if (proc.exitCode === null && proc.signalCode === null) try { proc.kill(sig); } catch {}
+  };
+  const stop = () => {
+    kill(signal);
+    timer = setTimeout(() => {
+      kill("SIGKILL");
+      // A descendant may have inherited a pipe even after SSH has exited.
+      proc.stdin?.destroy();
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
+    }, 750);
+  };
+  proc.once("close", () => {
+    clearTimeout(timer);
+    closing.delete(promise);
+    resolve();
+  });
+  if (graceMs) timer = setTimeout(stop, graceMs);
+  else stop();
+}
 
 /** Reconnecting NDJSON channel to the remote `cli-remoted attach` door with bidirectional sequence resume. */
 export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: DrainWhenIdle; canDrain: () => boolean; registerSession: (id: string) => void } {
   const id = randomUUID();
-  const attachKey = opts.spawn.claude ? randomUUID() : undefined;
+  // The instance ID is visible in daemon status. Keep a separate capability
+  // for all retries, including a lost first handshake reply.
+  const attachKey = randomUUID();
   const steal = opts.steal ?? (Bun.env.CLI_REMOTE_STEAL === "1" || Bun.env.CLI_REMOTE_STEAL === "true");
   const dataMaxBytes = Math.max(Number(Bun.env.CLI_REMOTE_SPOOL_BYTES) || 0, DEFAULT_SPOOL_BYTES);
   const stdin = new PassThrough(), stdout = new PassThrough(), events = new EventEmitter();
@@ -56,6 +120,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   // the input cursor or block replay, draining, or closing the vendor channel.
   const history = new Map<string, string>();
   let historyWorker: string | undefined, indexing = false;
+  let busyRetries = 0;
   let lastOut = 0, nextIn = 0, attempt = 0, connectedOnce = false, attempted = false, ready = false, finished = false, killed = false;
   let exitCode: number | null = null, signalCode: NodeJS.Signals | null = null, chunkOut = "";
   let child: ChildProcess | undefined, reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -154,6 +219,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   const finish = (code: number | null, signal: NodeJS.Signals | null = null, err?: Error) => {
     if (finished) return;
     finished = true;
+    active.delete(stop);
     clearTimeout(sample);
     cancelDrain();
     if (track) linkState((err && !killed) || code ? "failed" : "closed");
@@ -173,14 +239,14 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     child = undefined;
     if (ready && proc?.stdin?.writable) {
       proc.stdin.end(encodeMsg({ type: "close" }));
-      killSoon(proc, 1500);
+      retire(proc, 1500);
     } else {
-      killIfAlive(proc, sig);
+      if (proc) retire(proc, 0, sig);
       if (attempted) {
         const [cmd, ...base] = opts.ssh;
         const p = spawn(cmd!, [...base, opts.killCommand ? opts.killCommand(id) : `${REMOTE_PATH} exec cli-remoted kill ${quote(id)}`], { stdio: "ignore", windowsHide: true });
-        p.on("error", () => {}).unref();
-        killSoon(p, 5000);
+        p.on("error", () => {});
+        retire(p, 3000);
       }
     }
     finish(null, sig, err);
@@ -208,7 +274,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     const [cmd, ...base] = opts.ssh;
     const proc = spawn(cmd!, [...base, opts.remoteCommand ?? `${REMOTE_PATH} exec cli-remoted attach`], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     child = proc;
-    let handshaked = false;
+    let handshaked = false, busy = false;
     const resumed = connectedOnce;
     proc.stdin!.on("error", () => {});
     proc.stderr!.on("data", (chunk: Buffer) => process.stderr.write(chunk));
@@ -230,7 +296,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
         msg.includes("identity") ? "identity" : msg.includes("session busy") ? "busy" :
         msg.includes("session gone") ? "gone" : msg.includes("refused") ? "refused" : "protocol");
       detach();
-      killIfAlive(proc);
+      retire(proc, 0);
       finish(code, null);
     };
     const installHint = "; run `cli-remote daemon install` on the remote host";
@@ -241,7 +307,20 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
         try { m = JSON.parse(raw); } catch {
           return reject(handshaked ? "invalid daemon message" : `invalid daemon response${installHint}`, 1);
         }
-        if (m?.type === "error" && typeof m.code === "string" && typeof m.message === "string") {
+        if (!m || typeof m !== "object" || Array.isArray(m)) return reject("invalid daemon message", 1);
+        if (m.type === "error" && typeof m.code === "string" && typeof m.message === "string") {
+          // A server-side SSH process can outlive the broken client socket.
+          // Give it a bounded chance to detach. Reuse the normal backoff,
+          // original key and cursors. Never request a takeover on our own.
+          if (resumed && !handshaked && m.code === "busy" && busyRetries < 4 &&
+              (m.message === ATTACHED || m.message === CLAUDE_ATTACHED)) {
+            busy = true;
+            busyRetries++;
+            parser.stop();
+            proc.stdin!.end();
+            retire(proc, 500);
+            return;
+          }
           // Other "gone" replies include replay gaps and exits. None of those
           // confirms that a previously attached instance is absent.
           if (attachment && resumed && !handshaked && m.code === "gone" && m.message === "session not found")
@@ -267,7 +346,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
           lingerMs = m.lingerMs;
           replayBytes = m.bytes;
           lastActivity = undefined;
-          attempt = 0;
+          attempt = busyRetries = 0;
           sent = acknowledged;
           settled();
           if (resumed) opts.onReconnecting?.(false);
@@ -281,19 +360,23 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
         if (msg.type === "drain") return requestDrain();
         if (msg.type === "history_ack") { history.delete(msg.id); return; }
         if (msg.type === "out") {
-          if (msg.seq !== lastOut + 1 || typeof msg.line !== "string") return reject("gap in daemon output", 1);
+          if (!Number.isSafeInteger(msg.seq) || msg.seq !== lastOut + 1) return reject("gap in daemon output", 1);
+          if (typeof msg.line !== "string" || msg.line.includes("\n")) return reject("invalid daemon output", 1);
           lastOut = msg.seq;
           if (msg.bytes != null) replayBytes = msg.bytes;
           sink.line(msg.line);
         } else if (msg.type === "ack_in") {
           if (!ack(msg.seq)) return reject("invalid daemon acknowledgement", 1);
-        }
-        else if (msg.type === "stderr" && msg.text) process.stderr.write(msg.text);
-        else if (msg.type === "exit") {
+        } else if (msg.type === "stderr") {
+          if (typeof msg.text !== "string") return reject("invalid daemon diagnostic", 1);
+          process.stderr.write(msg.text);
+        } else if (msg.type === "exit") {
           if (msg.out !== lastOut) return reject("missing final daemon output", 1);
+          if (msg.code === null ? typeof msg.signal !== "string" || !msg.signal :
+              !Number.isSafeInteger(msg.code) || msg.signal !== null) return reject("invalid daemon exit", 1);
           detach();
           try { proc.stdin!.end(); } catch {}
-          killSoon(proc, 500);
+          retire(proc, 500);
           finish(msg.code, msg.signal);
         }
       },
@@ -305,12 +388,12 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
       if (!connectedOnce && proc.exitCode === 127) return reject("cli-remoted missing" + installHint, 127);
       detach();
       if (err && !connectedOnce && (err as NodeJS.ErrnoException).code === "ENOENT") return finish(null, null, err);
-      if (attachment && connectedOnce) attachment.pending ??= Promise.withResolvers<void>();
+      if (attachment && connectedOnce) attachment.pending ??= replayBarrier();
       if (connectedOnce && !attempt) opts.onReconnecting?.(true);
       const delay = Math.min(3000, 500 * 2 ** attempt++) * (0.75 + Math.random() / 2);
       if (track) {
         report();
-        linkState(connectedOnce ? "reconnecting" : "connecting", attempt, proc.exitCode === 255 ? "ssh" : "transport", Date.now() + Math.ceil(delay));
+        linkState(connectedOnce ? "reconnecting" : "connecting", attempt, busy ? "busy" : proc.exitCode === 255 ? "ssh" : "transport", Date.now() + Math.ceil(delay));
       }
       reconnectTimer = setTimeout(connect, delay);
     };
@@ -318,6 +401,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     proc.on("error", onEnd).on("close", () => onEnd());
   };
 
+  active.add(stop);
   if (opts.signal?.aborted) queueMicrotask(onAbort);
   else { opts.signal?.addEventListener("abort", onAbort, { once: true }); connect(); }
 

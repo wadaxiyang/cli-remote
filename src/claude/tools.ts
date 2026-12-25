@@ -11,13 +11,16 @@ import type {
 import type { CallToolResult, RequestId, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { structuredPatch } from "diff";
 import { imageSize } from "image-size";
-import { closeSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { home, WINDOWS } from "../platform";
 
-export type Workspace = { root: string; cwd: string };
+export type Workspace = { root: string; cwd: string; state: string };
 export type ImageMimeType = Extract<FileReadOutput, { type: "image" }>["file"]["type"];
 
 /** Normalized output item stored inside notebook cell metadata for ACP replay. */
@@ -59,7 +62,8 @@ export type StashedResult =
 /** Per-session map from MCP `tools/call` JSON-RPC `requestId` to its native structured output. */
 export type ToolStash = Map<string, StashedResult>;
 
-export const workspace = (root: string): Workspace => ({ root, cwd: root });
+export const workspace = (root: string, state = process.env.XDG_STATE_HOME || join(home, ".local/state")): Workspace =>
+  ({ root, cwd: root, state });
 export const abs = (ws: Workspace, p: string) =>
   p === "~" || p.startsWith("~/") || p.startsWith("~\\") ? resolve(home, p.slice(2)) : isAbsolute(p) ? p : resolve(ws.root, p);
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }] });
@@ -92,10 +96,6 @@ const SKIP = /(^|[\\/])(\.git|node_modules)[\\/]/;
 const ANSI = /\x1b\[[0-9;]*m/g;
 const IMAGES: Record<string, ImageMimeType> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
 const rg = Bun.which("rg"), grepBin = Bun.which("grep"), pwsh = Bun.which("pwsh");
-let calls = 0, scripts = 0;
-const groups = new Set<number>();
-export const hasRunningCommands = () => groups.size > 0;
-
 type NotebookOutput = {
   output_type: "stream" | "execute_result" | "display_data" | "error";
   text?: string | string[];
@@ -124,6 +124,31 @@ const cellId = (cell: NotebookCell, index: number) => cell.id ?? `cell-${index}`
 const patchHunks = (oldText: string, newText: string) =>
   structuredPatch("", "", oldText, newText, "", "", { context: DIFF_CONTEXT_LINES }).hunks;
 
+// Serialize local read/modify/write tools across clients of this project.
+// Never leave a lock in the project itself. SQLite releases the reservation
+// on a crash. Only acquisition may be retried, never the operation.
+async function mutate(ws: Workspace, signal: AbortSignal | undefined, run: () => Promise<CallToolResult>) {
+  const dir = join(ws.state, "cli-remote", "file-locks");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = join(dir, createHash("sha256").update(realpathSync(ws.root)).digest("hex") + ".lock");
+  const info = lstatSync(lock, { throwIfNoEntry: false });
+  if (!lstatSync(dir).isDirectory() || (info && (!info.isFile() || info.nlink !== 1))) return err("Invalid project lock.");
+  const db = new Database(lock);
+  try {
+    const deadline = performance.now() + 1500;
+    for (;;) {
+      signal?.throwIfAborted();
+      try { db.exec("BEGIN IMMEDIATE"); break; }
+      catch (e) {
+        if ((e as { code?: string }).code !== "SQLITE_BUSY") throw e;
+        if (performance.now() >= deadline) return err("File tools are busy. Check the current file before retrying.");
+        await Bun.sleep(10);
+      }
+    }
+    return await run();
+  } finally { db.close(); }
+}
+
 function defineTool<Schema extends Record<string, z.ZodType>>(
   name: string,
   description: string,
@@ -143,7 +168,8 @@ function defineTool<Schema extends Record<string, z.ZodType>>(
         };
         const signal = turn ? AbortSignal.any([turn(), ...(extra?.signal ? [extra.signal] : [])]) : extra?.signal;
         signal?.throwIfAborted();
-        return handler(args as z.infer<z.ZodObject<Schema>>, ws, { signal, stashResult });
+        const run = () => handler(args as z.infer<z.ZodObject<Schema>>, ws, { signal, stashResult });
+        return name === "Write" || name === "Edit" || name === "NotebookEdit" ? mutate(ws, signal, run) : run();
       },
       annotations ? { annotations } : undefined,
     );
@@ -296,11 +322,12 @@ export const write = defineTool(
   "Write",
   "Writes a local file (creating parent directories and overwriting existing files). Prefer Edit for existing files.",
   { file_path: z.string().describe("Absolute path to write"), content: z.string().describe("File content") },
-  async ({ file_path, content }, ws, { stashResult }) => {
+  async ({ file_path, content }, ws, { signal, stashResult }) => {
     const path = abs(ws, file_path), file = Bun.file(path);
     const stat = await file.stat().catch(() => null);
     const existed = stat !== null;
     const originalFile = stat && stat.size <= MAX_DIFF_BYTES ? await file.text() : null;
+    signal?.throwIfAborted();
     await Bun.write(path, content);
     stashResult({
       tool: "Write",
@@ -325,14 +352,20 @@ export const edit = defineTool(
     new_string: z.string().describe("Replacement text"),
     replace_all: z.boolean().optional().describe("Replace all occurrences (default false)"),
   },
-  async ({ file_path, old_string, new_string, replace_all }, ws, { stashResult }) => {
+  async ({ file_path, old_string, new_string, replace_all }, ws, { signal, stashResult }) => {
     const path = abs(ws, file_path), file = Bun.file(path);
     if (old_string === new_string) return err("No changes to make: old_string and new_string are exactly the same.");
     const replaceAll = Boolean(replace_all);
 
     if (!(await file.exists())) {
       if (old_string !== "") return err(`File does not exist: ${path}`);
-      await Bun.write(path, new_string);
+      signal?.throwIfAborted();
+      mkdirSync(dirname(path), { recursive: true });
+      try { await writeFile(path, new_string, { flag: "wx" }); }
+      catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") return err("Cannot create new file - file already exists.");
+        throw e;
+      }
       stashResult({
         tool: "Edit",
         output: {
@@ -356,6 +389,7 @@ export const edit = defineTool(
     }
 
     const updated = replaceAll ? parts.join(new_string) : `${parts[0]}${new_string}${parts[1]}`;
+    signal?.throwIfAborted();
     await Bun.write(path, updated);
     stashResult({
       tool: "Edit",
@@ -463,7 +497,7 @@ export const notebookEdit = defineTool(
     cell_type: z.enum(["code", "markdown"]).optional().describe("Cell type (required for edit_mode=insert)"),
     edit_mode: z.enum(["replace", "insert", "delete"]).optional().describe("replace (default), insert, or delete"),
   },
-  async ({ notebook_path, cell_id, new_source, cell_type, edit_mode = "replace" }, ws, { stashResult }) => {
+  async ({ notebook_path, cell_id, new_source, cell_type, edit_mode = "replace" }, ws, { signal, stashResult }) => {
     const path = abs(ws, notebook_path);
     if (!path.endsWith(".ipynb")) return err("File must be a Jupyter notebook (.ipynb file). For editing other file types, use the Edit tool.");
     const file = Bun.file(path);
@@ -514,6 +548,7 @@ export const notebookEdit = defineTool(
     }
 
     const updated_file = `${JSON.stringify(nb, null, 1)}\n`;
+    signal?.throwIfAborted();
     await Bun.write(path, updated_file);
     stashResult({
       tool: "NotebookEdit",
@@ -534,11 +569,53 @@ export const notebookEdit = defineTool(
   },
 );
 
+const groups = new Set<number>();
+// A detached shell can exit before a job started with "&". On Linux a
+// surviving member of the original process group and session is evidence
+// that the group ID has not been recycled. Never retain a bare, reaped PID.
+const survivors = new Map<number, Map<number, string>>();
+function memberStart(pid: number, group: number) {
+  try {
+    const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (fields[0] !== "Z" && Number(fields[2]) === group && Number(fields[3]) === group) return fields[19];
+  } catch { /* Absent or unreadable. */ }
+}
+function ownsGroup(group: number, members: Map<number, string>) {
+  for (const [pid, start] of members) if (memberStart(pid, group) === start) return true;
+  survivors.delete(group);
+  return false;
+}
+function shellExited(group: number) {
+  groups.delete(group);
+  if (process.platform !== "linux") return;
+  try {
+    // Ordinary commands leave no process group. Avoid scanning /proc then.
+    if (!process.kill(-group, 0) || lstatSync("/proc/" + group, { throwIfNoEntry: false })) return;
+    for (const [id, members] of survivors) ownsGroup(id, members);
+    const members = new Map<number, string>();
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      const start = memberStart(Number(name), group);
+      if (start) members.set(Number(name), start);
+    }
+    if (members.size) survivors.set(group, members);
+  } catch { /* The group is gone or cannot be verified. */ }
+}
+export function hasRunningCommands() {
+  if (groups.size) return true;
+  for (const [group, members] of survivors) if (ownsGroup(group, members)) return true;
+  return false;
+}
+
 const killGroup = (pid: number) => {
   if (WINDOWS) Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore", windowsHide: true });
   else try { process.kill(-pid, "SIGKILL"); } catch {}
 };
-export const killAll = () => groups.forEach((pid) => killGroup(pid));
+export function killAll() {
+  groups.forEach(pid => killGroup(pid));
+  for (const [group, members] of survivors) if (ownsGroup(group, members)) killGroup(group);
+}
 const spawnShell = (argv: string[], ws: Workspace, pwdFile: string, dest: "pipe" | number) =>
   Bun.spawn(argv, { cwd: ws.cwd, detached: !WINDOWS, windowsHide: true, stdin: "ignore", stdout: dest, stderr: dest, env: { ...Bun.env, __CLI_REMOTE_PWD: pwdFile } });
 
@@ -554,7 +631,7 @@ exit $LASTEXITCODE
 `;
 
 function shellTool(spec: { name: string; description: string; argv: (c: string) => string[]; cleanup?: (a: string[]) => void; stopHint: (p: number) => string }) {
-  const finish = (pid: number, argv: string[]) => { groups.delete(pid); spec.cleanup?.(argv); };
+  const finish = (pid: number, argv: string[]) => { shellExited(pid); spec.cleanup?.(argv); };
   return defineTool(
     spec.name,
     spec.description,
@@ -566,10 +643,24 @@ function shellTool(spec: { name: string; description: string; argv: (c: string) 
     },
     async ({ command, timeout, run_in_background }, ws, { signal, stashResult }) => {
       const argv = spec.argv(command);
+      const launch = (pwdFile: string, output?: string) => {
+        let fd: number | undefined, created = false;
+        try {
+          if (output) fd = openSync(output, "wx", 0o600);
+          else writeFileSync(pwdFile, "", { flag: "wx", mode: 0o600 });
+          created = true;
+          return spawnShell(argv, ws, pwdFile, fd ?? "pipe");
+        } catch (error) {
+          spec.cleanup?.(argv);
+          if (created) rmSync(output ?? pwdFile, { force: true });
+          throw error;
+        } finally {
+          if (fd !== undefined) closeSync(fd);
+        }
+      };
       if (run_in_background) {
-        const output = join(TMP, `cli-remote-bg-${process.pid}-${Date.now()}.log`), fd = openSync(output, "a");
-        const proc = spawnShell(argv, ws, "", fd);
-        closeSync(fd);
+        const output = join(TMP, `cli-remote-bg-${process.pid}-${crypto.randomUUID()}.log`);
+        const proc = launch("", output);
         proc.unref();
         groups.add(proc.pid);
         proc.exited.then(() => finish(proc.pid, argv));
@@ -577,11 +668,14 @@ function shellTool(spec: { name: string; description: string; argv: (c: string) 
       }
 
       const limit = Math.min(Math.max(timeout ?? 120_000, 1_000), 600_000);
-      const pwdFile = join(TMP, `cli-remote-pwd-${process.pid}-${++calls}`), proc = spawnShell(argv, ws, pwdFile, "pipe");
+      // An exec or abrupt exit can bypass the shell's EXIT trap. Never
+      // inherit a stale path from a previous process with the same PID.
+      const pwdFile = join(TMP, `cli-remote-pwd-${process.pid}-${crypto.randomUUID()}`), proc = launch(pwdFile);
       groups.add(proc.pid);
       let timedOut = false;
       const timer = setTimeout(() => { timedOut = true; killGroup(proc.pid); }, limit);
-      signal?.addEventListener("abort", () => killGroup(proc.pid));
+      const abort = () => killGroup(proc.pid);
+      signal?.addEventListener("abort", abort, { once: true });
 
       // Keep stdout and stderr separate so structured BashOutput matches native CLI instead of merging streams via `2>&1`.
       const streams = ["", ""];
@@ -595,6 +689,7 @@ function shellTool(spec: { name: string; description: string; argv: (c: string) 
         }
       }));
       const code = await proc.exited;
+      signal?.removeEventListener("abort", abort);
       clearTimeout(timer);
       finish(proc.pid, argv);
       await Promise.race([reading, Bun.sleep(200)]);
@@ -626,8 +721,8 @@ export const powershell = shellTool({
   name: "PowerShell",
   description: `Executes a local PowerShell command (${pwsh ? "PowerShell 7, supports &&" : "Windows PowerShell 5.1, use `; if ($?) { ... }`"}) and returns combined output. ${common}`,
   argv: (command) => {
-    const file = join(TMP, `cli-remote-ps-${process.pid}-${++scripts}.ps1`);
-    writeFileSync(file, psScript(command));
+    const file = join(TMP, `cli-remote-ps-${process.pid}-${crypto.randomUUID()}.ps1`);
+    writeFileSync(file, psScript(command), { flag: "wx", mode: 0o600 });
     return [pwsh ?? "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file];
   },
   cleanup: (argv) => { try { rmSync(argv.at(-1)!, { force: true }); } catch {} },

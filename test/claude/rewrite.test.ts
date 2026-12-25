@@ -314,7 +314,7 @@ describe("ssh", () => {
       const custom = rsh();
       expect(custom.slice(0, 5)).toEqual(["/usr/bin/ssh", "-o", "ServerAliveInterval=60", "-p", "2222"]);
       if (process.platform !== "win32") expect(custom).toContain("ControlMaster=auto");
-      expect(custom.slice(-4)).toEqual(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
+      expect(custom.slice(-4)).toEqual(["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]);
       Bun.env.CLI_REMOTE_SSH = "tsh ssh";
       expect(rsh()).toEqual(["tsh", "ssh"]);
       delete Bun.env.CLI_REMOTE_SSH;

@@ -105,11 +105,11 @@ export async function runDaemonCli(argv: string[]): Promise<number> {
     return 0;
   }
 
-  const { ask, door, serve, startDaemon, waitDaemon } = await import("./daemon");
+  const { ask, door, serve, startDaemon, waitDaemon, SHUTDOWN_MS } = await import("./daemon");
   const stopDaemon = async (): Promise<boolean> => {
     let pid: number | undefined;
     try { pid = (await ask<{ pid?: number }>({ stop: true })).pid; } catch { return false; }
-    for (let i = 0; pid && i < 80; i++) {
+    for (const deadline = Date.now() + SHUTDOWN_MS + 500; pid && Date.now() < deadline;) {
       try { process.kill(pid, 0); await Bun.sleep(25); } catch { break; }
     }
     return true;

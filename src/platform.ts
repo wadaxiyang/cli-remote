@@ -60,6 +60,7 @@ export function workspaceState(backend: "codex" | "cc" | "grok" | "dsh", host: s
     } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
   }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!lstatSync(dir).isDirectory()) throw new Error("invalid workspace state directory");
   // Only the directory is needed to rediscover this scope. Never trust it
   // without checking the UUID, current SSH target and canonical path again.
   const marker = join(dir, ".project");

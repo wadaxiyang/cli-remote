@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { channel, type Reattachment } from "../src/channel";
 
-async function mockAttach(handler: string, input = "", reattachment?: Reattachment) {
+async function mockAttach(handler: string, input = "", reattachment?: Reattachment, deadlineMs = 4000) {
   const command = `
     const send = msg => console.log(JSON.stringify(msg));
     const lines = console[Symbol.asyncIterator]();
@@ -20,7 +23,7 @@ async function mockAttach(handler: string, input = "", reattachment?: Reattachme
   });
   let output = "";
   child.stdout!.on("data", data => { output += data; });
-  const timer = setTimeout(() => child.kill("SIGTERM"), 4000);
+  const timer = setTimeout(() => child.kill("SIGTERM"), deadlineMs);
   try {
     const done = new Promise<number>((resolve, reject) => {
       child.once("exit", resolve);
@@ -89,3 +92,86 @@ test("resume waits for replay, never respawns, and retries only unacknowledged i
   `, "first\nsecond\n");
   expect(result).toEqual({ code: 0, output: "before\nduring\n" });
 }, 6000);
+
+test("an interrupted replay keeps the original instance, input cursor and exact output prefix", async () => {
+  const result = await mockAttach(`
+    if (!hello.attachKey) fail();
+    else if (hello.spawn) {
+      ok(0);
+      replayed(0);
+      const input = await next();
+      if (input.seq !== 1 || input.line !== "once") fail();
+      else {
+        // The input was accepted. Its acknowledgement never reached the worker.
+        send({ type: "out", seq: 1, line: "one" });
+      }
+    } else if (hello.out === 1) {
+      ok(1);
+      send({ type: "out", seq: 2, line: "two" });
+      // Drop the second link before replayed.
+    } else if (hello.out === 2) {
+      ok(1);
+      send({ type: "out", seq: 3, line: "three" });
+      replayed(3);
+      if (await Promise.race([next(), Bun.sleep(100)])) fail();
+      else exit(3);
+    } else fail();
+    process.exit(0);
+  `, "once\n");
+  expect(result).toEqual({ code: 0, output: "one\ntwo\nthree\n" });
+});
+
+test("invalid cursors and malformed daemon frames stop without releasing queued work", async () => {
+  for (const handler of [
+    "ok(1); replayed(0); exit(0);",
+    "ok(0); replayed(0); send(null); exit(0);",
+    "ok(0); replayed(0); send({type:'ack_in',seq:2}); exit(0);",
+    "ok(0); replayed(0); send({type:'ack_in',seq:1}); send({type:'ack_in',seq:0}); exit(0);",
+  ]) expect((await mockAttach(handler, "one\n")).code).toBe(1);
+});
+
+test("one output cursor cannot deliver extra lines or accept an invalid exit", async () => {
+  for (const handler of [
+    "send({type:'out',seq:1,line:'first\\nsecond'}); exit(1);",
+    "send({type:'exit',out:0,code:'0',signal:null});",
+    "send({type:'exit',out:0,code:0,signal:'SIGKILL'});",
+    "send({type:'stderr',text:{}}); exit(0);",
+  ]) expect(await mockAttach("ok(0); replayed(0);" + handler)).toEqual({ code: 1, output: "" });
+});
+
+test("a persistent stale attachment stops after four retries without taking over or replacing the session", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cr-attach-count-"));
+  const file = join(dir, "count");
+  const state: Reattachment = {};
+  try {
+    const result = await mockAttach(`
+      import { appendFileSync } from "node:fs";
+      if (hello.spawn && hello.out === 0) {
+        ok(0);
+        replayed(0);
+        const input = await next();
+        send({ type: "ack_in", seq: input.seq });
+        send({ type: "out", seq: 1, line: "confirmed" });
+      } else if (!hello.spawn && !hello.steal && hello.out === 1) {
+        appendFileSync(${JSON.stringify(file)}, "1");
+        send({type:"error",code:"busy",message:"Claude session is already attached"});
+      } else fail();
+      process.exit(0);
+    `, "once\n", state, 16000);
+    expect(result).toEqual({ code: 1, output: "confirmed\n" });
+    expect(readFileSync(file, "utf8")).toBe("11111");
+    expect(state.pending).toBeUndefined();
+    expect(state.missing).not.toBeTrue();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 18000);
+
+test("an initial conflict or a non-attachment busy response is final", async () => {
+  const busy = (message: string) => 'send({type:"error",code:"busy",message:' + JSON.stringify(message) + '}); process.exit(0);';
+  expect((await mockAttach(busy("Claude session is already attached"))).code).toBe(1);
+  for (const message of ["session stolen", "Claude launcher update in progress"]) {
+    const state: Reattachment = {};
+    expect((await mockAttach('if (hello.spawn) { ok(0); replayed(0); process.exit(0); } ' + busy(message), "", state)).code).toBe(1);
+    expect(state.pending).toBeUndefined();
+    expect(state.missing).not.toBeTrue();
+  }
+});

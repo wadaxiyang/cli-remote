@@ -1,5 +1,7 @@
+import { interruptWriter } from "../sqlite-holder";
+import { getEventListeners } from "node:events";
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +10,7 @@ import {
   glob as makeGlob,
   grep as makeGrep,
   hasRunningCommands,
+  killAll,
   notebookEdit as makeNotebookEdit,
   read as makeRead,
   type StashedResult,
@@ -17,13 +20,14 @@ import {
 } from "../../src/claude/tools";
 
 const dir = mkdtempSync(join(tmpdir(), "cli-remote-test-"));
-const ws = workspace(dir);
+const state = mkdtempSync(join(tmpdir(), "cli-remote-test-state-"));
+const ws = workspace(dir, state);
 const [bash, edit, glob, grep, notebookEdit, read, write] = [makeBash, makeEdit, makeGlob, makeGrep, makeNotebookEdit, makeRead, makeWrite].map((t) => t(ws));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterAll(() => { for (const path of [dir, state]) rmSync(path, { recursive: true, force: true }); });
 
 type Result = { content: { type: string; text?: string }[]; isError?: boolean };
-const call = async (t: { handler: (a: any, e: any) => Promise<unknown> }, input: object) => {
-  const r = (await t.handler(input, {})) as Result;
+const call = async (t: { handler: (a: any, e: any) => Promise<unknown> }, input: object, signal?: AbortSignal) => {
+  const r = (await t.handler(input, { signal })) as Result;
   return { text: r.content.map((c) => c.text ?? `[${c.type}]`).join(""), error: !!r.isError };
 };
 
@@ -86,6 +90,51 @@ describe("Edit", () => {
 });
 
 describe("Bash", () => {
+  test("failed launches leave no background files, descriptors or PowerShell scripts", () => {
+    const home = mkdtempSync(join(dir, "failed-"));
+    const run = Bun.spawnSync([process.execPath, "--no-env-file", "-e", `
+      import { bash, powershell, workspace } from "./src/claude/tools";
+      import { readdirSync } from "node:fs";
+      const ws = workspace(process.env.HOME + "/missing");
+      const fds = () => readdirSync("/proc/self/fd").length;
+      const before = fds();
+      let failures = 0;
+      for (const tool of [bash(ws), powershell(ws)]) {
+        for (const run_in_background of [false, true]) {
+          try { await tool.handler({ command: "pwd", run_in_background }, {}); }
+          catch { failures++; }
+        }
+      }
+      console.log(JSON.stringify({ failures, leaked: fds() - before,
+        files: readdirSync(process.env.TMPDIR).filter(n => n.startsWith("cli-remote-")).length }));
+    `], { cwd: join(import.meta.dir, "../.."), env: { PATH: process.env.PATH, HOME: home, TMPDIR: home } });
+    expect(run.exitCode).toBe(0);
+    expect(JSON.parse(run.stdout.toString())).toEqual({ failures: 4, leaked: 0, files: 0 });
+  });
+  test("two background launches in the same millisecond have separate output", async () => {
+    const real = Date.now;
+    const files = new Set<string>();
+    const time = real();
+    try {
+      Date.now = () => time;
+      for (const text of ["first", "second"]) {
+        const result = await call(bash, { command: "echo " + text, run_in_background: true });
+        files.add(result.text.match(/written to: (.+)\. Read that file/)![1]!);
+      }
+      Date.now = real;
+      for (let i = 0; i < 100 && hasRunningCommands(); i++) await Bun.sleep(10);
+      expect(files.size).toBe(2);
+      expect(await Promise.all([...files].map(path => Bun.file(path).text()))).toEqual(["first\n", "second\n"]);
+    } finally {
+      Date.now = real;
+      for (const file of files) rmSync(file, { force: true });
+    }
+  });
+  test("completed commands release their abort handlers before a later cancellation", async () => {
+    const { signal } = new AbortController();
+    for (let i = 0; i < 3; i++) await call(bash, { command: "true" }, signal);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  });
   test("merges stdout and stderr and reports exit codes", async () => {
     expect(await call(bash, { command: "echo out; echo err >&2" })).toEqual({ text: "out\nerr", error: false });
     expect(await call(bash, { command: "echo nope; exit 3" })).toEqual({ text: "Exit code 3\nnope", error: true });
@@ -110,12 +159,15 @@ describe("Bash", () => {
     process.kill(-pid, "SIGKILL");
     for (let i = 0; i < 100 && hasRunningCommands(); i++) await Bun.sleep(10);
     expect(hasRunningCommands()).toBeFalse();
+    rmSync(file, { force: true });
   });
   test("times out and does not wait for background children", async () => {
     const started = Date.now();
     expect((await call(bash, { command: "sleep 30", timeout: 1000 })).text).toContain("timed out");
-    expect((await call(bash, { command: "sleep 30 & echo started" })).text).toBe("started");
-    expect(Date.now() - started).toBeLessThan(5000);
+    try {
+      expect((await call(bash, { command: "sleep 30 & echo started" })).text).toBe("started");
+      expect(Date.now() - started).toBeLessThan(5000);
+    } finally { killAll(); }
   });
 });
 
@@ -172,7 +224,7 @@ describe("Notebooks", () => {
 
 describe("structured ToolStash outputs", () => {
   const stash: ToolStash = new Map();
-  const sWs = workspace(dir);
+  const sWs = workspace(dir, state);
   const sBash = makeBash(sWs, stash);
   const sEdit = makeEdit(sWs, stash);
   const sGlob = makeGlob(sWs, stash);
@@ -372,3 +424,151 @@ describe("structured ToolStash outputs", () => {
     });
   });
 });
+
+test("a reused PID cannot import an abandoned cwd or overwrite a previous shell's temp files", () => {
+  const home = mkdtempSync(join(dir, "abandoned-"));
+  const run = Bun.spawnSync([process.execPath, "--no-env-file", "-e", `
+    import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+    const home = process.env.HOME;
+    const abandoned = home + "/another-project";
+    mkdirSync(abandoned);
+    const pwd = home + "/cli-remote-pwd-" + process.pid + "-1";
+    const ps = home + "/cli-remote-ps-" + process.pid + "-1.ps1";
+    writeFileSync(pwd, abandoned);
+    writeFileSync(ps, "sentinel");
+    writeFileSync(home + "/pwsh", '#!/bin/sh\\nfor file do :; done\\nstat -c %a "$file"\\n', { mode: 0o700 });
+    const { bash, powershell, workspace } = await import("./src/claude/tools");
+    const ws = workspace(home);
+    const result = await bash(ws).handler({ command: 'exec stat -c %a "$__CLI_REMOTE_PWD"' }, {});
+    const script = await powershell(ws).handler({ command: "pwd" }, {});
+    console.log(JSON.stringify({ ownCwd: ws.cwd === home, old: [pwd, ps].map((f, i) => {
+      try { return readFileSync(f, "utf8") === (i ? "sentinel" : abandoned); } catch { return false; }
+    }), modes: [result, script].map(r => r.content[0]?.text) }));
+  `], { cwd: join(import.meta.dir, "../.."), env: { PATH: home + ":" + process.env.PATH, HOME: home, TMPDIR: home } });
+  expect(run.exitCode).toBe(0);
+  expect(JSON.parse(run.stdout.toString())).toEqual({ ownCwd: true, old: [true, true], modes: ["600", "600"] });
+});
+
+describe("file mutation after cancellation", () => {
+  for (const kind of ["write", "create", "edit", "notebook"] as const) {
+    test(kind + " cancelled during preparation cannot publish a file change", async () => {
+      const file = join(dir, "cancel-" + kind + (kind === "notebook" ? ".ipynb" : ".txt"));
+      const original = kind === "notebook" ? JSON.stringify({ cells: [{ id: "a", cell_type: "code", source: ["before"] }] }) : "before";
+      if (kind !== "create") await Bun.write(file, original);
+      const controller = new AbortController();
+      const stash: ToolStash = new Map();
+      const tool = (kind === "write" ? makeWrite : kind === "notebook" ? makeNotebookEdit : makeEdit)(ws, stash, () => controller.signal);
+      const input = kind === "notebook" ? { notebook_path: file, cell_id: "a", new_source: "after" } :
+        kind === "write" ? { file_path: file, content: "after" } :
+          { file_path: file, old_string: kind === "create" ? "" : "before", new_string: "after" };
+      // The handler has entered its asynchronous stat/read, but has not yet
+      // issued the write. A completed write would be unsafe to roll back.
+      const pending = tool.handler(input as any, { requestId: 7 } as any);
+      controller.abort();
+      const result = await pending.then(() => "completed", e => e?.name);
+      if (kind === "create") expect(await Bun.file(file).exists()).toBeFalse();
+      else expect(await Bun.file(file).text()).toBe(original);
+      expect(result).toBe("AbortError");
+      expect(stash.size).toBe(0);
+    });
+  }
+});
+
+test("concurrent create-only edits cannot both replace the same new file", async () => {
+  const file = join(dir, "simultaneous", "create-only.txt");
+  const writers = ["first", "second"];
+  const outcomes = await Promise.all(writers.map(new_string =>
+    call(edit, { file_path: file, old_string: "", new_string })));
+  expect(outcomes.filter(r => !r.error)).toHaveLength(1);
+  expect(outcomes.find(r => r.error)?.text).toContain("already exists");
+  expect(await Bun.file(file).text()).toBe(writers[outcomes.findIndex(r => !r.error)]);
+});
+
+test("concurrent exact edits cannot both report success for the same original content", async () => {
+  const file = join(dir, "concurrent-edits.txt");
+  await Bun.write(file, "original");
+  const writers = ["first", "second"];
+  const outcomes = await Promise.all(writers.map(new_string =>
+    call(edit, { file_path: file, old_string: "original", new_string })));
+  expect(outcomes.filter(r => !r.error)).toHaveLength(1);
+  expect(await Bun.file(file).text()).toBe(writers[outcomes.findIndex(r => !r.error)]);
+});
+
+test("editing waits only for the same project, honours cancellation and recovers after a writer dies", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-file-lock-"));
+  const store = join(root, "state"), file = join(root, "data");
+  const local = makeWrite(workspace(root, store));
+  try {
+    expect((await call(local, { file_path: file, content: "before" })).error).toBeFalse();
+    const locks = [...new Bun.Glob("cli-remote/file-locks/*.lock").scanSync({ cwd: store, absolute: true })];
+    expect(locks).toHaveLength(1);
+    await interruptWriter(root, locks[0]!, async () => {
+      const controller = new AbortController();
+      const waiting = call(local, { file_path: file, content: "cancelled" }, controller.signal);
+      const other = makeWrite(workspace(dir, store));
+      expect((await call(other, { file_path: "other", content: "unrelated" })).error).toBeFalse();
+      await Bun.sleep(25);
+      controller.abort();
+      await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+      expect(await Bun.file(file).text()).toBe("before");
+      const blocked = await call(local, { file_path: file, content: "timed out" });
+      expect(blocked.error).toBeTrue();
+      expect(blocked.text).toContain("File tools are busy");
+      expect(await Bun.file(file).text()).toBe("before");
+    });
+    const edit = makeEdit(workspace(root, store));
+    expect((await call(edit, { file_path: file, old_string: "before", new_string: "after" })).error).toBeFalse();
+    expect(await Bun.file(file).text()).toBe("after");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+if (process.platform === "linux") {
+  for (const run_in_background of [false, true]) {
+    test(`session shutdown reaps descendants after the shell exits (background=${run_in_background})`, async () => {
+      const other = Bun.spawn(["sleep", "10"], { detached: true, stdout: "ignore", stderr: "ignore" });
+      let output: string | undefined;
+      let pid: number | undefined;
+      let start: string | undefined;
+      function alive() {
+        if (!pid) return false;
+        try {
+          const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+          const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+          return fields[0] !== "Z" && fields[19] === start;
+        } catch { return false; }
+      }
+      try {
+        const r = await call(bash, { command: "sleep 8 & echo $$ $!", run_in_background });
+        let text = r.text;
+        if (run_in_background) {
+          output = text.match(/written to: (\S+)\./)![1]!;
+          for (let i = 0; i < 100 && !(text = await Bun.file(output).text()).trim(); i++) await Bun.sleep(10);
+        }
+        const [leader, child] = text.trim().split(" ").map(Number);
+        expect(child).toBeGreaterThan(1);
+        pid = child;
+        const stat = readFileSync("/proc/" + child + "/stat", "utf8");
+        const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        expect(Number(fields[2])).toBe(leader);
+        expect(Number(fields[3])).toBe(leader);
+        start = fields[19];
+        for (let i = 0; i < 100 && existsSync("/proc/" + leader); i++) await Bun.sleep(10);
+        expect(existsSync("/proc/" + leader)).toBeFalse();
+        expect(alive()).toBeTrue();
+        const running = hasRunningCommands();
+        killAll();
+        for (let i = 0; i < 100 && alive(); i++) await Bun.sleep(10);
+        expect(alive()).toBeFalse();
+        expect(running).toBeTrue();
+        expect(hasRunningCommands()).toBeFalse();
+        expect(other.exitCode).toBeNull();
+        expect(other.signalCode).toBeNull();
+      } finally {
+        if (pid && alive()) process.kill(pid, "SIGKILL");
+        other.kill();
+        await other.exited;
+        if (output) rmSync(output, { force: true });
+      }
+    });
+  }
+}

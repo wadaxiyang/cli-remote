@@ -187,8 +187,8 @@ async function main(args: string[]) {
       const target = await host(flag, true);
       const ssh = await import("./claude/ssh");
       if (arg === "--helper") {
-        const probe = ssh.daemonEnabled() ? await ssh.probeHost(target) : undefined;
-        if (ssh.useDaemon(probe)) process.exit(await ssh.daemonHelper(target, args, data => process.stdout.write(data)));
+        process.exitCode = await ssh.runHelper(target, args);
+        return;
       } else if (ssh.daemonExplicitlyRequested()) fail("--cli uses direct SSH and cannot be combined with required daemon mode");
       process.exit(await ssh.runRemote(target, args, process.cwd()));
     } else if (cc && arg === "--serve") mode = "serve";

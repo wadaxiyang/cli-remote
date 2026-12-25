@@ -8,10 +8,32 @@ export function checkSchema(dir: string) {
   const read = (name: string) => JSON.parse(readFileSync(join(dir, name + ".json"), "utf8"));
   const methods = new Set(read("ClientRequest").oneOf.flatMap((r: any) => r.properties?.method?.enum ?? []));
   for (const method of ["initialize", "environment/add", "environment/info", "account/read", "account/rateLimits/read",
-    "thread/list", "thread/start", "thread/resume", "turn/start"]) {
+    "thread/list", "thread/start", "thread/resume", "thread/unsubscribe", "turn/start"]) {
     if (!methods.has(method)) throw new Error("Codex missing RPC " + method);
   }
+  // The bridge must be able to bind an approval to its original thread
+  // and, for turn-scoped requests, retire it when that turn ends.
+  const server = read("ServerRequest");
+  const turn = ["threadId", "turnId"];
+  const scopes = {
+    "item/commandExecution/requestApproval": turn, "item/fileChange/requestApproval": turn,
+    "item/permissions/requestApproval": turn, "item/tool/requestUserInput": turn, "item/tool/call": turn,
+    "mcpServer/elicitation/request": ["threadId"],
+    applyPatchApproval: ["conversationId"], execCommandApproval: ["conversationId"],
+  };
+  for (const [method, keys] of Object.entries(scopes)) {
+    const request = server.oneOf.find((r: any) => r.properties?.method?.enum?.includes(method));
+    const ref = request?.properties?.params?.$ref?.split("/").at(-1);
+    const schema = server.definitions?.[ref];
+    for (const key of keys) {
+      if (!schema?.properties?.[key] || !schema.required?.includes(key))
+        throw new Error("Codex missing required scope " + method + "." + key);
+    }
+  }
   const fields = {
+    ServerRequestResolvedNotification: ["threadId", "requestId"],
+    TurnStartedNotification: ["threadId", "turn"], TurnCompletedNotification: ["threadId", "turn"],
+    ThreadUnsubscribeResponse: ["status"],
     ItemGuardianApprovalReviewStartedNotification: ["threadId", "turnId", "reviewId", "review"],
     ItemGuardianApprovalReviewCompletedNotification: ["threadId", "turnId", "reviewId", "review"],
     EnvironmentAddParams: ["environmentId", "execServerUrl", "authBearerToken"],

@@ -1,0 +1,152 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("soak reports require a complete, ordered run with every lane and resource sample", () => {
+  const sample = { daemonRss: 8192, daemonFds: 9, rss: 9120, fds: 13, children: 2, ssh: 0, orphans: 0,
+    zombies: 0, bytes: 10, files: 1, dbBytes: 0, temporary: 0, instances: 0, closing: 0, replay: 0 };
+  const totals = (n: number) => ({ completed: n, opened: n, cuts: n, recovered: n, executions: n });
+  const input = [
+    { event: "start", ms: 0, format: 2, utc: new Date(0).toISOString(), duration: 1, workers: 2, turns: 1, interval: 100, real: false },
+    { event: "baseline", ms: 1, ...totals(0), cycles: 0, ...sample },
+    { event: "recovered", ms: 900, index: 1, backend: "dsh", latency: 310, attempts: 1, completionMs: 400 },
+    { event: "recovered", ms: 1000, index: 0, backend: "grok", latency: 450, attempts: 2, completionMs: 520 },
+    { event: "active", ms: 1001, ...totals(2), cycles: 0, ...sample, instances: 2 },
+    { event: "idle", ms: 1120, ...totals(2), cycles: 1, ...sample },
+    { event: "done", ms: 1200, ...totals(2), cycles: 1, utc: new Date(1200).toISOString() },
+  ];
+  const root = mkdtempSync(join(tmpdir(), "cr-summary-"));
+  try {
+    const file = join(root, "input");
+    const run = (rows: object[]) => {
+      writeFileSync(file, rows.map(r => JSON.stringify(r)).join("\n"));
+      return Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "../scripts/reliability-report.ts"), file]);
+    };
+    const valid = run(input);
+    expect(valid.exitCode).toBe(0);
+    expect(JSON.parse(valid.stdout.toString())).toMatchObject({
+      transport: "fake SSH", cycles: 1, sessions: 2, recovered: 2, executions: 2,
+      latencyMs: { all: { p50: 310, p95: 450 }, dsh: { count: 1 }, grok: { count: 1 } },
+      idle: { daemonFds: { min: 9, max: 9 } },
+      hourly: [{ hour: 1, recovered: 2, p95Ms: 450, activeDaemonKiB: 8192, activeTreeKiB: 9120, idleDaemonKiB: 8192 }],
+    });
+    const replace = (index: number, fields: object) => input.map((r, i) => i === index ? { ...r, ...fields } : r);
+    // A process waiting for hours after a single short sample has not
+    // exercised the requested workload continuously.
+    const gap = replace(0, { duration: 7200 }).map((row, index) =>
+      index === 6 ? { ...row, ms: 7200000, utc: new Date(7200000).toISOString() } : row);
+    expect(run(gap).exitCode).toBe(1);
+    const suspended = gap.map((row, i) => i === 0 ? { ...row, duration: 3600 } : row);
+    expect(run(suspended).exitCode).toBe(1);
+    expect(JSON.parse(valid.stdout.toString())).toMatchObject({
+      sampling: { firstActiveMs: 1001, lastActiveMs: 1001, finishMs: 199, intervalsMs: { count: 0 } },
+    });
+    const bad = [input.slice(0, -1), input.filter((_, i) => i !== 3), replace(5, { ssh: 1 }),
+      replace(6, { executions: 1 }), replace(0, { duration: 2 }), replace(4, { daemonFds: undefined }),
+      replace(1, { instances: 1 }), replace(3, { backend: "dsh" }), replace(2, { index: 0 }),
+      replace(3, { ms: 500 }), replace(3, { attempts: 0 }), replace(4, { cycles: 1 }), replace(5, { replay: 1 }),
+      replace(0, { duration: "private-fixture-data" }), replace(6, { utc: "private-fixture-data" })];
+    const accepted: number[] = [];
+    for (const [index, rows] of bad.entries()) {
+      const result = run(rows);
+      if (!result.exitCode) accepted.push(index);
+      expect(result.stderr.toString()).not.toContain("private-fixture-data");
+    }
+    expect(accepted).toEqual([]);
+    expect(JSON.parse(valid.stdout.toString())).toMatchObject({ attempts: 3, completionMs: { p95: 520 } });
+    const native = replace(0, { native: true });
+    expect(run(native).exitCode).not.toBe(0);
+    const paired = native.map((r, i) => i === 2 ? { ...r, backend: "cc" } : i === 3 ? { ...r, backend: "codex" } : r);
+    expect(JSON.parse(run(paired).stdout.toString())).toMatchObject({
+      native: true, attemptsByBackend: { codex: 2, cc: 1 }, latencyMs: { codex: { count: 1 }, cc: { count: 1 } },
+    });
+    const disk = paired.map((r, i) => {
+      if (i === 0) return { ...r, format: 3 };
+      if (i === 1 || i === 4 || i === 5)
+        return { ...r, pluginBytes: 0, historyBytes: i, bunCacheBytes: 1, codexDbBytes: 2 };
+      return r;
+    });
+    expect(JSON.parse(run(disk).stdout.toString())).toMatchObject({
+      active: { historyBytes: { max: 4 } }, idle: { historyBytes: { last: 5 }, pluginBytes: { last: 0 } },
+    });
+    for (const fields of [{ pluginBytes: undefined }, { historyBytes: 100 }, { codexDbBytes: -2 }])
+      expect(run(disk.map((r, i) => i === 4 ? { ...r, ...fields } : r)).exitCode).toBe(1);
+    const window = disk.map((r, i) => {
+      if (i === 0) return { ...r, format: 4, spoolBytes: 12 };
+      if (i === 4) return { ...r, maxReplay: 12, replay: 20, baseSeq: 3, outSeq: 8 };
+      if (i === 1 || i === 5) return { ...r, maxReplay: 0, baseSeq: 0, outSeq: 0 };
+      return r;
+    });
+    expect(JSON.parse(run(window).stdout.toString()).replayWindow).toEqual({
+      capacityPerInstance: 12, maxPerInstance: 12, advancedSamples: 1, outputLines: 8, unavailableLines: 3,
+    });
+    for (const fields of [{ maxReplay: 13 }, { maxReplay: 9 }, { outSeq: undefined }, { baseSeq: 9 }, { outSeq: 25 }])
+      expect(run(window.map((r, i) => i === 4 ? { ...r, ...fields } : r)).exitCode).toBe(1);
+    expect(run(window.map((r, i) => i === 5 ? { ...r, baseSeq: 1, outSeq: 1 } : r)).exitCode).toBe(1);
+    const twice = (baseSeq: number, outSeq: number) => [
+      { ...window[0], turns: 2 }, ...window.slice(1, 5),
+      { ...window[2], ms: 1040 }, { ...window[3], ms: 1050 },
+      { ...window[4], ms: 1060, baseSeq, outSeq }, ...window.slice(5),
+    ].map((r, i) => i < 7 ? r : { ...r, completed: 4, cuts: 4, recovered: 4, executions: 4 });
+    expect(JSON.parse(run(twice(3, 9)).stdout.toString()).replayWindow).toMatchObject({
+      outputLines: 9, unavailableLines: 3, advancedSamples: 1,
+    });
+    expect(run(twice(2, 9)).exitCode).toBe(1);
+    expect(run(twice(3, 7)).exitCode).toBe(1);
+    const adapters = [
+      { event: "start", ms: 0, utc: new Date(0).toISOString(), rounds: 1, period: 0, real: true, dshReview: true },
+      ...["codex", "cc", "grok", "dsh"].map((backend, i) => ({ backend, event: "case", round: 1, ok: true,
+        ms: (i + 1) * 1000, checks: i + 1, elapsedMs: 1000, remaining: 0, maxRss: 1_000_000 })),
+      { event: "done", ms: 4000, utc: new Date(4000).toISOString(), rounds: 1, passed: 4 },
+    ];
+    expect(JSON.parse(run(adapters).stdout.toString())).toMatchObject({
+      transport: "OpenSSH loopback", nativeGrok: false, passed: 4, backends: { dsh: { checks: 4, elapsedMs: { p95: 1000 } } },
+    });
+    for (const fields of [{ ok: false }, { remaining: 1 }, { backend: "cc" }, { checks: 0 }, { maxRss: undefined }]) {
+      expect(run(adapters.map((r, i) => i === 1 ? { ...r, ...fields } : r)).exitCode).toBe(1);
+    }
+    expect(run(adapters.slice(0, -1)).exitCode).toBe(1);
+    const premature = [
+      { ...adapters[0], rounds: 2, period: 60 }, ...adapters.slice(1, 5),
+      ...adapters.slice(1, 5).map((r, i) => ({ ...r, ms: 5000 + 1000 * i, round: 2 })),
+      { ...adapters.at(-1), rounds: 2, passed: 8, ms: 64000, utc: new Date(64000).toISOString() },
+    ];
+    expect(run(premature).exitCode).toBe(1);
+    const paced = premature.map((r, i) => i > 4 && i < 9 ? { ...r, ms: r.ms! + 56000 } : r);
+    expect(run(paced).exitCode).toBe(0);
+    const nativeGrok = (value: unknown) => adapters.map((r, i) => i === 0 ? { ...r, nativeGrok: value } : r);
+    expect(JSON.parse(run(nativeGrok(true)).stdout.toString()).nativeGrok).toBeTrue();
+    expect(run(nativeGrok("yes")).exitCode).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("outage reports require a live return and a distinct naturally expired execution", () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-outage-report-"));
+  const rows = [
+    { event: "start", ms: 0, utc: new Date(0).toISOString(), real: true, lingerMs: 30000 },
+    { event: "live", ms: 16240, offlineMs: 15002, recoveryMs: 900 },
+    { event: "expired", ms: 32300, attempts: 12, historyMs: 350, executions: 1 },
+    { event: "done", ms: 33000, utc: new Date(33000).toISOString() },
+  ];
+  try {
+    const file = join(root, "log");
+    const run = (input: object[]) => {
+      writeFileSync(file, input.map(row => JSON.stringify(row)).join("\n"));
+      return Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "../scripts/reliability-report.ts"), file]);
+    };
+    const result = run(rows);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toMatchObject({
+      transport: "OpenSSH loopback", lingerMs: 30000, live: { offlineMs: 15002, recoveryMs: 900 },
+      expired: { attempts: 12, historyMs: 350, executions: 1 },
+    });
+    for (const [index, changes] of [[0, { lingerMs: 40000 }], [1, { offlineMs: 1000 }], [1, { recoveryMs: -1 }],
+      [2, { attempts: 1 }], [2, { event: "live" }], [2, { executions: 2 }], [2, { historyMs: "private" }]] as const) {
+      const rejected = run(rows.map((row, i) => i === index ? { ...row, ...changes } : row));
+      expect(rejected.exitCode).not.toBe(0);
+      expect(rejected.stderr.toString()).not.toContain("private");
+    }
+    expect(run(rows.filter((_, i) => i !== 1)).exitCode).not.toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

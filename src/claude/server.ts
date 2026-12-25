@@ -1,3 +1,4 @@
+import { shutdownChannels } from "../channel";
 import { printInstructionCheck } from "../instructions";
 import { category, logEvent } from "../logs";
 import acpPkg from "@agentclientprotocol/claude-agent-acp/package.json";
@@ -67,8 +68,12 @@ export async function serve(target: string) {
   for (const k of ["log", "info", "warn", "debug"] as const) console[k] = console.error;
   process.on("unhandledRejection", (reason) => console.error("cli-remote: unhandled rejection:", reason));
   const acp = serveAcp(undefined, { protocols: acpProtocolsFromEnv(Bun.env.CLAUDE_AGENT_ACP_PROTOCOL) });
+  let closing = false;
   const shutdown = async () => {
+    if (closing) return;
+    closing = true;
     await acp.dispose().catch((e: unknown) => console.error("cli-remote: cleanup failed:", e));
+    await shutdownChannels();
     process.exit(0);
   };
   acp.closed.then(shutdown);

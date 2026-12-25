@@ -5,7 +5,7 @@ import { bridge, type Remote } from "./bridge";
 type Config = { command?: string; args?: string[]; env?: Record<string, string>; url?: string; http_headers?: Record<string, string> };
 type Factory = (signal: AbortSignal) => { connect(transport: Http): Promise<void> };
 type Guard = (method: string, params: Record<string, unknown>) => Promise<boolean>;
-type Route = { create: Factory; secret: string; guard?: Guard };
+type Route = { create: Factory; secret: string; guard?: Guard; scope?: AbortSignal };
 type Session = { route: Route; transport: Http; controller: AbortController };
 
 // Codex ACP normalizes stdio and HTTP into config.mcp_servers. Keep the
@@ -34,6 +34,7 @@ export function mcpGateway(signal: AbortSignal) {
             return new Response(null, { status: 403 });
           }
         }
+        if (session.controller.signal.aborted) return new Response(null, { status: 404 });
         return session.transport.handleRequest(request);
       }
       if (request.method !== "POST") return new Response(null, { status: 405 });
@@ -47,16 +48,19 @@ export function mcpGateway(signal: AbortSignal) {
         if (message.method !== "initialize") return new Response(null, { status: 403 });
       }
       const controller = new AbortController();
+      const lifetime = AbortSignal.any([signal, controller.signal, ...(route.scope ? [route.scope] : [])]);
       const transport = new Http({
         sessionIdGenerator: randomUUID, enableJsonResponse: true,
-        onsessioninitialized(id) { sessions.set(id, { route, controller, transport }); },
+        onsessioninitialized(id) { if (!lifetime.aborted) sessions.set(id, { route, controller, transport }); },
         onsessionclosed(id) { sessions.delete(id); controller.abort(); },
       });
-      await route.create(controller.signal).connect(transport);
       try {
+        lifetime.throwIfAborted();
+        await route.create(lifetime).connect(transport);
+        lifetime.throwIfAborted();
         return await transport.handleRequest(request);
       } finally {
-        if (!transport.sessionId) {
+        if (!transport.sessionId || lifetime.aborted) {
           controller.abort();
           await transport.close();
         }
@@ -74,19 +78,30 @@ export function mcpGateway(signal: AbortSignal) {
     server.stop(true);
   }, { once: true });
 
-  function expose(remotePort: number, create: Factory, guard?: Guard) {
+  function expose(remotePort: number, create: Factory, guard?: Guard, scope?: AbortSignal) {
+    scope?.throwIfAborted();
     const path = "/" + randomUUID(), secret = randomBytes(32).toString("hex");
-    routes.set(path, { create, secret, guard });
+    const route = { create, secret, guard, scope };
+    routes.set(path, route);
+    scope?.addEventListener("abort", () => {
+      routes.delete(path);
+      for (const [id, session] of sessions) {
+        if (session.route !== route) continue;
+        sessions.delete(id);
+        session.controller.abort();
+        void session.transport.close();
+      }
+    }, { once: true });
     return { url: `http://127.0.0.1:${remotePort}${path}`, http_headers: { "x-cli-remote-token": secret } };
   }
 
-  function publish(servers: Record<string, Config>, remotePort: number) {
+  function publish(servers: Record<string, Config>, remotePort: number, scope?: AbortSignal) {
     return Object.fromEntries(Object.entries(servers).map(([name, spec]) => {
       let config: Remote;
       if (spec.command && !spec.url) config = { type: "stdio", command: spec.command, args: spec.args, env: spec.env };
       else if (spec.url && !spec.command && /^https?:\/\//.test(spec.url)) config = { type: "http", url: spec.url, headers: spec.http_headers };
       else throw new Error("unsupported MCP transport");
-      return [name, expose(remotePort, signal => bridge(name, config, process.cwd(), signal).instance)];
+      return [name, expose(remotePort, signal => bridge(name, config, process.cwd(), signal).instance, undefined, scope)];
     }));
   }
   return { port: server.port!, publish, expose,

@@ -32,6 +32,7 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
   rpc: Writable, signal: AbortSignal, control: (packet: Extract<Packet, { type: "ready" | "open" | "unavailable" | "retry" }>) => void,
   fail: (error: Error) => void) {
   const sockets = new Map<number, Socket>();
+  const closing = new Set<Socket>();
   const blocked = new Set<Writable>();
   const incoming = Buffer.from(role === "center" ? "worker" : "center");
 
@@ -53,6 +54,7 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
     sockets.set(id, socket);
     forward(id, socket);
     socket.on("error", () => socket.destroy()).once("close", () => {
+      closing.delete(socket);
       if (sockets.delete(id)) send({ type: "close", id });
     });
   }
@@ -76,8 +78,14 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
           dest.once("drain", resume).once("close", resume);
         }
       } else if (msg.type === "close") {
-        sockets.get(msg.id)?.end();
-        sockets.delete(msg.id);
+        const socket = sockets.get(msg.id);
+        if (socket) {
+          // The remote socket is already closed. Flush queued bytes, then
+          // release both halves even if the local service never sends FIN.
+          sockets.delete(msg.id);
+          closing.add(socket);
+          socket.end(() => socket.destroy());
+        }
       } else control(msg);
     } catch { fail(new Error("invalid relay packet")); }
   }, fail, 256 * 1024);
@@ -86,6 +94,8 @@ function link(input: Readable, output: Writable, key: Buffer, role: "center" | "
   signal.addEventListener("abort", () => {
     parser.stop();
     for (const socket of sockets.values()) socket.destroy();
+    for (const socket of closing) socket.destroy();
+    closing.clear();
     sockets.clear();
   }, { once: true });
   return { send, bind, forward };

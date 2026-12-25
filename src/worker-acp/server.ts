@@ -16,7 +16,7 @@ import {
 import { hasRunningCommands, killAll, localTools } from "../claude/tools";
 import { bridge } from "../mcp/bridge";
 import { mcpGateway } from "../mcp/gateway";
-import type { Reattachment } from "../channel";
+import { replayBarrier, type Reattachment } from "../channel";
 import { connectRelay } from "../relay";
 import { checkVersion, parseVersion } from "../compatibility";
 import { summaries } from "../history";
@@ -68,6 +68,13 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
   const sessions = new Sessions(backend, host, cwd);
   const directory = ".cli-remote/" + backend + "/" + basename(sessions.dir);
   const live = new Map<string, Session>();
+  // Another ACP client can resume this exact session and change its mode
+  // while the first client is waiting for the model or for human approval.
+  // Never adopt a different permission level implicitly in either direction.
+  function permissionsMatch(s: Session) {
+    try { return sessions.owns(s.id) && (sessions.metadata(s.id).mode ?? "auto") === s.mode; }
+    catch { return false; }
+  }
   let client: AgentConnection | undefined;
   function stop(error?: Error) {
     if (signal.aborted) return;
@@ -125,7 +132,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       const { op, id, turn, title, input } = body as Record<string, unknown>;
       if (op === "ready") { reviewerReady = true; return {}; }
       const s = typeof id === "string" && live.get(id);
-      if (!s || !s.active || s.mode !== "auto" || !reviewerReady) return {};
+      if (!s || !s.active || s.mode !== "auto" || !reviewerReady || !permissionsMatch(s)) return {};
       if (op === "mode") return { turn: s.turnId };
       if (turn !== s.turnId || (op !== "ask" && op !== "allow") ||
           typeof title !== "string" || !/^worker(?:_[a-zA-Z0-9-]+)?__/.test(title)) return {};
@@ -154,7 +161,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       }, { cancellationSignal: session.turn?.signal, stopWaitingOnCancel: true }).catch(() => cancelled)
         .finally(() => { pendingApprovals--; });
       const outcome = answer.outcome;
-      if (session.active && outcome.outcome === "selected" &&
+      if (session.active && outcome.outcome === "selected" && permissionsMatch(session) &&
           options.some(o => o.optionId === outcome.optionId && o.kind === "allow_once")) return answer;
       return cancelled;
     }
@@ -178,7 +185,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       const remote = new ClientApp();
       remote.onRequest("session/request_permission", async ({ params }) => {
         const s = live.get(params.sessionId);
-        if (!s?.active || s.agent !== agent) return cancelled;
+        if (!s?.active || s.agent !== agent || !permissionsMatch(s)) return cancelled;
         const title = params.toolCall.title?.replace(/^mcp__/, "") ?? "";
         const raw = params.toolCall.rawInput as { tool_input?: unknown; tool_name?: string } | undefined;
         const input = raw?.tool_input ?? raw;
@@ -288,20 +295,33 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       primaryInUse = true;
       return primary;
     }
-    const restoring = new Map<string, Promise<void>>();
-    async function current(id: string) {
+    type Restore = ReturnType<typeof replayBarrier> & { error?: unknown };
+    const restoring = new Map<string, Restore>();
+    async function current(id: string, signal?: AbortSignal) {
       const session = live.get(id);
       if (!session?.ready) return invalid(unknown);
-      while (session.attachment.pending) await session.attachment.pending.promise;
+      while (session.attachment.pending) {
+        await session.attachment.pending.wait(signal);
+        signal?.throwIfAborted();
+      }
+      if (!permissionsMatch(session)) return invalid(unknown);
       if (!session.attachment.missing) return session;
       if (session.turn || session.switching) return invalid(name + " request interrupted. Input was not resent.");
       if (!restoring.has(id)) {
-        const restore = open(session.request, id, false, session).then(() => {});
-        restoring.set(id, restore.finally(() => restoring.delete(id)));
+        // The load belongs to this session. Cancelling the prompt must
+        // unlink only its waiter, leaving one restore for subsequent callers.
+        const load: Restore = replayBarrier();
+        restoring.set(id, load);
+        void open(session.request, id, false, session)
+          .catch(error => { load.error = error; })
+          .finally(() => { restoring.delete(id); load.resolve(); });
       }
-      await restoring.get(id);
+      const load = restoring.get(id)!;
+      await load.wait(signal);
+      signal?.throwIfAborted();
+      if (load.error) throw load.error;
       const restored = live.get(id);
-      if (!restored?.ready || restored.attachment.missing) return invalid(unknown);
+      if (!restored?.ready || restored.attachment.missing || !permissionsMatch(restored)) return invalid(unknown);
       return restored;
     }
     async function open(p: NewSessionRequest, restore?: string, replay = false, previous?: Session) {
@@ -312,6 +332,9 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       };
       verify();
       const listed = Promise.withResolvers<void>();
+      // A failed open may already have initialized worker MCPs. Revoke only
+      // those routes, since other DSH sessions share the primary relay.
+      const routes = new AbortController();
       let session: Session | undefined, peer: Peer | undefined;
       const names = new Set<string>();
       function expose(peer: Peer, name: string, spec?: McpServer): McpServer {
@@ -322,7 +345,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
           async (method, args) => {
             if (method === "tools/list" && !spec) listed.resolve();
             if (method !== "tools/call") return true;
-            if (!session?.active || !session.ready || typeof args.name !== "string") return false;
+            if (!session?.active || !session.ready || typeof args.name !== "string" || !permissionsMatch(session)) return false;
             const title = name + "__" + args.name;
             const index = session.approved.findIndex(a => a.title === title && isDeepStrictEqual(a.input, args.arguments));
             if (index >= 0) {
@@ -333,7 +356,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
             if (automatic(session.mode, cwd, title, args.arguments, reviewer)) return true;
             if (!permitsTeamTool(title, args.arguments)) return false;
             return ask(session, title, args.arguments);
-          });
+          }, routes.signal);
         return { type: "http", name, url: route.url,
           headers: Object.entries(route.http_headers).map(([name, value]) => ({ name, value })) };
       }
@@ -344,9 +367,10 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         let mode = initial;
         if (restore) {
           verify();
-          const saved = sessions.metadata(restore)?.mode;
+          const saved = sessions.metadata(restore).mode;
+          if (saved !== undefined && !workerModes.includes(saved)) return invalid(unknown);
           if (previous && saved && saved !== previous.mode) return invalid(unknown);
-          mode = previous?.mode ?? (saved && workerModes.includes(saved) ? saved : "auto");
+          mode = previous?.mode ?? saved ?? "auto";
           session = new Session(restore, agent, mode, p, attachment);
           // The original client already has the transcript. Keep the old
           // binding until load finishes so Grok replay cannot reach it.
@@ -381,10 +405,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         if (dsh && restore && replay) {
           for await (const update of sessions.history(id)) await client?.client.notify("session/update", { sessionId: id, update });
         }
-        if (!doctor && !restore) {
-          sessions.record(id, { created: new Date().toISOString() });
-          sessions.saveMetadata(id, { mode });
-        }
+        if (!doctor && !restore) sessions.create(id, mode);
         live.set(id, session);
         session.ready = true;
         if (!doctor) {
@@ -393,6 +414,7 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
         }
         return { sessionId: id, configOptions };
       } catch (error) {
+        routes.abort();
         if (peer?.secondary) peer.controller.abort();
         if (restore && session && live.get(restore) === session) live.delete(restore);
         if (error instanceof RequestError && error.code === -32602) throw new RequestError(-32602, unknown);
@@ -479,7 +501,11 @@ export async function serve(backend: "grok" | "dsh", host: string, doctor: boole
       const turn = new AbortController();
       waiting.set(id, turn);
       let s: Session;
-      try { s = await current(id); }
+      try { s = await current(id, turn.signal); }
+      catch (error) {
+        if (turn.signal.aborted) return { stopReason: "cancelled" };
+        throw error;
+      }
       finally { waiting.delete(id); }
       if (turn.signal.aborted) return { stopReason: "cancelled" };
       if (s.switching) return invalid("permission change pending");

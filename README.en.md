@@ -234,7 +234,7 @@ install -Dm755 dist/cli-remote "$HOME/.local/bin/cli-remote"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Linux x64 has been tested natively. ARM64 has been cross-compiled and awaits native testing. See [AGENTS.md](AGENTS.md) for development and test instructions.
+Linux x64 has been tested natively. ARM64 has been cross-compiled and awaits native testing. See [AGENTS.md](AGENTS.md) for development and test instructions. The [reliability report (Chinese)](docs/reliability-report.md) covers fault injection, long runs and validation of each backend.
 
 ## Architecture and upstreams
 

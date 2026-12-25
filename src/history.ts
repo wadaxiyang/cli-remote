@@ -1,4 +1,4 @@
-import { existsSync, closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, closeSync, constants, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { backends, type Backend } from "./backends";
 import { knownCenter } from "./machine";
@@ -30,7 +30,56 @@ function firstTitle(path: string, backend: Backend) {
   } finally { closeSync(fd); }
 }
 
+// Missing metadata is normal for pre-index sessions. A redirected or corrupt
+// permission record must not silently select a different session's settings.
+function readMetadata(dir: string, id: string) {
+  const folder = join(dir, "meta"), file = join(folder, id + ".json");
+  const meta = lstatSync(folder, { throwIfNoEntry: false });
+  if (!meta) return {};
+  if (!meta.isDirectory()) throw new Error("invalid session metadata directory");
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return {};
+  if (!info.isFile() || info.nlink !== 1) throw new Error("invalid session metadata file");
+  try {
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    if (data && typeof data === "object" && !Array.isArray(data)) return data;
+  } catch { /* Do not expose the contents of a damaged record. */ }
+  throw new Error("invalid session metadata");
+}
+
+// New Grok/DSH transcripts pair their first row with the permission file.
+// Only genuine pre-index records can lack settings and use legacy defaults.
+export function sessionMetadata(dir: string, id: string, workerAcp = true) {
+  const data = readMetadata(dir, id);
+  if (!workerAcp) return data;
+  const fd = openSync(join(dir, id + ".jsonl"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    // The creation marker is a small JSON object. Never read the transcript
+    // body into an error or treat a torn marker as a legacy session.
+    const buf = Buffer.alloc(512);
+    const line = buf.toString("utf8", 0, readSync(fd, buf, 0, buf.length, 0)).split("\n", 1)[0]!;
+    const first = JSON.parse(line);
+    let binding = first?.permissionId;
+    if (binding === undefined) {
+      // A legacy transcript is append-only. Its first saved permission
+      // selection gets a separate marker next to it, outside the index.
+      const file = join(dir, id + ".permission");
+      const info = lstatSync(file, { throwIfNoEntry: false });
+      if (info) {
+        if (!info.isFile() || info.nlink !== 1 || info.size !== 36) throw new Error();
+        binding = readFileSync(file, "utf8");
+      }
+    }
+    if (typeof first?.created === "string" && Number.isFinite(Date.parse(first.created)) &&
+        binding === data.permissionId && (binding === undefined ||
+        (typeof binding === "string" && binding.length === 36 && typeof data.mode === "string"))) return data;
+  } catch { /* Report only the failed binding. */ }
+  finally { closeSync(fd); }
+  throw new Error("invalid session permission record");
+}
+
 export function summaries(backend: Backend, dir: string, cwd: string): Summary[] {
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
   const rows = new Map<string, Summary>();
   const glob = new Bun.Glob(backend === "cc" ? "projects/*/*.jsonl" : "*.jsonl");
   for (const file of glob.scanSync({ cwd: dir, absolute: true, followSymlinks: false })) {
@@ -38,11 +87,11 @@ export function summaries(backend: Backend, dir: string, cwd: string): Summary[]
     if (!(backend === "cc" ? /^[a-f0-9-]{36}$/i : /^[\w-]+$/).test(sessionId)) continue;
     try {
       const stat = lstatSync(file);
-      if (!stat.isFile() || !stat.size || !realpathSync(file).startsWith(realpathSync(dir) + "/")) continue;
+      if (!stat.isFile() || stat.nlink !== 1 || !stat.size || !realpathSync(file).startsWith(realpathSync(dir) + "/")) continue;
       let title: string | undefined;
       if (backend === "cc" || backend === "codex") title = firstTitle(file, backend);
       else {
-        try { title = shortTitle(JSON.parse(readFileSync(join(dir, "meta", sessionId + ".json"), "utf8")).title); }
+        try { title = shortTitle(sessionMetadata(dir, sessionId).title); }
         catch { /* pre-index session */ }
       }
       const updatedAt = stat.mtime.toISOString();

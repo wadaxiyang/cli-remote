@@ -1,45 +1,18 @@
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-// Only the isolated harness may direct OAuth and model requests to this server.
-export function nativeFixture(root: string) {
-  const interfaces = readFileSync("/proc/net/dev", "utf8").split("\n").slice(2)
-    .filter(Boolean).map(line => line.split(":")[0].trim());
-  const cert = readFileSync(join(root, "certs/ca-certificates.crt"));
-  if (process.getuid!() === 0 || interfaces.join(",") !== "lo" ||
-      !cert.equals(readFileSync("/etc/ssl/certs/ca-certificates.crt")) ||
-      !readFileSync(join(root, "hosts")).equals(readFileSync("/etc/hosts"))) {
-    throw new Error("Run scripts/test-claude-native.sh in an isolated test environment");
-  }
-
-  const refresh = "fixture-" + crypto.randomUUID();
-  const token = "fixture-" + crypto.randomUUID();
-  const scopes = ["user:inference", "user:profile", "user:sessions:claude_code", "user:mcp_servers", "user:file_upload"];
+// Used with both the ordinary local Messages fixture and isolated OAuth.
+export function parallelWorkers() {
   const prompts = [crypto.randomUUID(), crypto.randomUUID()];
   const replies = [crypto.randomUUID(), crypto.randomUUID()];
   const cancelPrompt = crypto.randomUUID();
   let cancel: (() => void) | undefined;
   const pending = new Set<number>();
   const barrier = Promise.withResolvers<void>();
-  let authorized = 0, unexpected = 0, rotations = 0, resumed = false;
-  let credentials = "";
+  let unexpected = 0, resumed = false;
   return {
-    listener: { port: 443, tls: { key: readFileSync(join(root, "key")), cert } },
     prompts, replies, cancelPrompt,
     cancelWhenReceived(action: () => void) { cancel = action; },
-    async exchange(req: Request) {
-      if (++rotations !== 1 || !(await req.text()).includes(refresh)) {
-        unexpected++;
-        return Response.json({ error: "invalid_grant" }, { status: 400 });
-      }
-      return Response.json({ access_token: token, refresh_token: token, expires_in: 3600,
-        token_type: "Bearer", scope: scopes.join(" ") });
-    },
-    expire() {
-      const data = JSON.parse(readFileSync(credentials, "utf8"));
-      data.claudeAiOauth.expiresAt = Date.now() - 900000;
-      writeFileSync(credentials, JSON.stringify(data), { mode: 0o600 });
-    },
     async parallel(messages: unknown[]) {
       const history = JSON.stringify(messages);
       if (cancel && history.includes(cancelPrompt)) {
@@ -66,6 +39,45 @@ export function nativeFixture(root: string) {
       if (pending.size !== 2) unexpected++;
       return replies[i];
     },
+    check() {
+      if (unexpected || !resumed || pending.size !== 2) throw new Error("Missing concurrent or restored project context");
+    },
+  };
+}
+
+// Only the isolated harness may direct OAuth and model requests to this server.
+export function nativeFixture(root: string) {
+  const interfaces = readFileSync("/proc/net/dev", "utf8").split("\n").slice(2)
+    .filter(Boolean).map(line => line.split(":")[0].trim());
+  const cert = readFileSync(join(root, "certs/ca-certificates.crt"));
+  if (process.getuid!() === 0 || interfaces.join(",") !== "lo" ||
+      !cert.equals(readFileSync("/etc/ssl/certs/ca-certificates.crt")) ||
+      !readFileSync(join(root, "hosts")).equals(readFileSync("/etc/hosts"))) {
+    throw new Error("Run scripts/test-claude-native.sh in an isolated test environment");
+  }
+
+  const refresh = "fixture-" + crypto.randomUUID();
+  const token = "fixture-" + crypto.randomUUID();
+  const scopes = ["user:inference", "user:profile", "user:sessions:claude_code", "user:mcp_servers", "user:file_upload"];
+  const workers = parallelWorkers();
+  let authorized = 0, unexpected = 0, rotations = 0;
+  let credentials = "";
+  return {
+    listener: { port: 443, tls: { key: readFileSync(join(root, "key")), cert } },
+    ...workers,
+    async exchange(req: Request) {
+      if (++rotations !== 1 || !(await req.text()).includes(refresh)) {
+        unexpected++;
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      }
+      return Response.json({ access_token: token, refresh_token: token, expires_in: 3600,
+        token_type: "Bearer", scope: scopes.join(" ") });
+    },
+    expire() {
+      const data = JSON.parse(readFileSync(credentials, "utf8"));
+      data.claudeAiOauth.expiresAt = Date.now() - 900000;
+      writeFileSync(credentials, JSON.stringify(data), { mode: 0o600 });
+    },
     inspect(req: Request) {
       if (req.headers.get("authorization") === "Bearer " + token) authorized++;
       else unexpected++;
@@ -75,8 +87,8 @@ export function nativeFixture(root: string) {
       if (rotations !== 1 || JSON.parse(readFileSync(credentials, "utf8")).claudeAiOauth.accessToken !== token) {
         throw new Error("Expected one persistent simulated OAuth refresh");
       }
-      if (!resumed || pending.size !== 2) throw new Error("Missing concurrent or restored project context");
-      console.log("Simulated model requests", authorized, "refreshes", rotations, "parallel workers", pending.size, "resume verified");
+      workers.check();
+      console.log("Simulated model requests", authorized, "refreshes", rotations, "parallel workers", workers.prompts.length, "resume verified");
     },
     install(host: string, cli: string, lite: string, version: string) {
       const launcher = join(host, ".local/bin/test-launcher");

@@ -23,7 +23,10 @@ export function splitArgs(input: string): string[] {
   return args;
 }
 
-const KEEPALIVE = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
+// On a silent link OpenSSH can take four intervals to exit. Leave time
+// for a fresh handshake and replay within a 60 s MCP call. All users of a
+// shared master need the same default. Explicit SSH options still come first.
+const KEEPALIVE = ["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"];
 const SSH_VALUE_OPTS = new Set("BbcDEeFIiJLlmOopQRSWw");
 const muxFlags = () => ["-o", "ControlMaster=auto", "-o", `ControlPath=/tmp/cli-remote-${userInfo().uid}-%C`, "-o", "ControlPersist=10m"];
 

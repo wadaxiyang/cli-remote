@@ -1,14 +1,15 @@
 // Based on cc-remote/test/e2e/acp-parity.ts (MIT). Use the real SDK binary
 // with an isolated home and a loopback-only Anthropic Messages fixture.
+import { faultTransport, until } from "./transport";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseVersion } from "../../src/compatibility";
 import { connect } from "node:net";
 import { ask } from "../../src/daemon";
 import { encodeMsg, PROTOCOL, quote, readLine } from "../../src/wire";
-import { nativeFixture } from "./claude-native";
+import { nativeFixture, parallelWorkers } from "./claude-native";
 import { linuxFixture } from "../claude/linux-fixture";
 import { historyFixture } from "./history";
 import { loopback } from "./loopback";
@@ -20,13 +21,15 @@ for (const mode of ["direct SSH", "cli-remoted", "linux runtime"]) test(`Claude 
   const shared = mode !== "direct SSH";
   const nativeRoot = process.env.CLI_REMOTE_TEST_CC_NATIVE;
   const native = mode === "linux runtime" && nativeRoot ? nativeFixture(nativeRoot) : undefined;
+  const workers = native ?? (mode === "linux runtime" ? parallelWorkers() : undefined);
   const cli = process.env.CLI_REMOTE_TEST_CLAUDE_BIN || require.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`);
   const dir = mkdtempSync(join(tmpdir(), "cli-remote-cc-test-"));
   const home = join(dir, "worker"), work = join(dir, "project with spaces"), host = join(dir, "center");
   const target = "cc-" + crypto.randomUUID();
   let daemon: Awaited<ReturnType<typeof loopback>> | undefined;
   const ssh = join(dir, "ssh-test");
-  const marker = crypto.randomUUID(), transport = join(dir, "transport.pid"), offline = join(dir, "offline");
+  const marker = crypto.randomUUID(), offline = join(dir, "offline");
+  let transport: ReturnType<typeof faultTransport>;
   let workerShell = false;
   let calls = 0, messages = 0;
   const recovery: string[] = [];
@@ -62,7 +65,7 @@ for (const mode of ["direct SSH", "cli-remoted", "linux runtime"]) test(`Claude 
         const history = JSON.stringify(body.messages.slice(0, -1));
         return stream(body.model, undefined, history.includes("write worker.txt") ? "continued" : "lost history");
       }
-      const reply = await native?.parallel(body.messages);
+      const reply = await workers?.parallel(body.messages);
       if (reply) return stream(body.model, undefined, reply);
       const system = JSON.stringify(body.system ?? "");
       prompts.push(system.match(/PASEO_(NEW|LOAD)/g) ?? []);
@@ -71,11 +74,7 @@ for (const mode of ["direct SSH", "cli-remoted", "linux runtime"]) test(`Claude 
         .map(rule => system.split(rule).length - 1));
       if (++calls === 1 && mode === "linux runtime") {
         // Drop SSH after the first prompt, before returning a tool request.
-        const active = readFileSync(transport, "utf8").trim().split("\n").map(Number).filter(pid => {
-          try { return pid > 1 && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("attach"); }
-          catch { return false; }
-        });
-        if (active.length === 1) process.kill(active[0]!, "SIGTERM");
+        await transport.cut();
         await Bun.sleep(250);
       }
       if (calls === 2) return stream(body.model, {
@@ -107,7 +106,17 @@ exec env -i HOME="$PWD" PATH="$PATH" SHELL=/bin/bash sh -c "$3"
     expect(expected).toBeTruthy();
     const external = native ? native.install(host, cli, binary!, expected!) :
       mode === "linux runtime" ? linuxFixture(host, join(dir, "runtime"), expected!) : undefined;
-    if (!native) writeFileSync(join(host, ".local/bin/claude"), `#!/bin/sh
+    const launcher = process.env.CLI_REMOTE_TEST_CC_LAUNCHER;
+    if (external && !native && launcher) {
+      // Run the real unprivileged launcher against the loopback Messages
+      // fixture. The disposable wrapper is the only file removed below.
+      symlinkSync(realpathSync(cli), join(host, ".local/bin/claude"));
+      writeFileSync(external.launcher, `#!/bin/sh
+export ANTHROPIC_BASE_URL=http://127.0.0.1:${server.port}
+export ANTHROPIC_API_KEY=mock CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
+exec ${quote(realpathSync(launcher))} "$@"
+`);
+    } else if (!native) writeFileSync(join(host, ".local/bin/claude"), `#!/bin/sh
 echo "$PPID" >> "$HOME/claude-parents"
 if [ -n "$SSH_CONNECTION$SSH_CLIENT$SSH_TTY$SSH_AUTH_SOCK" ]; then
   touch "$HOME/inherited-login"
@@ -123,13 +132,8 @@ exec ${quote(cli)} "$@"
       env.CLI_REMOTE_SSH = daemon.ssh + " -S none -o HostName=127.0.0.1";
     }
     if (shared) {
-      const wrapper = join(dir, "transport");
-      writeFileSync(wrapper, `#!/bin/sh
-test -f ${quote(offline)} && exit 255
-case "$*" in *"cli-remoted attach") echo $$ >> ${quote(transport)} ;; esac
-exec ${env.CLI_REMOTE_SSH} "$@"
-`, { mode: 0o700 });
-      env.CLI_REMOTE_SSH = wrapper;
+      transport = faultTransport(dir, env.CLI_REMOTE_SSH);
+      env.CLI_REMOTE_SSH = transport.wrapper;
     }
     if (!shared) {
       // Direct SSH bypasses the daemon, but still negotiates the center Lite release.
@@ -176,7 +180,15 @@ exec ${env.CLI_REMOTE_SSH} "$@"
     native?.expire();
     history?.empty();
     let sessionId: string;
-    const acp = client("cc", work, env, true, shared ? ["--mode", "acceptEdits"] : []);
+    let approvalCut = false;
+    const acp = client("cc", work, env, async () => {
+      if (shared && !external && !approvalCut) {
+        approvalCut = true;
+        await transport.whileOffline(() =>
+          until("Claude approval disconnect", () => connections(work, env)[0]?.state === "reconnecting"));
+      }
+      return true;
+    }, shared ? ["--mode", "acceptEdits"] : []);
     try {
       const init = await acp.call("initialize", { protocolVersion: 1, clientCapabilities: {} });
       expect(init.agentCapabilities?._meta?.cliRemoteSessionPolicy).toBe(shared ? 1 : undefined);
@@ -195,6 +207,10 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       expect(result.stopReason).toBe("end_turn");
       expect(connections(work, env)).toMatchObject([{ backend: "cc", state: "connected", transport: shared ? "daemon" : "ssh" }]);
       history?.check("cc", sessionId, 1);
+      if (shared && !external) {
+        expect(approvalCut).toBeTrue();
+        expect(connections(work, env)[0].reconnects).toBe(1);
+      }
       expect(calls).toBe(3);
       if (shared) expect(team[0]).toEqual([true, false]);
       else expect(prompts[0]).toEqual(["PASEO_NEW"]);
@@ -235,19 +251,19 @@ exec ${env.CLI_REMOTE_SSH} "$@"
           const next = await peer.call("session/new", { cwd: work, mcpServers: [] });
           const owner = (id: string) => readFileSync(join(host, ".cli-remote/cc-owners", id), "utf8");
           expect(owner(next.sessionId)).not.toBe(owner(sessionId));
-          if (native) {
+          if (workers) {
             const ids = [sessionId, next.sessionId];
             await Promise.all([acp, peer].map(async (worker, i) => {
               const turn = await worker.call("session/prompt", {
-                sessionId: ids[i], prompt: [{ type: "text", text: native.prompts[i] }],
+                sessionId: ids[i], prompt: [{ type: "text", text: workers.prompts[i] }],
               });
               expect(turn.stopReason).toBe("end_turn");
-              expect(worker.messages.join("")).toContain(native.replies[i]);
-              expect(worker.messages.join("")).not.toContain(native.replies[1-i]);
+              expect(worker.messages.join("")).toContain(workers.replies[i]);
+              expect(worker.messages.join("")).not.toContain(workers.replies[1-i]);
             }));
-            native.cancelWhenReceived(() => peer.send({ method: "session/cancel", params: { sessionId: next.sessionId } }));
+            workers.cancelWhenReceived(() => peer.send({ method: "session/cancel", params: { sessionId: next.sessionId } }));
             const cancelled = await peer.call("session/prompt", {
-              sessionId: next.sessionId, prompt: [{ type: "text", text: native.cancelPrompt }],
+              sessionId: next.sessionId, prompt: [{ type: "text", text: workers.cancelPrompt }],
             });
             expect(cancelled.stopReason).toBe("cancelled");
             expect(peer.messages.join("")).not.toContain("unexpected completion");
@@ -264,6 +280,15 @@ exec ${env.CLI_REMOTE_SSH} "$@"
         expect(calls).toBe(3);
       } finally { await competitor.close(); }
       if (shared && !external) {
+        // Never submit an offline prompt after the client has cancelled it.
+        await transport!.whileOffline(async () => {
+          await until("Claude offline", () => connections(work, env)[0]?.state === "reconnecting");
+          const held = acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "TEST_RECOVERY_HELD" }] });
+          acp.send({ method: "session/cancel", params: { sessionId } });
+          expect((await Promise.race([held, Bun.sleep(1200).then(() => ({ stopReason: "blocked" }))])).stopReason).toBe("cancelled");
+        });
+        await until("Claude back online", () => connections(work, env)[0]?.state === "connected");
+        expect(recovery).toEqual([]);
         // No explicit session/load. A missing local mirror must block resume
         // even if the center knows this UUID. Never create an empty session.
         const prompt = () => acp.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "TEST_RECOVERY_FIRST" }] });
@@ -305,6 +330,10 @@ exec ${env.CLI_REMOTE_SSH} "$@"
         await expect(other.call(method, { sessionId, cwd: home, mcpServers: [] })).rejects.toThrow(/unknown session|unsupported external Claude operation/);
       }
       await expect(other.call("session/new", { cwd: work, mcpServers: [] })).rejects.toThrow("wrong project");
+      // ACP v1 also accepts a legacy resume request via session/new.
+      await expect(other.call("session/new", { cwd: home, mcpServers: [],
+        _meta: { claudeCode: { options: { resume: sessionId } } } }))
+        .rejects.toThrow(/unknown session|unsupported external Claude operation/);
     } finally {
       await other.close();
     }
@@ -348,6 +377,11 @@ exec ${env.CLI_REMOTE_SSH} "$@"
         expect(resumed.messages).toEqual(["continued", "continued"]);
         history?.check("cc", sessionId, 4);
       }
+      if (!shared) {
+        const legacy = await resumed.call("session/new", { cwd: work, mcpServers: [],
+          _meta: { cliRemoteAppendPrompt: "PASEO_LOAD", claudeCode: { options: { resume: sessionId } } } });
+        expect(legacy.sessionId).toBe(sessionId);
+      }
       if (shared) await (await requestReload(host))();
     } finally {
       await resumed.close();
@@ -358,7 +392,7 @@ exec ${env.CLI_REMOTE_SSH} "$@"
       expect(transcripts[0]!.split("/")[1]).toMatch(/^[a-f0-9]{64}$/);
       expect(existsSync(join(host, ".claude/projects"))).toBeFalse();
       expect(existsSync(join(external.env, "inherited-login"))).toBeFalse();
-      native?.check();
+      workers!.check();
     } else if (shared) {
       const parents = readFileSync(join(host, "claude-parents"), "utf8").trim().split("\n");
       expect(parents.length).toBeGreaterThanOrEqual(3);

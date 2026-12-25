@@ -239,7 +239,7 @@ install -Dm755 dist/cli-remote "$HOME/.local/bin/cli-remote"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Linux x64 已通过运行测试，ARM64 已交叉编译，尚待原生验证。开发和测试步骤见 [AGENTS.md](AGENTS.md)。
+Linux x64 已通过运行测试，ARM64 已交叉编译，尚待原生验证。开发和测试步骤见 [AGENTS.md](AGENTS.md)。断线注入、长时间测试与四后端验证范围见[可靠性报告](docs/reliability-report.md)。
 
 ## 架构与上游
 

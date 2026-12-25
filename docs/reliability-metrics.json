@@ -1,0 +1,2367 @@
+{
+  "format": 1,
+  "baselineCommit": "49748c2e8b5261d549eea3625265d2baec41c523",
+  "runs": {
+    "isolation-outage": {
+      "sourceManifestSha256": "0760ca6f132ba8a79e876f11ac0f3982d5b36440f811eb38c16aa4c92c84629f",
+      "testManifestSha256": "0fce03607251daece029204645e42048d8cffaf8b37e21e3b6bfcea0d44102aa",
+      "inputSha256": "80040abcc978d70242bca198017fcb0edca1b8d02fab1f49eb38989e336cf9a6",
+      "transport": "OpenSSH loopback",
+      "started": "2026-12-25T03:40:47.691Z",
+      "finished": "2026-12-25T04:10:49.648Z",
+      "elapsedMs": 1801958,
+      "lingerMs": 1800000,
+      "live": {
+        "offlineMs": 900031,
+        "recoveryMs": 1580
+      },
+      "expired": {
+        "attempts": 608,
+        "historyMs": 371,
+        "executions": 1
+      }
+    },
+    "end-outage": {
+      "sourceManifestSha256": "e2d2b71414ada5ec4d6e09e530339e4b171ef8a27a3ffd85b42127715fe45158",
+      "testManifestSha256": "f03490cda90a6cdbaca63abf8126df7d9feeb9a3bb37c3abd44437142f119f73",
+      "inputSha256": "b94d15e5e7ee02016bec11893f150298c4ce79a57d946e2fcb680543eecabca7",
+      "transport": "OpenSSH loopback",
+      "started": "2026-12-25T04:11:15.354Z",
+      "finished": "2026-12-25T04:41:19.344Z",
+      "elapsedMs": 1803991,
+      "lingerMs": 1800000,
+      "live": {
+        "offlineMs": 900031,
+        "recoveryMs": 379
+      },
+      "expired": {
+        "attempts": 601,
+        "historyMs": 369,
+        "executions": 1
+      }
+    },
+    "nativepilot": {
+      "sourceManifestSha256": "e2d2b71414ada5ec4d6e09e530339e4b171ef8a27a3ffd85b42127715fe45158",
+      "testManifestSha256": "404a112c756cd7d51cef059716fd176add4a10e3d9151150258b50c0ba1f897f",
+      "inputSha256": "6fcd0c531e395e50d4c7892e8440c0f27a7be68317866675dd553614eb6fb021",
+      "transport": "OpenSSH loopback",
+      "started": "2026-12-25T04:21:41.000Z",
+      "finished": "2026-12-25T04:22:44.925Z",
+      "elapsedMs": 63925,
+      "rounds": 1,
+      "periodSeconds": 0,
+      "dshReview": true,
+      "nativeGrok": true,
+      "passed": 4,
+      "backends": {
+        "codex": {
+          "checks": 126,
+          "elapsedMs": {
+            "count": 1,
+            "min": 38144,
+            "p50": 38144,
+            "p95": 38144,
+            "p99": 38144,
+            "max": 38144
+          },
+          "maxRssBytes": {
+            "count": 1,
+            "min": 110288896,
+            "p50": 110288896,
+            "p95": 110288896,
+            "p99": 110288896,
+            "max": 110288896
+          }
+        },
+        "cc": {
+          "checks": 70,
+          "elapsedMs": {
+            "count": 1,
+            "min": 13013,
+            "p50": 13013,
+            "p95": 13013,
+            "p99": 13013,
+            "max": 13013
+          },
+          "maxRssBytes": {
+            "count": 1,
+            "min": 133103616,
+            "p50": 133103616,
+            "p95": 133103616,
+            "p99": 133103616,
+            "max": 133103616
+          }
+        },
+        "grok": {
+          "checks": 16,
+          "elapsedMs": {
+            "count": 1,
+            "min": 4544,
+            "p50": 4544,
+            "p95": 4544,
+            "p99": 4544,
+            "max": 4544
+          },
+          "maxRssBytes": {
+            "count": 1,
+            "min": 129646592,
+            "p50": 129646592,
+            "p95": 129646592,
+            "p99": 129646592,
+            "max": 129646592
+          }
+        },
+        "dsh": {
+          "checks": 21,
+          "elapsedMs": {
+            "count": 1,
+            "min": 8219,
+            "p50": 8219,
+            "p95": 8219,
+            "p99": 8219,
+            "max": 8219
+          },
+          "maxRssBytes": {
+            "count": 1,
+            "min": 125595648,
+            "p50": 125595648,
+            "p95": 125595648,
+            "p99": 125595648,
+            "max": 125595648
+          }
+        }
+      }
+    },
+    "limitedpilot": {
+      "sourceManifestSha256": "dd3ce46d023849636f5b674033f3dcefaa4539420e30d878f7a64a91cde89e4d",
+      "testManifestSha256": "9f6e2024153389b875bb3f156661db81e8a538b40a2e02e9056d8e84c1cf276e",
+      "inputSha256": "f2cb21d7eebc2198edb543e1bb7dbb4183c7aaeb0ec8b77c0d876c551b756c62",
+      "durationSeconds": 125,
+      "transport": "OpenSSH loopback",
+      "started": "2026-12-25T04:49:10.895Z",
+      "finished": "2026-12-25T04:51:16.829Z",
+      "elapsedMs": 125934,
+      "workers": 4,
+      "turns": 30,
+      "intervalMs": 1300,
+      "cycles": 2,
+      "sessions": 8,
+      "turnsPerWorker": 58,
+      "cuts": 232,
+      "recovered": 232,
+      "executions": 232,
+      "native": false,
+      "sampling": {
+        "firstActiveMs": 2194,
+        "lastActiveMs": 125873,
+        "finishMs": 61,
+        "intervalsMs": {
+          "count": 57,
+          "min": 1970,
+          "p50": 2155,
+          "p95": 2220,
+          "p99": 3274,
+          "max": 3274
+        }
+      },
+      "replayWindow": {
+        "capacityPerInstance": 32768,
+        "maxPerInstance": 32210,
+        "advancedSamples": 6,
+        "outputLines": 670,
+        "unavailableLines": 402
+      },
+      "attempts": 232,
+      "completionMs": {
+        "count": 232,
+        "min": 626,
+        "p50": 750,
+        "p95": 870,
+        "p99": 890,
+        "max": 909
+      },
+      "latencyMs": {
+        "all": {
+          "count": 232,
+          "min": 626,
+          "p50": 749,
+          "p95": 870,
+          "p99": 890,
+          "max": 909
+        },
+        "grok": {
+          "count": 116,
+          "min": 626,
+          "p50": 769,
+          "p95": 872,
+          "p99": 891,
+          "max": 909
+        },
+        "dsh": {
+          "count": 116,
+          "min": 626,
+          "p50": 747,
+          "p95": 869,
+          "p99": 872,
+          "max": 890
+        }
+      },
+      "attemptsByBackend": {
+        "grok": 116,
+        "dsh": 116
+      },
+      "baseline": {
+        "pluginBytes": 0,
+        "historyBytes": 0,
+        "bunCacheBytes": 1305287,
+        "codexDbBytes": 0,
+        "daemonRss": 64416,
+        "daemonFds": 10,
+        "rss": 72444,
+        "fds": 14,
+        "children": 2,
+        "ssh": 0,
+        "orphans": 0,
+        "zombies": 0,
+        "bytes": 1357625,
+        "files": 119,
+        "dbBytes": 49256,
+        "temporary": 0,
+        "instances": 0,
+        "closing": 0,
+        "replay": 0
+      },
+      "active": {
+        "pluginBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "historyBytes": {
+          "first": 1016,
+          "last": 18608,
+          "min": 1016,
+          "max": 18608
+        },
+        "bunCacheBytes": {
+          "first": 21828133,
+          "last": 21828133,
+          "min": 21828133,
+          "max": 21828133
+        },
+        "codexDbBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "daemonRss": {
+          "first": 66496,
+          "last": 69652,
+          "min": 66496,
+          "max": 71132
+        },
+        "daemonFds": {
+          "first": 29,
+          "last": 29,
+          "min": 29,
+          "max": 29
+        },
+        "rss": {
+          "first": 1393376,
+          "last": 1384328,
+          "min": 1358700,
+          "max": 1398632
+        },
+        "fds": {
+          "first": 321,
+          "last": 321,
+          "min": 321,
+          "max": 321
+        },
+        "children": {
+          "first": 34,
+          "last": 34,
+          "min": 34,
+          "max": 34
+        },
+        "ssh": {
+          "first": 4,
+          "last": 4,
+          "min": 4,
+          "max": 4
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 22401472,
+          "last": 26494810,
+          "min": 22401472,
+          "max": 26494810
+        },
+        "files": {
+          "first": 865,
+          "last": 885,
+          "min": 865,
+          "max": 885
+        },
+        "dbBytes": {
+          "first": 556016,
+          "last": 4570664,
+          "min": 556016,
+          "max": 4570664
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 4,
+          "last": 4,
+          "min": 4,
+          "max": 4
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 30280,
+          "last": 82629,
+          "min": 30280,
+          "max": 128422
+        }
+      },
+      "idle": {
+        "pluginBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "historyBytes": {
+          "first": 9600,
+          "last": 18608,
+          "min": 9600,
+          "max": 18608
+        },
+        "bunCacheBytes": {
+          "first": 21828133,
+          "last": 21828133,
+          "min": 21828133,
+          "max": 21828133
+        },
+        "codexDbBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "daemonRss": {
+          "first": 69972,
+          "last": 69812,
+          "min": 69812,
+          "max": 69972
+        },
+        "daemonFds": {
+          "first": 9,
+          "last": 9,
+          "min": 9,
+          "max": 9
+        },
+        "rss": {
+          "first": 78064,
+          "last": 77904,
+          "min": 77904,
+          "max": 78064
+        },
+        "fds": {
+          "first": 13,
+          "last": 13,
+          "min": 13,
+          "max": 13
+        },
+        "children": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "ssh": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 26441666,
+          "last": 26492952,
+          "min": 26441666,
+          "max": 26492952
+        },
+        "files": {
+          "first": 861,
+          "last": 881,
+          "min": 861,
+          "max": 881
+        },
+        "dbBytes": {
+          "first": 4562448,
+          "last": 4570664,
+          "min": 4562448,
+          "max": 4570664
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "hourly": [
+        {
+          "hour": 1,
+          "recovered": 232,
+          "p95Ms": 870,
+          "idleSamples": 2,
+          "activeDaemonKiB": 69856,
+          "activeTreeKiB": 1379664,
+          "idleDaemonKiB": 69812
+        }
+      ],
+      "activeDaemonMiBPerHour": {
+        "all": 90.161,
+        "secondHalf": -16.748
+      },
+      "activeTreeMiBPerHour": {
+        "all": -513.168,
+        "secondHalf": 1057.039
+      },
+      "idleDaemonMiBPerHour": {
+        "all": -9.434,
+        "secondHalf": -9.434
+      }
+    },
+    "legacyperiod": {
+      "sourceManifestSha256": "dd3ce46d023849636f5b674033f3dcefaa4539420e30d878f7a64a91cde89e4d",
+      "testManifestSha256": "9f6e2024153389b875bb3f156661db81e8a538b40a2e02e9056d8e84c1cf276e",
+      "inputSha256": "a5b6a759f1d765d63f8e0225ac8c7445b04e7af3ce0551fa863e41f1837601f4",
+      "transport": "OpenSSH loopback",
+      "started": "2026-12-25T04:51:20.499Z",
+      "finished": "2026-12-25T04:57:43.025Z",
+      "elapsedMs": 382526,
+      "rounds": 3,
+      "periodSeconds": 150,
+      "dshReview": true,
+      "nativeGrok": false,
+      "passed": 12,
+      "backends": {
+        "codex": {
+          "checks": 378,
+          "elapsedMs": {
+            "count": 3,
+            "min": 37490,
+            "p50": 37701,
+            "p95": 38410,
+            "p99": 38410,
+            "max": 38410
+          },
+          "maxRssBytes": {
+            "count": 3,
+            "min": 110678016,
+            "p50": 111165440,
+            "p95": 112603136,
+            "p99": 112603136,
+            "max": 112603136
+          }
+        },
+        "cc": {
+          "checks": 210,
+          "elapsedMs": {
+            "count": 3,
+            "min": 12683,
+            "p50": 12861,
+            "p95": 13546,
+            "p99": 13546,
+            "max": 13546
+          },
+          "maxRssBytes": {
+            "count": 3,
+            "min": 132882432,
+            "p50": 134057984,
+            "p95": 134201344,
+            "p99": 134201344,
+            "max": 134201344
+          }
+        },
+        "grok": {
+          "checks": 399,
+          "elapsedMs": {
+            "count": 3,
+            "min": 23814,
+            "p50": 25462,
+            "p95": 25816,
+            "p99": 25816,
+            "max": 25816
+          },
+          "maxRssBytes": {
+            "count": 3,
+            "min": 125800448,
+            "p50": 130482176,
+            "p95": 130674688,
+            "p99": 130674688,
+            "max": 130674688
+          }
+        },
+        "dsh": {
+          "checks": 63,
+          "elapsedMs": {
+            "count": 3,
+            "min": 8124,
+            "p50": 8127,
+            "p95": 8143,
+            "p99": 8143,
+            "max": 8143
+          },
+          "maxRssBytes": {
+            "count": 3,
+            "min": 122904576,
+            "p50": 126808064,
+            "p95": 131825664,
+            "p99": 131825664,
+            "max": 131825664
+          }
+        }
+      }
+    },
+    "dense2": {
+      "sourceManifestSha256": "dd3ce46d023849636f5b674033f3dcefaa4539420e30d878f7a64a91cde89e4d",
+      "testManifestSha256": "fbc3be3669d7e9be567acfe180e29aff62f15c7711ba88838b5dac08afc83997",
+      "inputSha256": "e033d48d20b0ba2f75d424019768594df6ba44e2fcc1a8ec82f003e525367abf",
+      "durationSeconds": 900,
+      "transport": "fake SSH",
+      "started": "2026-12-25T04:43:54.835Z",
+      "finished": "2026-12-25T04:58:55.405Z",
+      "elapsedMs": 900570,
+      "workers": 2,
+      "turns": 1000,
+      "intervalMs": 40,
+      "cycles": 2,
+      "sessions": 4,
+      "turnsPerWorker": 1267,
+      "cuts": 2534,
+      "recovered": 2534,
+      "executions": 2534,
+      "native": false,
+      "sampling": {
+        "firstActiveMs": 1257,
+        "lastActiveMs": 900515,
+        "finishMs": 55,
+        "intervalsMs": {
+          "count": 1266,
+          "min": 547,
+          "p50": 712,
+          "p95": 791,
+          "p99": 803,
+          "max": 1335
+        }
+      },
+      "attempts": 2534,
+      "completionMs": {
+        "count": 2534,
+        "min": 464,
+        "p50": 607,
+        "p95": 711,
+        "p99": 731,
+        "max": 817
+      },
+      "latencyMs": {
+        "all": {
+          "count": 2534,
+          "min": 464,
+          "p50": 606,
+          "p95": 711,
+          "p99": 731,
+          "max": 817
+        },
+        "grok": {
+          "count": 1267,
+          "min": 464,
+          "p50": 606,
+          "p95": 712,
+          "p99": 731,
+          "max": 817
+        },
+        "dsh": {
+          "count": 1267,
+          "min": 464,
+          "p50": 607,
+          "p95": 711,
+          "p99": 731,
+          "max": 797
+        }
+      },
+      "attemptsByBackend": {
+        "grok": 1267,
+        "dsh": 1267
+      },
+      "baseline": {
+        "pluginBytes": 0,
+        "historyBytes": 0,
+        "bunCacheBytes": 1305287,
+        "codexDbBytes": 0,
+        "daemonRss": 65284,
+        "daemonFds": 9,
+        "rss": 65284,
+        "fds": 9,
+        "children": 1,
+        "ssh": 0,
+        "orphans": 0,
+        "zombies": 0,
+        "bytes": 1355815,
+        "files": 111,
+        "dbBytes": 49256,
+        "temporary": 0,
+        "instances": 0,
+        "closing": 0,
+        "replay": 0
+      },
+      "active": {
+        "pluginBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "historyBytes": {
+          "first": 508,
+          "last": 188236,
+          "min": 508,
+          "max": 188236
+        },
+        "bunCacheBytes": {
+          "first": 11920739,
+          "last": 11920739,
+          "min": 11920739,
+          "max": 11920739
+        },
+        "codexDbBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "daemonRss": {
+          "first": 65952,
+          "last": 85664,
+          "min": 65952,
+          "max": 87816
+        },
+        "daemonFds": {
+          "first": 19,
+          "last": 19,
+          "min": 19,
+          "max": 20
+        },
+        "rss": {
+          "first": 774640,
+          "last": 789128,
+          "min": 768620,
+          "max": 820884
+        },
+        "fds": {
+          "first": 159,
+          "last": 159,
+          "min": 159,
+          "max": 160
+        },
+        "children": {
+          "first": 13,
+          "last": 13,
+          "min": 13,
+          "max": 13
+        },
+        "ssh": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 12167687,
+          "last": 28401442,
+          "min": 12167687,
+          "max": 28401442
+        },
+        "files": {
+          "first": 507,
+          "last": 517,
+          "min": 507,
+          "max": 517
+        },
+        "dbBytes": {
+          "first": 238776,
+          "last": 15690856,
+          "min": 238776,
+          "max": 15690856
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 15140,
+          "last": 948807,
+          "min": 15140,
+          "max": 3524727
+        }
+      },
+      "idle": {
+        "pluginBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "historyBytes": {
+          "first": 148360,
+          "last": 188236,
+          "min": 148360,
+          "max": 188236
+        },
+        "bunCacheBytes": {
+          "first": 11920739,
+          "last": 11920739,
+          "min": 11920739,
+          "max": 11920739
+        },
+        "codexDbBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "daemonRss": {
+          "first": 84532,
+          "last": 85688,
+          "min": 84532,
+          "max": 85688
+        },
+        "daemonFds": {
+          "first": 9,
+          "last": 9,
+          "min": 9,
+          "max": 9
+        },
+        "rss": {
+          "first": 84532,
+          "last": 85688,
+          "min": 84532,
+          "max": 85688
+        },
+        "fds": {
+          "first": 9,
+          "last": 9,
+          "min": 9,
+          "max": 9
+        },
+        "children": {
+          "first": 1,
+          "last": 1,
+          "min": 1,
+          "max": 1
+        },
+        "ssh": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 28232233,
+          "last": 28400514,
+          "min": 28232233,
+          "max": 28400514
+        },
+        "files": {
+          "first": 505,
+          "last": 515,
+          "min": 505,
+          "max": 515
+        },
+        "dbBytes": {
+          "first": 15690856,
+          "last": 15690856,
+          "min": 15690856,
+          "max": 15690856
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "hourly": [
+        {
+          "hour": 1,
+          "recovered": 2534,
+          "p95Ms": 711,
+          "idleSamples": 2,
+          "activeDaemonKiB": 79300,
+          "activeTreeKiB": 794008,
+          "idleDaemonKiB": 84532
+        }
+      ],
+      "activeDaemonMiBPerHour": {
+        "all": 70.618,
+        "secondHalf": 49.564
+      },
+      "activeTreeMiBPerHour": {
+        "all": 72.041,
+        "secondHalf": -173.653
+      },
+      "idleDaemonMiBPerHour": {
+        "all": 21.329,
+        "secondHalf": 21.329
+      }
+    },
+    "hour-outage": {
+      "sourceManifestSha256": "dd3ce46d023849636f5b674033f3dcefaa4539420e30d878f7a64a91cde89e4d",
+      "testManifestSha256": "fbc3be3669d7e9be567acfe180e29aff62f15c7711ba88838b5dac08afc83997",
+      "inputSha256": "91f40e02e75f4fb6c885e4e9a6945b66b4bd457cc01fb716ed6f70445ae47257",
+      "transport": "OpenSSH loopback",
+      "started": "2026-12-25T04:43:58.716Z",
+      "finished": "2026-12-25T05:44:01.580Z",
+      "elapsedMs": 3602865,
+      "lingerMs": 3600000,
+      "live": {
+        "offlineMs": 1800027,
+        "recoveryMs": 2842
+      },
+      "expired": {
+        "attempts": 1205,
+        "historyMs": 359,
+        "executions": 1
+      }
+    },
+    "dense120m": {
+      "sourceManifestSha256": "dd3ce46d023849636f5b674033f3dcefaa4539420e30d878f7a64a91cde89e4d",
+      "testManifestSha256": "37f3f4dafcf10719212f66583efd8efaa3381090a3a9c596dac040c16ea29426",
+      "inputSha256": "ab55f15e10bf82eae55313b30ba43f580b3653b3b44daa5c4e208988432ae53e",
+      "durationSeconds": 7200,
+      "transport": "fake SSH",
+      "started": "2026-12-25T05:22:19.237Z",
+      "finished": "2026-12-25T07:22:19.917Z",
+      "elapsedMs": 7200681,
+      "workers": 2,
+      "turns": 1000,
+      "intervalMs": 40,
+      "cycles": 11,
+      "sessions": 22,
+      "turnsPerWorker": 10140,
+      "cuts": 20280,
+      "recovered": 20280,
+      "executions": 20280,
+      "native": false,
+      "sampling": {
+        "firstActiveMs": 1259,
+        "lastActiveMs": 7200542,
+        "finishMs": 139,
+        "intervalsMs": {
+          "count": 10139,
+          "min": 528,
+          "p50": 713,
+          "p95": 791,
+          "p99": 801,
+          "max": 1620
+        }
+      },
+      "replayWindow": {
+        "capacityPerInstance": 67108864,
+        "maxPerInstance": 1800293,
+        "advancedSamples": 0,
+        "outputLines": 51483,
+        "unavailableLines": 0
+      },
+      "attempts": 20280,
+      "completionMs": {
+        "count": 20280,
+        "min": 464,
+        "p50": 606,
+        "p95": 711,
+        "p99": 730,
+        "max": 852
+      },
+      "latencyMs": {
+        "all": {
+          "count": 20280,
+          "min": 464,
+          "p50": 606,
+          "p95": 710,
+          "p99": 730,
+          "max": 852
+        },
+        "grok": {
+          "count": 10140,
+          "min": 464,
+          "p50": 606,
+          "p95": 710,
+          "p99": 730,
+          "max": 852
+        },
+        "dsh": {
+          "count": 10140,
+          "min": 464,
+          "p50": 606,
+          "p95": 710,
+          "p99": 730,
+          "max": 836
+        }
+      },
+      "attemptsByBackend": {
+        "grok": 10140,
+        "dsh": 10140
+      },
+      "baseline": {
+        "pluginBytes": 0,
+        "historyBytes": 0,
+        "bunCacheBytes": 1305287,
+        "codexDbBytes": 0,
+        "daemonRss": 65428,
+        "daemonFds": 9,
+        "rss": 65428,
+        "fds": 9,
+        "children": 1,
+        "ssh": 0,
+        "orphans": 0,
+        "zombies": 0,
+        "bytes": 1355824,
+        "files": 111,
+        "dbBytes": 49256,
+        "temporary": 0,
+        "instances": 0,
+        "closing": 0,
+        "replay": 0
+      },
+      "active": {
+        "pluginBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "historyBytes": {
+          "first": 508,
+          "last": 1504680,
+          "min": 508,
+          "max": 1504680
+        },
+        "bunCacheBytes": {
+          "first": 11920971,
+          "last": 11920971,
+          "min": 11920971,
+          "max": 11920971
+        },
+        "codexDbBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "daemonRss": {
+          "first": 66104,
+          "last": 86736,
+          "min": 66104,
+          "max": 94752
+        },
+        "daemonFds": {
+          "first": 19,
+          "last": 19,
+          "min": 19,
+          "max": 20
+        },
+        "rss": {
+          "first": 770752,
+          "last": 798160,
+          "min": 766364,
+          "max": 828328
+        },
+        "fds": {
+          "first": 159,
+          "last": 159,
+          "min": 159,
+          "max": 160
+        },
+        "children": {
+          "first": 13,
+          "last": 13,
+          "min": 13,
+          "max": 13
+        },
+        "ssh": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 12167943,
+          "last": 32456515,
+          "min": 12167943,
+          "max": 32503916
+        },
+        "files": {
+          "first": 507,
+          "last": 554,
+          "min": 507,
+          "max": 554
+        },
+        "dbBytes": {
+          "first": 238776,
+          "last": 16386752,
+          "min": 238776,
+          "max": 16386752
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 15140,
+          "last": 504240,
+          "min": 15140,
+          "max": 3530031
+        }
+      },
+      "idle": {
+        "pluginBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "historyBytes": {
+          "first": 148360,
+          "last": 1504680,
+          "min": 148360,
+          "max": 1504680
+        },
+        "bunCacheBytes": {
+          "first": 11920971,
+          "last": 11920971,
+          "min": 11920971,
+          "max": 11920971
+        },
+        "codexDbBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "daemonRss": {
+          "first": 84628,
+          "last": 86764,
+          "min": 84628,
+          "max": 92908
+        },
+        "daemonFds": {
+          "first": 9,
+          "last": 9,
+          "min": 9,
+          "max": 9
+        },
+        "rss": {
+          "first": 84628,
+          "last": 86764,
+          "min": 84628,
+          "max": 92908
+        },
+        "fds": {
+          "first": 9,
+          "last": 9,
+          "min": 9,
+          "max": 9
+        },
+        "children": {
+          "first": 1,
+          "last": 1,
+          "min": 1,
+          "max": 1
+        },
+        "ssh": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 28430270,
+          "last": 32455584,
+          "min": 28430270,
+          "max": 32455584
+        },
+        "files": {
+          "first": 505,
+          "last": 552,
+          "min": 505,
+          "max": 552
+        },
+        "dbBytes": {
+          "first": 15888640,
+          "last": 16386752,
+          "min": 15888640,
+          "max": 16386752
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "hourly": [
+        {
+          "hour": 1,
+          "recovered": 10168,
+          "p95Ms": 709,
+          "idleSamples": 5,
+          "activeDaemonKiB": 86092,
+          "activeTreeKiB": 799880,
+          "idleDaemonKiB": 86876
+        },
+        {
+          "hour": 2,
+          "recovered": 10112,
+          "p95Ms": 714,
+          "idleSamples": 6,
+          "activeDaemonKiB": 87988,
+          "activeTreeKiB": 801244,
+          "idleDaemonKiB": 88472
+        }
+      ],
+      "activeDaemonMiBPerHour": {
+        "all": 4.507,
+        "secondHalf": 1.617
+      },
+      "activeTreeMiBPerHour": {
+        "all": 3.795,
+        "secondHalf": 4.557
+      },
+      "idleDaemonMiBPerHour": {
+        "all": 1.932,
+        "secondHalf": 0.088
+      }
+    },
+    "rapidpilot": {
+      "sourceManifestSha256": "dd3ce46d023849636f5b674033f3dcefaa4539420e30d878f7a64a91cde89e4d",
+      "testManifestSha256": "37f3f4dafcf10719212f66583efd8efaa3381090a3a9c596dac040c16ea29426",
+      "inputSha256": "bd260260c4c7dfdf1279ac712925f5c8cd7fa701d28e2d9ef147aa306eaa8326",
+      "durationSeconds": 300,
+      "transport": "OpenSSH loopback",
+      "started": "2026-12-25T07:23:09.977Z",
+      "finished": "2026-12-25T07:28:10.132Z",
+      "elapsedMs": 300155,
+      "workers": 2,
+      "turns": 1000,
+      "intervalMs": 800,
+      "cycles": 1,
+      "sessions": 2,
+      "turnsPerWorker": 186,
+      "cuts": 372,
+      "recovered": 372,
+      "executions": 372,
+      "native": false,
+      "sampling": {
+        "firstActiveMs": 1995,
+        "lastActiveMs": 300111,
+        "finishMs": 44,
+        "intervalsMs": {
+          "count": 185,
+          "min": 1453,
+          "p50": 1631,
+          "p95": 1695,
+          "p99": 1715,
+          "max": 1716
+        }
+      },
+      "replayWindow": {
+        "capacityPerInstance": 67108864,
+        "maxPerInstance": 339155,
+        "advancedSamples": 0,
+        "outputLines": 968,
+        "unavailableLines": 0
+      },
+      "attempts": 372,
+      "completionMs": {
+        "count": 372,
+        "min": 605,
+        "p50": 747,
+        "p95": 868,
+        "p99": 882,
+        "max": 891
+      },
+      "latencyMs": {
+        "all": {
+          "count": 372,
+          "min": 605,
+          "p50": 747,
+          "p95": 868,
+          "p99": 882,
+          "max": 891
+        },
+        "grok": {
+          "count": 186,
+          "min": 607,
+          "p50": 750,
+          "p95": 869,
+          "p99": 882,
+          "max": 890
+        },
+        "dsh": {
+          "count": 186,
+          "min": 605,
+          "p50": 730,
+          "p95": 852,
+          "p99": 882,
+          "max": 891
+        }
+      },
+      "attemptsByBackend": {
+        "grok": 186,
+        "dsh": 186
+      },
+      "baseline": {
+        "pluginBytes": 0,
+        "historyBytes": 0,
+        "bunCacheBytes": 1305287,
+        "codexDbBytes": 0,
+        "daemonRss": 64184,
+        "daemonFds": 9,
+        "rss": 72192,
+        "fds": 13,
+        "children": 2,
+        "ssh": 0,
+        "orphans": 0,
+        "zombies": 0,
+        "bytes": 1357619,
+        "files": 119,
+        "dbBytes": 49256,
+        "temporary": 0,
+        "instances": 0,
+        "closing": 0,
+        "replay": 0
+      },
+      "active": {
+        "pluginBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "historyBytes": {
+          "first": 508,
+          "last": 27888,
+          "min": 508,
+          "max": 27888
+        },
+        "bunCacheBytes": {
+          "first": 11920971,
+          "last": 11920971,
+          "min": 11920971,
+          "max": 11920971
+        },
+        "codexDbBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "daemonRss": {
+          "first": 66024,
+          "last": 70872,
+          "min": 66024,
+          "max": 71540
+        },
+        "daemonFds": {
+          "first": 19,
+          "last": 19,
+          "min": 19,
+          "max": 20
+        },
+        "rss": {
+          "first": 737016,
+          "last": 737912,
+          "min": 730000,
+          "max": 746164
+        },
+        "fds": {
+          "first": 167,
+          "last": 167,
+          "min": 167,
+          "max": 168
+        },
+        "children": {
+          "first": 18,
+          "last": 18,
+          "min": 18,
+          "max": 18
+        },
+        "ssh": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 12161718,
+          "last": 18180116,
+          "min": 12161718,
+          "max": 18180116
+        },
+        "files": {
+          "first": 515,
+          "last": 515,
+          "min": 515,
+          "max": 515
+        },
+        "dbBytes": {
+          "first": 230536,
+          "last": 6135336,
+          "min": 230536,
+          "max": 6135336
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 15140,
+          "last": 665152,
+          "min": 15140,
+          "max": 665152
+        }
+      },
+      "idle": {
+        "pluginBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "historyBytes": {
+          "first": 27888,
+          "last": 27888,
+          "min": 27888,
+          "max": 27888
+        },
+        "bunCacheBytes": {
+          "first": 11920971,
+          "last": 11920971,
+          "min": 11920971,
+          "max": 11920971
+        },
+        "codexDbBytes": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "daemonRss": {
+          "first": 71084,
+          "last": 71084,
+          "min": 71084,
+          "max": 71084
+        },
+        "daemonFds": {
+          "first": 9,
+          "last": 9,
+          "min": 9,
+          "max": 9
+        },
+        "rss": {
+          "first": 79156,
+          "last": 79156,
+          "min": 79156,
+          "max": 79156
+        },
+        "fds": {
+          "first": 13,
+          "last": 13,
+          "min": 13,
+          "max": 13
+        },
+        "children": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "ssh": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 18179183,
+          "last": 18179183,
+          "min": 18179183,
+          "max": 18179183
+        },
+        "files": {
+          "first": 513,
+          "last": 513,
+          "min": 513,
+          "max": 513
+        },
+        "dbBytes": {
+          "first": 6135336,
+          "last": 6135336,
+          "min": 6135336,
+          "max": 6135336
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "hourly": [
+        {
+          "hour": 1,
+          "recovered": 372,
+          "p95Ms": 868,
+          "idleSamples": 1,
+          "activeDaemonKiB": 70048,
+          "activeTreeKiB": 740492,
+          "idleDaemonKiB": 71084
+        }
+      ],
+      "activeDaemonMiBPerHour": {
+        "all": 38.611,
+        "secondHalf": 37.207
+      },
+      "activeTreeMiBPerHour": {
+        "all": 86.556,
+        "secondHalf": 99.838
+      },
+      "idleDaemonMiBPerHour": {
+        "all": null,
+        "secondHalf": null
+      }
+    },
+    "churn6h": {
+      "sourceManifestSha256": "4efbc14b8af99ac5be7b0b9978dba1c56be2dc73d8cfe22e8eeb90e0139011f3",
+      "testManifestSha256": "51ca7ca7df3c24a6fce2155f1c754b42eb2a5d93f1241419714d64437fda95aa",
+      "inputSha256": "1a2017f9ee5b257b4498bf690cc8f936c35da58ba06bfe5eafbd4a0a9706550a",
+      "durationSeconds": 21600,
+      "transport": "OpenSSH loopback",
+      "started": "2026-12-25T02:35:29.136Z",
+      "finished": "2026-12-25T08:35:29.931Z",
+      "elapsedMs": 21600795,
+      "workers": 2,
+      "turns": 30,
+      "intervalMs": 14000,
+      "cycles": 49,
+      "sessions": 98,
+      "turnsPerWorker": 1453,
+      "cuts": 2906,
+      "recovered": 2906,
+      "executions": 2906,
+      "native": false,
+      "sampling": {
+        "firstActiveMs": 1758,
+        "lastActiveMs": 21600735,
+        "finishMs": 60,
+        "intervalsMs": {
+          "count": 1452,
+          "min": 5642,
+          "p50": 14841,
+          "p95": 15008,
+          "p99": 15858,
+          "max": 23918
+        }
+      },
+      "attempts": 2906,
+      "completionMs": {
+        "count": 2906,
+        "min": 606,
+        "p50": 750,
+        "p95": 871,
+        "p99": 1128,
+        "max": 3744
+      },
+      "latencyMs": {
+        "all": {
+          "count": 2906,
+          "min": 605,
+          "p50": 750,
+          "p95": 871,
+          "p99": 1123,
+          "max": 3727
+        },
+        "grok": {
+          "count": 1453,
+          "min": 605,
+          "p50": 751,
+          "p95": 871,
+          "p99": 1152,
+          "max": 3581
+        },
+        "dsh": {
+          "count": 1453,
+          "min": 606,
+          "p50": 749,
+          "p95": 871,
+          "p99": 1123,
+          "max": 3727
+        }
+      },
+      "attemptsByBackend": {
+        "grok": 1453,
+        "dsh": 1453
+      },
+      "baseline": {
+        "daemonRss": 64328,
+        "daemonFds": 9,
+        "rss": 72356,
+        "fds": 13,
+        "children": 2,
+        "ssh": 0,
+        "orphans": 0,
+        "zombies": 0,
+        "bytes": 1356212,
+        "files": 119,
+        "dbBytes": 49256,
+        "temporary": 0,
+        "instances": 0,
+        "closing": 0,
+        "replay": 0
+      },
+      "active": {
+        "pluginBytes": null,
+        "historyBytes": null,
+        "bunCacheBytes": null,
+        "codexDbBytes": null,
+        "daemonRss": {
+          "first": 65572,
+          "last": 71208,
+          "min": 65572,
+          "max": 75376
+        },
+        "daemonFds": {
+          "first": 19,
+          "last": 19,
+          "min": 19,
+          "max": 20
+        },
+        "rss": {
+          "first": 728832,
+          "last": 711484,
+          "min": 702036,
+          "max": 728832
+        },
+        "fds": {
+          "first": 167,
+          "last": 167,
+          "min": 167,
+          "max": 168
+        },
+        "children": {
+          "first": 18,
+          "last": 18,
+          "min": 18,
+          "max": 18
+        },
+        "ssh": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 12149712,
+          "last": 17415918,
+          "min": 12149712,
+          "max": 17415918
+        },
+        "files": {
+          "first": 513,
+          "last": 709,
+          "min": 513,
+          "max": 709
+        },
+        "dbBytes": {
+          "first": 242896,
+          "last": 4570880,
+          "min": 242896,
+          "max": 4570880
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 15225,
+          "last": 57209,
+          "min": 15140,
+          "max": 117337
+        }
+      },
+      "idle": {
+        "pluginBytes": null,
+        "historyBytes": null,
+        "bunCacheBytes": null,
+        "codexDbBytes": null,
+        "daemonRss": {
+          "first": 67536,
+          "last": 71284,
+          "min": 67536,
+          "max": 74352
+        },
+        "daemonFds": {
+          "first": 9,
+          "last": 9,
+          "min": 9,
+          "max": 10
+        },
+        "rss": {
+          "first": 75628,
+          "last": 78712,
+          "min": 75628,
+          "max": 82444
+        },
+        "fds": {
+          "first": 13,
+          "last": 13,
+          "min": 13,
+          "max": 14
+        },
+        "children": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "ssh": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 14061793,
+          "last": 17414989,
+          "min": 14061793,
+          "max": 17414989
+        },
+        "files": {
+          "first": 511,
+          "last": 707,
+          "min": 511,
+          "max": 707
+        },
+        "dbBytes": {
+          "first": 2138096,
+          "last": 4570880,
+          "min": 2138096,
+          "max": 4570880
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "hourly": [
+        {
+          "hour": 1,
+          "recovered": 480,
+          "p95Ms": 1272,
+          "idleSamples": 7,
+          "activeDaemonKiB": 69008,
+          "activeTreeKiB": 711200,
+          "idleDaemonKiB": 69016
+        },
+        {
+          "hour": 2,
+          "recovered": 484,
+          "p95Ms": 874,
+          "idleSamples": 9,
+          "activeDaemonKiB": 71244,
+          "activeTreeKiB": 713284,
+          "idleDaemonKiB": 71060
+        },
+        {
+          "hour": 3,
+          "recovered": 486,
+          "p95Ms": 853,
+          "idleSamples": 8,
+          "activeDaemonKiB": 73508,
+          "activeTreeKiB": 715932,
+          "idleDaemonKiB": 73584
+        },
+        {
+          "hour": 4,
+          "recovered": 484,
+          "p95Ms": 867,
+          "idleSamples": 8,
+          "activeDaemonKiB": 73668,
+          "activeTreeKiB": 716224,
+          "idleDaemonKiB": 73580
+        },
+        {
+          "hour": 5,
+          "recovered": 486,
+          "p95Ms": 870,
+          "idleSamples": 8,
+          "activeDaemonKiB": 72232,
+          "activeTreeKiB": 714984,
+          "idleDaemonKiB": 71984
+        },
+        {
+          "hour": 6,
+          "recovered": 486,
+          "p95Ms": 871,
+          "idleSamples": 9,
+          "activeDaemonKiB": 72668,
+          "activeTreeKiB": 714960,
+          "idleDaemonKiB": 72680
+        }
+      ],
+      "activeDaemonMiBPerHour": {
+        "all": 0.553,
+        "secondHalf": -0.609
+      },
+      "activeTreeMiBPerHour": {
+        "all": 0.673,
+        "secondHalf": -0.442
+      },
+      "idleDaemonMiBPerHour": {
+        "all": 0.481,
+        "secondHalf": -0.617
+      }
+    },
+    "longsession6h": {
+      "sourceManifestSha256": "4efbc14b8af99ac5be7b0b9978dba1c56be2dc73d8cfe22e8eeb90e0139011f3",
+      "testManifestSha256": "51ca7ca7df3c24a6fce2155f1c754b42eb2a5d93f1241419714d64437fda95aa",
+      "inputSha256": "51a5902fad254980b9eb479447dadb344ba3af6c5ee5f8f0976b66a712b11dda",
+      "durationSeconds": 21600,
+      "transport": "OpenSSH loopback",
+      "started": "2026-12-25T02:35:25.229Z",
+      "finished": "2026-12-25T08:35:26.243Z",
+      "elapsedMs": 21601014,
+      "workers": 2,
+      "turns": 1000,
+      "intervalMs": 22000,
+      "cycles": 1,
+      "sessions": 2,
+      "turnsPerWorker": 947,
+      "cuts": 1894,
+      "recovered": 1894,
+      "executions": 1894,
+      "native": false,
+      "sampling": {
+        "firstActiveMs": 1879,
+        "lastActiveMs": 21600898,
+        "finishMs": 116,
+        "intervalsMs": {
+          "count": 946,
+          "min": 9425,
+          "p50": 22839,
+          "p95": 22921,
+          "p99": 23207,
+          "max": 25912
+        }
+      },
+      "attempts": 1894,
+      "completionMs": {
+        "count": 1894,
+        "min": 605,
+        "p50": 750,
+        "p95": 870,
+        "p99": 1066,
+        "max": 3756
+      },
+      "latencyMs": {
+        "all": {
+          "count": 1894,
+          "min": 605,
+          "p50": 749,
+          "p95": 870,
+          "p99": 1066,
+          "max": 3644
+        },
+        "grok": {
+          "count": 947,
+          "min": 605,
+          "p50": 753,
+          "p95": 871,
+          "p99": 1004,
+          "max": 2928
+        },
+        "dsh": {
+          "count": 947,
+          "min": 606,
+          "p50": 748,
+          "p95": 869,
+          "p99": 1066,
+          "max": 3644
+        }
+      },
+      "attemptsByBackend": {
+        "grok": 947,
+        "dsh": 947
+      },
+      "baseline": {
+        "daemonRss": 64272,
+        "daemonFds": 9,
+        "rss": 72292,
+        "fds": 13,
+        "children": 2,
+        "ssh": 0,
+        "orphans": 0,
+        "zombies": 0,
+        "bytes": 1356230,
+        "files": 119,
+        "dbBytes": 49256,
+        "temporary": 0,
+        "instances": 0,
+        "closing": 0,
+        "replay": 0
+      },
+      "active": {
+        "pluginBytes": null,
+        "historyBytes": null,
+        "bunCacheBytes": null,
+        "codexDbBytes": null,
+        "daemonRss": {
+          "first": 65660,
+          "last": 79404,
+          "min": 65660,
+          "max": 85708
+        },
+        "daemonFds": {
+          "first": 19,
+          "last": 19,
+          "min": 19,
+          "max": 20
+        },
+        "rss": {
+          "first": 728108,
+          "last": 727808,
+          "min": 708712,
+          "max": 775028
+        },
+        "fds": {
+          "first": 167,
+          "last": 167,
+          "min": 167,
+          "max": 168
+        },
+        "children": {
+          "first": 18,
+          "last": 18,
+          "min": 18,
+          "max": 18
+        },
+        "ssh": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 12133262,
+          "last": 26651196,
+          "min": 12133262,
+          "max": 26651196
+        },
+        "files": {
+          "first": 513,
+          "last": 513,
+          "min": 513,
+          "max": 513
+        },
+        "dbBytes": {
+          "first": 226416,
+          "last": 14163496,
+          "min": 226416,
+          "max": 14163496
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 15140,
+          "last": 3343767,
+          "min": 15140,
+          "max": 3343767
+        }
+      },
+      "idle": {
+        "pluginBytes": null,
+        "historyBytes": null,
+        "bunCacheBytes": null,
+        "codexDbBytes": null,
+        "daemonRss": {
+          "first": 79804,
+          "last": 79804,
+          "min": 79804,
+          "max": 79804
+        },
+        "daemonFds": {
+          "first": 9,
+          "last": 9,
+          "min": 9,
+          "max": 9
+        },
+        "rss": {
+          "first": 87168,
+          "last": 87168,
+          "min": 87168,
+          "max": 87168
+        },
+        "fds": {
+          "first": 13,
+          "last": 13,
+          "min": 13,
+          "max": 13
+        },
+        "children": {
+          "first": 2,
+          "last": 2,
+          "min": 2,
+          "max": 2
+        },
+        "ssh": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "orphans": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "zombies": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "bytes": {
+          "first": 27579365,
+          "last": 27579365,
+          "min": 27579365,
+          "max": 27579365
+        },
+        "files": {
+          "first": 511,
+          "last": 511,
+          "min": 511,
+          "max": 511
+        },
+        "dbBytes": {
+          "first": 15092600,
+          "last": 15092600,
+          "min": 15092600,
+          "max": 15092600
+        },
+        "temporary": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "instances": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "closing": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        },
+        "replay": {
+          "first": 0,
+          "last": 0,
+          "min": 0,
+          "max": 0
+        }
+      },
+      "hourly": [
+        {
+          "hour": 1,
+          "recovered": 314,
+          "p95Ms": 1260,
+          "idleSamples": 0,
+          "activeDaemonKiB": 69012,
+          "activeTreeKiB": 726568,
+          "idleDaemonKiB": null
+        },
+        {
+          "hour": 2,
+          "recovered": 316,
+          "p95Ms": 869,
+          "idleSamples": 0,
+          "activeDaemonKiB": 72512,
+          "activeTreeKiB": 737840,
+          "idleDaemonKiB": null
+        },
+        {
+          "hour": 3,
+          "recovered": 316,
+          "p95Ms": 868,
+          "idleSamples": 0,
+          "activeDaemonKiB": 75864,
+          "activeTreeKiB": 746364,
+          "idleDaemonKiB": null
+        },
+        {
+          "hour": 4,
+          "recovered": 314,
+          "p95Ms": 856,
+          "idleSamples": 0,
+          "activeDaemonKiB": 79488,
+          "activeTreeKiB": 755156,
+          "idleDaemonKiB": null
+        },
+        {
+          "hour": 5,
+          "recovered": 316,
+          "p95Ms": 871,
+          "idleSamples": 0,
+          "activeDaemonKiB": 83196,
+          "activeTreeKiB": 764892,
+          "idleDaemonKiB": null
+        },
+        {
+          "hour": 6,
+          "recovered": 318,
+          "p95Ms": 852,
+          "idleSamples": 1,
+          "activeDaemonKiB": 80928,
+          "activeTreeKiB": 766764,
+          "idleDaemonKiB": 79804
+        }
+      ],
+      "activeDaemonMiBPerHour": {
+        "all": 2.734,
+        "secondHalf": 0.772
+      },
+      "activeTreeMiBPerHour": {
+        "all": 6.717,
+        "secondHalf": 0.072
+      },
+      "idleDaemonMiBPerHour": {
+        "all": null,
+        "secondHalf": null
+      }
+    }
+  }
+}

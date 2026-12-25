@@ -14,11 +14,13 @@ import { registerWorker } from "./registry";
 import { historyEnabled, registerHistory, type HistoryTarget } from "./history-registration";
 import { home, nodeId, selfCmd } from "./platform";
 import {
-  CATALOG_MAX_BYTES, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, readLine,
+  ATTACHED, CLAUDE_ATTACHED, CATALOG_MAX_BYTES, createLineParser, DEFAULT_SPOOL_BYTES, encodeMsg, HANDSHAKE_MAX_BYTES, PROTOCOL, readLine,
   type ClientMsg, type Control, type InstanceInfo, type ServerMsg, type SpawnSpec,
 } from "./wire";
 
 const STDERR_TAIL_BYTES = 8 * 1024;
+const CHILD_GRACE_MS = 3000;
+export const SHUTDOWN_MS = CHILD_GRACE_MS + 500;
 const envNum = (name: string, fallback: number) => {
   const n = Number(Bun.env[name]);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
@@ -127,10 +129,10 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 
 type Instance = {
   history?: HistoryTarget;
-  attachKey?: string;
+  attachKey?: string; centerId?: string; boundWorkerId?: string; isolated: boolean;
   drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
-  outSeq: number; baseSeq: number; inSeq: number; bytes: number;
+  outSeq: number; baseSeq: number; inSeq: number; bytes: number; resetSpool?: boolean;
   state: "running" | "detached" | "exited";
   exitCode: number | null; signalCode: NodeJS.Signals | null; exitDelivered: boolean;
   stderrPending: string; client?: Socket; drop?: (end?: boolean) => void; linger?: ReturnType<typeof setTimeout>;
@@ -184,10 +186,31 @@ export async function serve(dir = daemonDir()): Promise<void> {
     logEvent("channel", "detached");
     setLinger(inst, () => stopInstance(inst));
   };
+  // A short-lived SQLite writer can prevent a DELETE. Retain only IDs,
+  // never children, sockets or replay data. No polling in the normal case.
+  const pendingDrops = new Set<string>();
+  let cleanup: ReturnType<typeof setTimeout> | undefined;
+  const discard = (id: string) => {
+    try {
+      spool.drop(id);
+      pendingDrops.delete(id);
+      return true;
+    } catch {
+      if (!pendingDrops.size) console.error("cli-remoted: replay cleanup delayed");
+      pendingDrops.add(id);
+      if (!stopping && !cleanup) cleanup = setTimeout(() => {
+        cleanup = undefined;
+        for (const id of pendingDrops) if (!discard(id)) break;
+      }, 500).unref();
+      return false;
+    }
+  };
   const forget = (inst: Instance) => {
     clearTimeout(inst.linger);
-    if (instances.get(inst.id) === inst) { instances.delete(inst.id); logEvent("channel", "closed"); }
-    try { spool.drop(inst.id); } catch {}
+    if (instances.get(inst.id) !== inst) return;
+    instances.delete(inst.id);
+    logEvent("channel", "closed");
+    if (inst.bytes || inst.resetSpool) discard(inst.id);
     if (reloadPending) setImmediate(reloadWhenIdle);
   };
   const flushStderr = (inst: Instance, socket = inst.client) => {
@@ -214,16 +237,20 @@ export async function serve(dir = daemonDir()): Promise<void> {
       // Keep the shutdown deadline alive until the relay has reaped its CLI.
       if (inst.child.exitCode === null && inst.child.signalCode === null) {
         closing++;
-        inst.child.once("close", () => { closing--; setImmediate(reloadWhenIdle); });
+        inst.child.once("close", () => {
+          closing--;
+          if (stopping && !closing) process.exit(0);
+          setImmediate(reloadWhenIdle);
+        });
       }
       const signal = (sig: NodeJS.Signals) => {
         try {
-          if (inst.attachKey && inst.child.pid) process.kill(-inst.child.pid, sig);
+          if (inst.isolated && inst.child.pid) process.kill(-inst.child.pid, sig);
           else inst.child.kill(sig);
         } catch {}
       };
       signal("SIGTERM");
-      setTimeout(() => { try { if (inst.child.exitCode === null && inst.child.signalCode === null) signal("SIGKILL"); } catch {} }, 3000).unref();
+      setTimeout(() => { if (inst.child.exitCode === null && inst.child.signalCode === null) signal("SIGKILL"); }, CHILD_GRACE_MS).unref();
     }
     forget(inst);
   };
@@ -264,24 +291,34 @@ export async function serve(dir = daemonDir()): Promise<void> {
     const inst: Instance = {
       history: backend && (backend !== "cc" || (spec.claude && writer))
         ? { backend, cwd, claude: spec.claude, writer } : undefined,
-      id, cwd, child, attachKey: spec.claude ? attachKey : undefined, started: Date.now(), outSeq: 0, baseSeq: 0, inSeq: 0, bytes: 0,
+      id, cwd, child, attachKey, isolated: !!spec.claude, started: Date.now(), outSeq: 0, baseSeq: 0, inSeq: 0, bytes: 0,
       state: "detached", exitCode: null, signalCode: null, exitDelivered: false, stderrPending: "",
     };
     instances.set(id, inst);
     const pending: string[] = [];
     const flushOut = () => {
       if (!pending.length) return;
+      // A stopped child can flush its pipes after forget(), even after a new
+      // instance has reused the ID. Never recreate or contaminate its spool.
+      if (instances.get(id) !== inst) { pending.length = 0; return; }
       const batch = pending.splice(0), firstSeq = inst.outSeq + 1;
       inst.outSeq += batch.length;
       try {
+        // A write gap invalidates the whole prefix. Drop it before counting
+        // a fresh suffix, even if several successive writes failed.
+        if (inst.resetSpool) {
+          spool.drop(inst.id);
+          inst.resetSpool = false;
+        }
         inst.bytes += spool.appendBatch(inst.id, firstSeq, batch);
         if (inst.bytes > cap) {
           const t = spool.trim(inst.id, Math.max(1, Math.floor(cap / 2)), cap);
           inst.baseSeq = Math.max(inst.baseSeq, t.baseSeq);
           inst.bytes = t.bytes;
         }
-      } catch (err) {
-        console.error(`cli-remoted: spool write failed for ${inst.id}:`, err);
+      } catch {
+        if (!inst.resetSpool) console.error("cli-remoted: spool write failed, affected output cannot be replayed");
+        if (inst.bytes) inst.resetSpool = true;
         inst.baseSeq = inst.outSeq;
         inst.bytes = 0;
       }
@@ -319,10 +356,14 @@ export async function serve(dir = daemonDir()): Promise<void> {
     usage.stop();
     catalog.stop();
     for (const inst of [...instances.values()]) stopInstance(inst);
+    clearTimeout(cleanup);
     server.close();
     try { spool.close(); } catch {}
     try { if (readFileSync(pidPath, "utf8").trim() === String(process.pid)) { unlinkSync(pidPath); unlinkSync(sockPath); } } catch {}
-    process.exit(0);
+    if (!closing) process.exit(0);
+    // Let outstanding SIGKILL deadlines fire and reap the children. Inherited
+    // pipe descriptors in a grandchild must not prevent shutdown forever.
+    setTimeout(() => process.exit(0), SHUTDOWN_MS);
   };
 
   server.on("connection", (socket) => {
@@ -334,9 +375,11 @@ export async function serve(dir = daemonDir()): Promise<void> {
     const fail = (code: "gone" | "busy" | "refused", message: string) => endJson({ type: "error", code, message });
 
     const onLine = (raw: string) => {
+      if (stopping) return fail("refused", "daemon stopping");
       if (attached && (attached.client !== socket || !raw)) return;
       let req: Record<string, any>;
       try { req = JSON.parse(raw); } catch { return fail("refused", "invalid json"); }
+      if (!req || typeof req !== "object" || Array.isArray(req)) return fail("refused", "invalid frame");
       if (attached) {
         const msg = req as ClientMsg;
         if (msg.type === "close") return void stopInstance(attached);
@@ -352,12 +395,13 @@ export async function serve(dir = daemonDir()): Promise<void> {
           return;
         }
         if (msg.type !== "in") return;
-        if (attached.attachKey && activeRuntimeIdentity() !== ccRuntime) {
+        if (attached.isolated && activeRuntimeIdentity() !== ccRuntime) {
           send(socket, { type: "error", code: "refused", message: "Claude runtime changed" });
           return stopInstance(attached);
         }
         if (attached.replaying) return fail("refused", "input before replay completed");
-        if (!Number.isInteger(msg.seq) || msg.seq <= 0 || typeof msg.line !== "string") return fail("refused", "invalid in message");
+        if (!Number.isSafeInteger(msg.seq) || msg.seq <= 0 || typeof msg.line !== "string" || msg.line.includes("\n"))
+          return fail("refused", "invalid in message");
         if (msg.seq <= attached.inSeq) return;
         if (msg.seq !== attached.inSeq + 1) return fail("refused", "gap in daemon input");
         if (!attached.child.stdin?.writable) return fail("gone", "child input closed");
@@ -455,6 +499,9 @@ export async function serve(dir = daemonDir()): Promise<void> {
       if (typeof req.id !== "string" || !req.id || !Number.isInteger(req.out) || req.out < 0) return fail("refused", "invalid hello");
 
       if (req.centerId !== undefined && req.centerId !== nodeId()) return fail("refused", "center identity changed");
+      if (req.attachKey !== undefined && (typeof req.attachKey !== "string" || req.attachKey.length !== 36))
+        return fail("refused", "invalid attach key");
+      if (req.worker !== undefined && typeof req.worker?.id !== "string") return fail("refused", "invalid worker");
       let inst = instances.get(req.id);
       if (!inst) {
         if (req.out !== 0 || !req.spawn) return fail("gone", "session not found");
@@ -464,26 +511,34 @@ export async function serve(dir = daemonDir()): Promise<void> {
             typeof req.attachKey !== "string" || req.attachKey.length !== 36)) {
           return fail("refused", "invalid Claude attach");
         }
+        // A delayed deletion must never erase a replacement's output.
+        if (pendingDrops.has(req.id) && !discard(req.id)) return fail("refused", "replay cleanup pending");
         const created = start(req.id, req.spawn, req.attachKey);
         if ("error" in created) return fail("refused", created.error);
         inst = created;
+        inst.centerId = req.centerId;
+        inst.boundWorkerId = req.worker?.id;
       }
-      if (inst.attachKey && (req.attachKey !== inst.attachKey || req.centerId !== nodeId() || activeRuntimeIdentity() !== ccRuntime)) {
+      // Check before exposing cursors, evicting a live client or replaying.
+      // Legacy v2 connections without a key may only resume keyless instances.
+      if (inst.attachKey !== req.attachKey || inst.centerId !== req.centerId || inst.boundWorkerId !== req.worker?.id)
+        return fail("refused", "connection identity changed");
+      if (inst.isolated && activeRuntimeIdentity() !== ccRuntime) {
         return fail("refused", "Claude runtime or connection changed");
       }
       if (req.out < inst.baseSeq || req.out > inst.outSeq) return fail("gone", "output sequence out of range or trimmed");
       if (inst.state === "exited" && req.out === inst.outSeq && !inst.stderrPending && inst.exitDelivered) return fail("gone", "session exited");
       if (inst.client && !inst.client.destroyed) {
-        if (inst.attachKey) return fail("busy", "Claude session is already attached");
-        if (!req.steal) return fail("busy", "session is already attached (set CLI_REMOTE_STEAL=1 to take over)");
+        if (inst.isolated) return fail("busy", CLAUDE_ATTACHED);
+        if (!req.steal) return fail("busy", ATTACHED);
         send(inst.client, { type: "error", code: "busy", message: "session stolen" });
         inst.drop?.();
       }
 
       clearTimeout(inst.linger);
-      // Attribution is informational only. Never change ownership or replay
-      // semantics based on worker-supplied metadata.
-      if (req.worker && (!inst.workerId || inst.workerId === req.worker.id)) {
+      // Registration may fail on a read-only or full disk. The in-memory
+      // connection binding above still applies, independent of diagnostics.
+      if (req.worker) {
         try {
           inst.workerId = registerWorker(req.worker);
           if (inst.history && req.centerId && historyEnabled(dir)) historyCenter = req.centerId;

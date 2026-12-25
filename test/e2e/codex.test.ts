@@ -1,3 +1,4 @@
+import { codexConfig, codexStream } from "./codex-stream";
 import { expect, test } from "bun:test";
 import { daemonControl, requestReload } from "./daemon";
 import { binary, client, connections, entry } from "./client";
@@ -6,7 +7,7 @@ import { codexBinary, codexPackage } from "../../src/distribution/runtime";
 import { symlinkSync, readlinkSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { quote } from "../../src/wire";
+import { faultTransport, until } from "./transport";
 import { workspaceId } from "../../src/platform";
 import { historyFixture } from "./history";
 import { loopback } from "./loopback";
@@ -41,7 +42,7 @@ for (const reconnect of [false, true]) test(reconnect
     CLI_REMOTE_SSH: `"${import.meta.dir}/fakessh"`,
     FAKE_HOST_HOME: host, ...(reconnect ? {} : { CLI_REMOTE_DAEMON: "off" }),
   };
-  const pidFile = join(dir, "ssh.pid");
+  let transport: ReturnType<typeof faultTransport>;
   let interrupted: { state: string; nextAttemptAt?: number } | undefined;
   let retry: { attempt: number; retryAt: number } | undefined;
   let first = true;
@@ -96,8 +97,8 @@ for (const reconnect of [false, true]) test(reconnect
       if (reconnect && id === 1) {
         // Interrupt the transport after the model received the prompt and
         // before it sends back the write. No retry should reissue the turn.
-        dropped = Number(readFileSync(pidFile, "utf8"));
-        if (dropped > 1) process.kill(dropped, "SIGTERM");
+        dropped = transport!.pid();
+        await transport.cut();
         await Bun.sleep(120);
         interrupted = connections(work, env)[0];
         reloaded = await requestReload(host);
@@ -115,6 +116,10 @@ for (const reconnect of [false, true]) test(reconnect
         // Hold the Guardian response until the worker has observed the start.
         await Bun.sleep(350);
         reviewLink = connections(work, env)[0];
+        if (reconnect) {
+          await transport.whileOffline(() =>
+            until("Guardian disconnect", () => connections(work, env)[0]?.state === "reconnecting"));
+        }
       }
       const item = marker
         ? { type: "message", role: "assistant", id: "msg_" + id, content: [{ type: "output_text",
@@ -137,26 +142,11 @@ for (const reconnect of [false, true]) test(reconnect
         : { type: "function_call", name: "exec_command", id: "fc_" + id, call_id: "c" + id,
           arguments: JSON.stringify({ cmd: "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: edit-" + id +
             ".txt\n+created by Codex\n*** End Patch\nPATCH" }) };
-      const response = { id: "resp_" + id, model: body.model, status: "completed", output: [item] };
-      const events = [
-        { type: "response.created", response: { ...response, status: "in_progress", output: [] } },
-        { type: "response.output_item.added", output_index: 0, item },
-        { type: "response.output_item.done", output_index: 0, item },
-        { type: "response.completed", response },
-      ];
-      return new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), {
-        headers: { "Content-Type": "text/event-stream" },
-      });
+      return codexStream(body.model, item, String(id));
     },
   });
-  writeFileSync(join(host, "config.toml"), `model="gpt-5.4"
-model_provider="mock"
-[auto_review]
+  writeFileSync(join(host, "config.toml"), codexConfig(server.port) + `[auto_review]
 timeout_ms=50
-[model_providers.mock]
-name="mock"
-base_url="http://127.0.0.1:${server.port}/v1"
-wire_api="responses"
 `);
   let ssh: Awaited<ReturnType<typeof loopback>> | undefined;
   try {
@@ -190,9 +180,8 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
       writeFileSync(join(host, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
       writeFileSync(join(home, ".config/cli-remote/machine.json"),
         JSON.stringify({ role: "worker", host: env.CLI_REMOTE_HOST, lazy: false }));
-      const wrapper = join(dir, "transport");
-      writeFileSync(wrapper, `#!/bin/sh\necho $$ > ${quote(pidFile)}\nexec ${env.CLI_REMOTE_SSH} "$@"\n`, { mode: 0o700 });
-      env.CLI_REMOTE_SSH = wrapper;
+      transport = faultTransport(dir, env.CLI_REMOTE_SSH);
+      env.CLI_REMOTE_SSH = transport.wrapper;
     }
     const archive = reconnect ? historyFixture(host, home, env.CLI_REMOTE_HOST, work) : undefined;
     const args = ["codex", "doctor", reconnect ? "--daemon" : "--direct"];
@@ -310,7 +299,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
           expect(dropped).toBeGreaterThan(1);
           expect(interrupted).toMatchObject({ state: "reconnecting", nextAttemptAt: expect.any(Number) });
           await reloaded!();
-          expect(Number(readFileSync(pidFile, "utf8"))).not.toBe(dropped);
+          expect(transport!.pid()).not.toBe(dropped);
         }
         if (!approve) {
           expect(inputs).toHaveLength(4);
@@ -405,6 +394,7 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
         const link = connections(work, env)[0];
         expect(link?.autoReview).toBeUndefined();
         expect(link?.lastAutoReview).toBe("approved");
+        if (reconnect) expect(link).toMatchObject({ state: "connected", reconnects: 1 });
         expect(acp.events).not.toContain("session/request_permission");
         expect(readFileSync(join(work, "approved.txt"), "utf8")).toBe(timeoutMs === 600_000 ? "once\n" : "once\nonce\n");
         expect(existsSync(join(host, "approved.txt"))).toBeFalse();
@@ -417,6 +407,14 @@ exec "${process.execPath}" --no-env-file "${import.meta.dir}/usage-vendor.ts" "$
         await acp.call("session/load", { cwd: work, sessionId: reviewed, mcpServers: [] });
         const prompt = (task: string) => acp.call("session/prompt", { sessionId: reviewed,
           prompt: [{ type: "text", text: "TEST_RECOVERY_" + task }] });
+        await transport!.whileOffline(async () => {
+          await until("Codex offline", () => connections(work, env)[0]?.state === "reconnecting");
+          const held = prompt("HELD");
+          acp.send({ method: "session/cancel", params: { sessionId: reviewed } });
+          expect((await Promise.race([held, Bun.sleep(1200).then(() => ({ stopReason: "blocked" }))])).stopReason).toBe("cancelled");
+        });
+        await until("Codex back online", () => connections(work, env)[0]?.state === "connected");
+        expect(recovery).toEqual([]);
         acp.messages.length = 0;
         await expect(prompt("QUOTA")).rejects.toThrow(/usage limit/i);
         expect(acp.messages.join("")).not.toMatch(/usage limit/i);

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, sym
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { orphan } from "../src/codex/orphans";
+import { until } from "./e2e/transport";
 
 const root = join(import.meta.dir, "..");
 function setup() {
@@ -96,6 +97,60 @@ test("cleanup previews before deleting and skips live endpoints, symlinks and se
     expect(readFileSync(join(session, "history.jsonl"), "utf8")).toBe("keep");
   } finally { close(); }
 });
+
+test("cleanup distinguishes a live Codex executor from the same executor after its owner crashes", async () => {
+  const { home, run, close } = setup();
+  const endpoint = mkdtempSync(join(home, "tmp/cli-remote-exec-"));
+  const ready = join(home, "ready");
+  // Endpoint and PID metadata are created only by the isolated owner below.
+  // No model, client login or project commands are needed for an idle listener.
+  const owner = Bun.spawn([process.execPath, "--no-env-file", "-e", `
+    import { writeFileSync } from "node:fs";
+    import { trackExec } from "./src/codex/orphans";
+    import { codexBinary } from "./src/distribution/runtime";
+    const dir = process.env.ENDPOINT;
+    const token = dir + "/token";
+    writeFileSync(token, Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex"), { flag: "wx", mode: 0o600 });
+    const proc = Bun.spawn([codexBinary(), "exec-server", "--listen", "ws://127.0.0.1:0",
+      "--ws-auth", "capability-token", "--ws-token-file", token],
+      { cwd: process.env.HOME, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    process.once("SIGTERM", () => proc.kill());
+    trackExec(dir, proc.pid);
+    let address = "";
+    for await (const data of proc.stdout) {
+      address += Buffer.from(data).toString();
+      if (address.startsWith("ws://127.0.0.1:")) writeFileSync(process.env.HOME + "/ready", String(proc.pid));
+    }
+    await proc.exited;
+  `], { cwd: root, env: { ENDPOINT: endpoint, HOME: home, CODEX_HOME: home, TMPDIR: join(home, "tmp"), PATH: "/usr/bin:/bin" },
+    stdio: ["ignore", "ignore", "ignore"] });
+  try {
+    await until("executor listener", () => existsSync(ready) && Number(readFileSync(ready, "utf8")) > 1);
+    const pid = Number(readFileSync(ready, "utf8"));
+    const metadata = JSON.parse(readFileSync(join(endpoint, "owner.json"), "utf8"));
+    expect(metadata).toMatchObject({ pid, parent: owner.pid });
+    utimesSync(endpoint, 1, 1);
+    const clean = (...args: string[]) => JSON.parse(run("cleanup", "--json", ...args).stdout.toString()).items;
+    expect(clean("--apply")).toBeEmpty();
+    expect(existsSync("/proc/" + pid)).toBeTrue();
+    owner.kill("SIGKILL");
+    await owner.exited;
+    const label = "orphan exec-server " + pid;
+    await until("owner exited", () => orphan(endpoint, false) === label);
+    expect(clean()).toEqual([label]);
+    expect(existsSync("/proc/" + pid)).toBeTrue();
+    expect(clean("--apply")).toEqual([label]);
+    await until("executor stopped", () => !existsSync("/proc/" + pid));
+    expect(clean("--apply")).toEqual(["abandoned endpoint"]);
+    expect(existsSync(endpoint)).toBeFalse();
+    expect(clean()).toBeEmpty();
+  } finally {
+    if (owner.exitCode === null && !owner.signalCode) owner.kill();
+    await owner.exited;
+    orphan(endpoint, true);
+    close();
+  }
+}, 15000);
 
 test("connection stream follows the exact worker, center and project, and forgets an exited process", async () => {
   const { home, run, close } = setup();

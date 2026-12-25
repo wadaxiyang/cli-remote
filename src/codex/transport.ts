@@ -16,7 +16,7 @@ export type Channel = {
   reviews: AutoReviews;
   registerSession?: (id: string) => void;
   ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout"> & { drainWhenIdle?: import("../channel").DrainWhenIdle };
-  url: string; token: string; publish: (servers: Record<string, any>) => object;
+  url: string; token: string; publish: (servers: Record<string, any>, scope: AbortSignal) => object;
 };
 
 export async function connect(host: string, signal: AbortSignal, fail: (e: Error) => void, onReconnecting?: (pending: boolean) => void): Promise<Channel> {
@@ -77,7 +77,7 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
     const ssh = await connectRelay(codexSsh(host), { exec: port, mcp: mcp.port, onRetry, onReconnecting }, signal, fail);
     return {
       reviews, retries, ssh, registerSession: ssh.registerSession, url: `ws://127.0.0.1:${ssh.ports.exec}`, token,
-      publish: servers => mcp.publish(servers, ssh.ports.mcp),
+      publish: (servers, scope) => mcp.publish(servers, ssh.ports.mcp, scope),
     };
   }
   // Let sshd allocate the port atomically. Only accept OpenSSH's confirmation
@@ -91,7 +91,7 @@ export async function connect(host: string, signal: AbortSignal, fail: (e: Error
         ports.set(Number(match[2]), Number(match[1]));
         if (ports.has(port) && ports.has(mcp.port)) resolve({
           reviews, retries, ssh, url: `ws://127.0.0.1:${ports.get(port)}`, token,
-          publish: servers => mcp.publish(servers, ports.get(mcp.port)!),
+          publish: (servers, scope) => mcp.publish(servers, ports.get(mcp.port)!, scope),
         });
       } else if (line.includes("codex_core::responses_retry")) {
         const hint = retryTiming(line);

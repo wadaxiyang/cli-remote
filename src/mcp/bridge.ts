@@ -28,12 +28,20 @@ export function bridge(name: string, config: Remote, cwd: string, signal?: Abort
   let unauthorized: StreamableHTTPClientTransport | SSEClientTransport | undefined;
 
   const connect = () => (client ??= (async () => {
+    signal?.throwIfAborted();
     const c = new Client({ name: "cli-remote", version: "1.0.0" }), t = transport(config, cwd, auth);
-    try { await c.connect(t); } catch (e) {
+    // The stdio process is already running while initialize is outstanding.
+    const close = () => { void c.close().catch(() => {}); };
+    signal?.addEventListener("abort", close, { once: true });
+    c.onclose = () => signal?.removeEventListener("abort", close);
+    try {
+      await c.connect(t, { signal });
+      signal?.throwIfAborted();
+    } catch (e) {
+      signal?.removeEventListener("abort", close);
       if (e instanceof UnauthorizedError && !(t instanceof StdioClientTransport)) unauthorized = t;
       throw e;
     }
-    signal?.addEventListener("abort", () => void c.close());
     return c;
   })().catch((e) => {
     client = undefined;
