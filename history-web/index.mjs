@@ -10,8 +10,9 @@ const label = (v) => (typeof v === "string" ? v.trim().slice(0, 200) : "");
 
 function file(path) {
   try {
-    const stat = lstatSync(path);
-    if (stat.isFile() && stat.uid === process.getuid() && realpathSync(path) === path) return stat;
+    const stat = lstatSync(path, { bigint: true });
+    if (stat.isFile() && stat.nlink === 1n && stat.uid === BigInt(process.getuid()) && realpathSync(path) === path)
+      return stat;
   } catch {}
 }
 
@@ -361,13 +362,17 @@ export function catalog(ctx, key) {
         path = native(home, row, threads, active);
       } catch {}
       const stat = path && file(path);
-      if (key) return stat?.size ? { path, backend: row.backend } : undefined;
+      if (key) {
+        if (!stat?.size) return;
+        const { dev, ino, birthtimeNs } = stat;
+        return { path, backend: row.backend, identity: { dev, ino, birthtimeNs } };
+      }
       const { scope, runtime, viewUpdated, ...info } = row;
       sessions.push({
         ...info,
         worker,
         available: !!stat?.size,
-        updated: Math.max(row.updated, Math.trunc(stat?.mtimeMs || 0)),
+        updated: Math.max(row.updated, Number(stat?.mtimeMs || 0)),
       });
     }
     if (!key) return { workers, sessions: sessions.sort((a, b) => b.updated - a.updated) };

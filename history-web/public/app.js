@@ -306,7 +306,11 @@ async function open(s) {
       view.append(
         el(
           "p",
-          data.error === "size" ? "记录超过 32 MiB，未加载正文。" : "没有可展示的用户或助手文本。",
+          data.error === "size"
+            ? "记录超过 32 MiB，未加载正文。"
+            : data.error === "changed"
+              ? "记录文件或归属已变化，未加载正文。请刷新列表。"
+              : "没有可展示的用户或助手文本。",
           "empty",
         ),
       );

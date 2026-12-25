@@ -42,12 +42,17 @@ export function visible(backend, entry) {
 }
 
 // A single oversized or unsupported transcript must not take down the viewer.
-export function readMessages({ path, backend }) {
+export function readMessages({ path, backend, identity }) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   const max = 32 * 1024 * 1024;
   try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.uid !== process.getuid() || st.size > max) return { error: "size" };
+    const st = fstatSync(fd, { bigint: true });
+    // The archive can still grow after catalog selection. A different inode
+    // or a hard link to another project must never supply its contents.
+    if (!st.isFile() || st.nlink !== 1n || st.uid !== BigInt(process.getuid()) ||
+        (identity && (identity.dev !== st.dev || identity.ino !== st.ino || identity.birthtimeNs !== st.birthtimeNs)))
+      return { error: "changed" };
+    if (st.size > max) return { error: "size" };
     const source = readFileSync(fd);
     const data = /\.zst(d)?$/.test(path) ? zstdDecompressSync(source, { maxOutputLength: max }) : source;
     const messages = [];
