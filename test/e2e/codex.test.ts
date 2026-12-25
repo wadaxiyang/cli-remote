@@ -469,15 +469,14 @@ exec ${env.CLI_REMOTE_SSH} "$@"
         process.kill(pid, "SIGTERM");
         await Bun.sleep(250);
       } finally { await old.close(); }
-      const check = (code?: string) => {
-        const result = Bun.spawnSync([...entry, "codex", "recovery", reviewed, "--json", ...(code ? ["--release"] : [])],
-          { cwd: work, env, stdin: code ? Buffer.from(code + "\n") : "ignore", timeout: 20_000 });
+      const check = (release = false) => {
+        const result = Bun.spawnSync([...entry, "codex", "recovery", reviewed, "--json", ...(release ? ["--release"] : [])],
+          { cwd: work, env, stdin: "ignore", timeout: 20_000 });
         expect(result.exitCode, result.stderr.toString()).toBe(0);
         return JSON.parse(result.stdout.toString());
       };
-      const preview = check();
-      expect(preview.state).toBe("detached");
-      expect(check(preview.confirm)).toEqual({ state: "released" });
+      // One explicit command, with no preview, input or confirmation code.
+      expect(check(true)).toEqual({ state: "released" });
       rmSync(outage);
       const resumed = client("codex", work, env, false);
       try {

@@ -181,7 +181,7 @@ test("a preview belongs to one detached epoch, never to a live, shared or ambigu
     await wait(async () => (await query()).activity === "approval");
     expect((await query({ worker: crypto.randomUUID() })).state).toBe("absent");
     expect((await query({ owner: "c".repeat(64) })).state).toBe("absent");
-    expect((await query({ confirm: crypto.randomUUID() })).state).toBe("connected");
+    expect((await query({ release: true })).state).toBe("connected");
     old.socket.destroy();
     await wait(async () => (await lab.status())[0]?.state === "detached");
     const preview = await query();
@@ -190,17 +190,17 @@ test("a preview belongs to one detached epoch, never to a live, shared or ambigu
     const next = lab.open(2, scope);
     expect((await next.next()).type).toBe("ok");
     await next.next();
-    expect((await query({ confirm: preview.confirm })).state).toBe("connected");
+    expect((await query({ release: preview.disconnectId })).state).toBe("connected");
     next.socket.destroy();
     await wait(async () => (await lab.status())[0]?.state === "detached");
-    expect((await query({ confirm: preview.confirm })).state).toBe("changed");
+    expect((await query({ release: preview.disconnectId })).state).toBe("changed");
     const fresh = await query();
     const another = lab.open(1, { ...scope, id: "other", spawn: { ...lab.spawn, cwd: "other" } });
     await another.next();
     await another.next();
     another.send({ type: "codexOwner", owner, shared: false });
     await wait(async () => (await query()).state === "shared");
-    expect((await query({ confirm: fresh.confirm })).state).toBe("shared");
+    expect((await query({ release: fresh.disconnectId })).state).toBe("shared");
     another.send({ type: "close" });
     await wait(async () => (await lab.status()).length === 1);
     const multi = lab.open(3, scope);
@@ -229,10 +229,11 @@ export HOME=${quote(lab.home)}
 exec sh -c "$cmd"
 `, { mode: 0o700 });
   const env = { HOME: cwd, PATH: "/usr/bin:/bin", CLI_REMOTE_SSH: ssh, CLI_REMOTE_CENTER_ID: lab.center };
-  const cli = async (code?: string, extra: string[] = [], project = cwd) => {
+  const cli = async (extra: string[] = [], project = cwd, expected?: string) => {
     const p = Bun.spawn([process.execPath, "--no-env-file", lab.main, "codex", "recovery", "thread", "--json",
-      ...extra, ...(code ? ["--release"] : [])], {
-      cwd: project, env, stdin: code ? new Blob([code + "\n"]) : "ignore", stdout: "pipe", stderr: "pipe",
+      ...extra], {
+      cwd: project, env: { ...env, CLI_REMOTE_EXPECT_DISCONNECT: expected },
+      stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
     const out = await new Response(p.stdout).text();
     return { ok: await p.exited === 0, data: out ? JSON.parse(out) : undefined, error: await new Response(p.stderr).text() };
@@ -254,8 +255,9 @@ exec sh -c "$cmd"
   try {
     await wait(async () => (await lab.status())[0]?.inSeq === 2);
     expect((await cli()).data).toMatchObject({ state: "connected" });
-    expect((await cli(undefined, ["--host", "elsewhere"])).ok).toBe(false);
-    expect((await cli(undefined, [], lab.home)).ok).toBe(false);
+    expect((await cli(["--release"])).ok).toBe(false);
+    expect((await cli(["--host", "elsewhere", "--release"])).ok).toBe(false);
+    expect((await cli(["--release"], lab.home)).ok).toBe(false);
     const live = lab.open(1, { spawn: { ...lab.spawn, cwd: "other" } });
     expect((await live.next()).type).toBe("ok");
     await live.next();
@@ -265,10 +267,19 @@ exec sh -c "$cmd"
     expect(lab.locked()).toBe(true);
     const first = (await cli()).data;
     expect(first.state).toBe("detached");
-    const code = (await cli()).data.confirm;
-    expect((await cli(first.confirm)).ok).toBe(false);
+    expect(first.confirm).toBeUndefined();
+    expect(typeof first.disconnectId).toBe("string");
+    const plain = Bun.spawnSync([process.execPath, "--no-env-file", lab.main, "codex", "recovery", "thread"],
+      { cwd, env, stdin: "ignore", timeout: 5000 });
+    expect(plain.success).toBe(true);
+    expect(plain.stdout.toString()).toContain("--release");
+    expect(plain.stdout.toString()).not.toContain(first.disconnectId);
+    expect((await cli()).data.disconnectId).toBe(first.disconnectId);
+    expect((await cli(["--release"], cwd, crypto.randomUUID())).ok).toBe(false);
     expect(lab.locked()).toBe(true);
-    const results = await Promise.all([cli(code), cli(code)]);
+    // Paseo supplies only the disconnect it displayed, with no stdin.
+    const release = () => cli(["--release"], cwd, first.disconnectId);
+    const results = await Promise.all([release(), release()]);
     expect(results.filter(r => r.ok).map(r => r.data)).toEqual([{ state: "released" }]);
     expect(lab.locked()).toBe(false);
     expect((await cli()).data.state).toBe("absent");

@@ -13,7 +13,10 @@ import { centerGuard, readLine, REMOTE_PATH } from "../wire";
 // cross SSH. They cannot attach to a relay or read its replay buffer.
 export const owner = z.string().regex(/^[a-f0-9]{64}$/);
 export const recoveryRequest = z.object({
-  center: z.uuidv4(), worker: z.uuidv4(), owner, confirm: z.uuidv4().optional(),
+  center: z.uuidv4(), worker: z.uuidv4(), owner,
+  // A shell release targets the current disconnect. Paseo pins the exact
+  // disconnect it displayed, even across reconnect/disconnect cycles.
+  release: z.union([z.literal(true), z.uuidv4()]).optional(),
 }).strict();
 export type RecoveryRequest = z.infer<typeof recoveryRequest>;
 const activity = z.enum(["idle", "running", "approval"]);
@@ -21,7 +24,7 @@ export const recoveryReply = z.union([
   z.object({ state: z.enum(["untracked", "absent", "shared", "changed", "released"]) }).strict(),
   z.object({ state: z.literal("connected"), activity: activity.optional() }).strict(),
   z.object({ state: z.literal("detached"), lastActivity: activity.optional(),
-    elapsedMs: z.number().nonnegative(), remainingMs: z.number().nonnegative(), confirm: z.uuidv4() }).strict(),
+    elapsedMs: z.number().nonnegative(), remainingMs: z.number().nonnegative(), disconnectId: z.uuidv4() }).strict(),
 ]);
 export type RecoveryReply = z.infer<typeof recoveryReply>;
 
@@ -83,20 +86,16 @@ export async function recoveryCommand(args: string[]) {
   if (!center) throw new Error("Center identity unavailable");
   process.env.CLI_REMOTE_CENTER_ID = center;
   const ref = recoveryOwner(m.host, id, false);
-  let confirm: string | undefined;
-  if (release) {
-    if (process.stdin.isTTY) console.error("Stops the disconnected session, including pending work and approvals. Paste the fresh confirmation code:");
-    confirm = z.uuidv4().safeParse(await inputLine()).data;
-    if (!confirm || !ref) throw new Error("Preview this session again before release");
-  }
-  const result: RecoveryReply = ref ? await query(m.host, { worker: nodeId(), center, owner: ref, confirm })
-    : { state: "untracked" };
-  if (release && result.state !== "released") throw new Error("Session changed or confirmation expired. Preview again.");
+  const expected = process.env.CLI_REMOTE_EXPECT_DISCONNECT;
+  const result: RecoveryReply = ref ? await query(m.host, {
+    worker: nodeId(), center, owner: ref,
+    release: release ? (expected === undefined ? true : z.uuidv4().parse(expected)) : undefined,
+  }) : { state: "untracked" };
+  if (release && result.state !== "released") throw new Error(`Cannot release this Codex session (${result.state}). Check its status again.`);
   if (json) return console.log(JSON.stringify(result));
   if (result.state === "detached") {
     console.log(`detached for ${Math.floor(result.elapsedMs / 1000)}s, last activity: ${result.lastActivity ?? "unknown"}, retention: ${Math.ceil(result.remainingMs / 1000)}s`);
-    console.log("Release can interrupt unfinished work and invalidate approvals. History is kept. To confirm, run the same command with --release and paste this code within 60 seconds:");
-    console.log(result.confirm);
+    console.log("Use --release to stop this instance immediately. Unfinished work and approvals may be lost. Saved history is kept.");
   } else if (result.state === "connected") console.log("connected", result.activity ?? "unknown");
   else console.log(result.state);
 }

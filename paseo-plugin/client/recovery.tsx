@@ -13,8 +13,6 @@ function duration(ms: number) {
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 }
 
-// Inspection is manual, even in the footer. A background poll in another
-// panel must not silently replace an open confirmation on the center.
 export function CodexRecovery({ workspaceId, agentId, c, compact }: Props) {
   const t = useWords();
   const call = useRpc(recovery);
@@ -29,12 +27,13 @@ export function CodexRecovery({ workspaceId, agentId, c, compact }: Props) {
   });
   const { data, isPending, isError } = request;
   const age = data ? Math.max(0, Date.now() - data.started) : 0;
-  const valid = !!data?.token && age < (data.validMs ?? 0);
+  const counting = data?.state === "detached" && age < (data.remainingMs ?? 0);
+  const valid = !!data?.token && (data.state === "absent" || counting);
   useEffect(() => {
-    if (!valid) return;
+    if (!counting) return;
     const timer = setInterval(() => tick(n => n + 1), 1000);
     return () => clearInterval(timer);
-  }, [valid]);
+  }, [counting]);
   const scope = { workspaceId, agentId };
   const check = <Button c={c} text={isPending ? t("Checking…", "处理中…")
     : t("Check Codex session", "检查 Codex 会话")} disabled={isPending}
@@ -51,7 +50,7 @@ export function CodexRecovery({ workspaceId, agentId, c, compact }: Props) {
       busy: t("Paseo is active or reload is unavailable.", "Paseo 会话仍在使用中，或当前版本不支持重载。"),
       detached: t("The old client disconnected. You can wait for automatic release.", "旧客户端已断开，可以等待自动释放。"),
       absent: t("No matching relay. Retry opening the saved conversation.", "没有匹配的实例，可尝试重新打开已保存的对话。"),
-      changed: t("State changed or confirmation expired. Check again.", "状态已变化或确认已过期，请重新检查。"),
+      changed: t("Session changed. Check again.", "会话状态已变化，请重新检查。"),
       released: t("Released. Reopening is unconfirmed. Check before retrying.", "旧实例已结束，尚未确认对话恢复。请重新检查后再试。"),
       reopened: t("Conversation reopened. No message was sent.", "对话已重新打开，未发送消息。"),
     })[data.state]}</Text>}
@@ -67,7 +66,7 @@ export function CodexRecovery({ workspaceId, agentId, c, compact }: Props) {
         "Stop only this conversation’s old process? Unfinished work may be lost and pending approvals will expire. Saved history stays. No commands will be replayed.",
         "确认结束本对话的旧进程？未完成的工作可能丢失，待审批请求将失效。保留已保存的历史，不会重放命令。")}</Text>}
     </>}
-    {!!data?.token && !valid && <Text style={{ color: c.statusWarning }}>{t("Preview expired. Check again.", "预览已过期，请重新检查。")}</Text>}
+    {!!data?.token && !valid && <Text style={{ color: c.statusWarning }}>{t("Estimated retention time elapsed. Check again.", "预计保留时间已到，请重新检查。")}</Text>}
     <View style={line}>
       {confirm && valid ? <Button c={c} text={t("Cancel", "取消")} press={() => setConfirm(false)} /> : check}
       {valid && data?.token && (data.state === "absent"

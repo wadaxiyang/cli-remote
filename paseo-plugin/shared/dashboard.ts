@@ -90,6 +90,5 @@ export const recovery = defineRpc({
     state: z.enum(["untracked", "connected", "shared", "absent", "detached", "released", "reopened", "busy", "changed"]),
     activity: activity.optional(), elapsedMs: z.number().nonnegative().optional(),
     remainingMs: z.number().nonnegative().optional(), token: z.uuidv4().optional(),
-    validMs: z.number().nonnegative().optional(),
   }).strict(),
 });

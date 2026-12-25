@@ -133,7 +133,7 @@ type Instance = {
   codex?: {
     key: string; epoch: number; centerId?: string; workerId?: string;
     owners: Set<string>; shared: boolean; lastActivity?: InstanceInfo["activity"];
-    preview?: { code: string; until: number };
+    disconnectId?: string;
   };
   drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
@@ -188,6 +188,7 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
   const detachInst = (inst: Instance) => {
     inst.state = "detached";
     if (inst.codex) {
+      inst.codex.disconnectId = randomUUID();
       inst.codex.lastActivity = inst.activity;
       inst.activity = undefined;
     }
@@ -465,22 +466,17 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
         const matches = [...instances.values()].filter(i => i.state !== "exited" &&
           i.workerId === q.worker && i.codex?.centerId === q.center && i.codex.workerId === q.worker && i.codex.owners.has(q.owner));
         const inst = matches[0], c = inst?.codex;
-        if (!inst || !c) return endJson({ state: q.confirm ? "changed" : "absent" });
+        if (!inst || !c) return endJson({ state: q.release ? "changed" : "absent" });
         if (matches.length !== 1 || c.shared || c.owners.size !== 1) return endJson({ state: "shared" });
-        if (inst.state !== "detached" || inst.client || inst.replaying || !inst.detachedAt)
+        if (inst.state !== "detached" || inst.client || inst.replaying || !inst.detachedAt || !c.disconnectId)
           return endJson({ state: "connected", activity: inst.activity });
-        const now = Date.now(), elapsedMs = Math.max(0, now - inst.detachedAt);
-        if (!q.confirm) {
-          c.preview = { code: randomUUID(), until: now + 60_000 };
-          return endJson({ state: "detached", lastActivity: c.lastActivity, elapsedMs,
-            remainingMs: Math.max(0, lingerMs - elapsedMs), confirm: c.preview.code });
-        }
+        const elapsedMs = Math.max(0, Date.now() - inst.detachedAt);
+        if (!q.release) return endJson({ state: "detached", lastActivity: c.lastActivity, elapsedMs,
+          remainingMs: Math.max(0, lingerMs - elapsedMs), disconnectId: c.disconnectId });
         // No await between the final ownership/attachment check and removal.
-        // Reattaching even once invalidates the preview for this disconnect.
-        if (c.preview?.code !== q.confirm || c.preview.until <= now || elapsedMs >= lingerMs ||
+        if ((q.release !== true && q.release !== c.disconnectId) || elapsedMs >= lingerMs ||
             inst.child.exitCode !== null || inst.child.signalCode !== null)
           return endJson({ state: "changed" });
-        c.preview = undefined;
         querying = true;
         parser.stop();
         inst.child.once("close", () => endJson({ state: "released" }));
@@ -542,7 +538,7 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
       if (inst.state === "exited" && req.out === inst.outSeq && !inst.stderrPending && inst.exitDelivered) return fail("gone", "session exited");
       if (inst.codex) {
         inst.codex.epoch = epoch;
-        inst.codex.preview = undefined;
+        inst.codex.disconnectId = undefined;
         inst.activity = undefined;
         // Retire the old transport only after checking ownership and cursor.
         // The child and both sequence spaces survive the switch.

@@ -14,8 +14,8 @@ function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "recovery-plugin-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const command = join(dir, "cli");
-  const code = randomUUID();
-  // Use a real child with separate stdout/stderr and a one-line stdin.
+  const disconnectId = randomUUID();
+  // Use a real child with separate stdout/stderr without interactive input.
   writeFileSync(command, `#!/bin/sh
 set -eu
 test "$PWD" = "${dir}"
@@ -25,8 +25,7 @@ echo private >&2
 test "$1 $2 $3 $4 $5 $6" = "codex recovery native --json --host saved"
 if [ "$#" = 7 ]; then
   test "$7" = --release
-  read -r input
-  test "$input" = "${code}"
+  test "$CLI_REMOTE_EXPECT_DISCONNECT" = "${disconnectId}"
   echo '{"state":"released"}'
   echo '{"state":"absent"}' > state
 else
@@ -34,7 +33,7 @@ else
 fi
 `, { mode: 0o700 });
   const set = (value: object) => writeFileSync(join(dir, "state"), JSON.stringify(value));
-  set({ state: "detached", lastActivity: "approval", elapsedMs: 12000, remainingMs: 80000, confirm: code });
+  set({ state: "detached", lastActivity: "approval", elapsedMs: 12000, remainingMs: 80000, disconnectId });
   const c = connectionSchema.parse({ host: "saved", command, sshCommand: "saved-ssh" });
   let handler!: Function;
   const active = selections();
@@ -58,11 +57,11 @@ fi
   } };
   const call = async (action = "inspect", token?: string) =>
     recovery.output.parse(await handler(recovery.input.parse({ ...target, action, ...(token && { token }) }), ctx));
-  return { active, call, a, c, set, code, target, ref, reloads: () => reloads, checks: () => checks,
+  return { active, call, a, c, set, disconnectId, target, ref, reloads: () => reloads, checks: () => checks,
     calls: () => readFileSync(join(dir, "calls"), "utf8").trim().split("\n") };
 }
 
-test("recovery RPC hides the native ID and code, rejects injected selectors and reopens only once", async t => {
+test("recovery RPC hides the native and disconnect IDs, rejects injected selectors and reopens only once", async t => {
   const f = fixture(t);
   for (const arg of ["cwd", "sessionId", "host", "args", "command", "confirm"])
     assert.equal(recovery.input.safeParse({ ...f.target, action: "inspect", [arg]: "/" }).success, false);
@@ -71,8 +70,8 @@ test("recovery RPC hides the native ID and code, rejects injected selectors and 
   assert.equal(data.state, "detached");
   assert.equal(data.activity, "approval");
   assert.equal(data.remainingMs, 80000);
-  assert.ok(data.token && data.validMs && data.validMs <= 60000);
-  assert.ok(!JSON.stringify(data).includes(f.code) && !JSON.stringify(data).includes("native"));
+  assert.ok(data.token);
+  assert.ok(!JSON.stringify(data).includes(f.disconnectId) && !JSON.stringify(data).includes("native"));
   assert.equal(f.reloads(), 0);
   const results = await Promise.all([f.call("release", data.token), f.call("release", data.token)]);
   assert.deepEqual(results.map(r => r.state).sort(), ["busy", "reopened"]);
@@ -124,7 +123,7 @@ test("recovery fails closed on a different provider, project, identity or launch
   assert.equal(f.reloads(), 0);
 });
 
-test("a turn, pending approval, background work or expired preview blocks release", async t => {
+test("a turn, pending approval or background work blocks release", async t => {
   const f = fixture(t);
   for (const [key, value] of Object.entries({ status: "running", activeTurn: {}, nextTurnPending: true,
     pendingPermissions: [{}], backgroundWork: { count: 1 } })) {
@@ -134,13 +133,18 @@ test("a turn, pending approval, background work or expired preview blocks releas
     assert.equal((await f.call("release", data.token)).state, "changed");
     f.a[key] = old;
   }
+  assert.ok(f.calls().every(x => !x.includes("--release")));
+  assert.equal(f.reloads(), 0);
+});
+
+test("the same disconnect can be released after a minute without entering a code", async t => {
+  const f = fixture(t);
   const before = await f.call();
   const later = Date.now() + 61_000;
   const mock = t.mock.method(Date, "now", () => later);
-  try { assert.equal((await f.call("release", before.token)).state, "changed"); }
+  try { assert.equal((await f.call("release", before.token)).state, "reopened"); }
   finally { mock.mock.restore(); }
-  assert.ok(f.calls().every(x => !x.includes("--release")));
-  assert.equal(f.reloads(), 0);
+  assert.equal(f.reloads(), 1);
 });
 
 test("release remains visible if a turn arrives before reload or reload fails", async t => {

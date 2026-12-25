@@ -26,17 +26,17 @@ const activity = z.enum(["idle", "approval", "running"]);
 const reply = z.union([
   z.object({ state: z.enum(["shared", "absent", "released", "untracked", "changed"]) }).strict(),
   z.object({ state: z.literal("connected"), activity: activity.optional() }).strict(),
-  z.object({ state: z.literal("detached"), confirm: z.uuidv4(), lastActivity: activity.optional(),
+  z.object({ state: z.literal("detached"), disconnectId: z.uuidv4(), lastActivity: activity.optional(),
     remainingMs: z.number().nonnegative(), elapsedMs: z.number().nonnegative() }).strict(),
 ]);
 
-type Preview = { scope: string; until: number; code?: string };
+type Preview = { scope: string; disconnectId?: string };
 type Result = z.infer<typeof recovery.output>;
 type Directory = (ctx: PluginHandlerContext, id: string) => Promise<string>;
 
 export function registerRecovery(server: PluginServerContext, read: () => Promise<Connection>,
   active: ReturnType<typeof selections>, directory: Directory) {
-  // Only this server sees the CLI confirmation. A UI ticket cannot change the
+  // Only this server sees the disconnect ID. A UI ticket cannot change the
   // command, workspace, saved conversation, provider settings or operation.
   const previews = new Map<string, Preview>();
   const pending = new Set<string>();
@@ -64,18 +64,22 @@ export function registerRecovery(server: PluginServerContext, read: () => Promis
         return { scope, busy, plan, cwd, id, host: c.host };
       };
       const target = await current();
-      const exec = async (code?: string) => {
+      const exec = async (disconnectId?: string) => {
         const args = ["codex", "recovery", target.id, "--json"];
         if (target.host) args.push("--host", target.host);
-        if (code) args.push("--release");
-        const result = await run(target.plan, args, 20_000, undefined, target.cwd, undefined, code);
+        // Pin the disconnect shown in the panel. The daemon compares it in
+        // the same operation that checks attachment and removes the relay.
+        const plan = { ...target.plan, env: { ...target.plan.env } };
+        if (disconnectId) {
+          args.push("--release");
+          plan.env.CLI_REMOTE_EXPECT_DISCONNECT = disconnectId;
+        }
+        const result = await run(plan, args, 20_000, undefined, target.cwd);
         if (result.ok) {
           try { return reply.parse(JSON.parse(result.output)); } catch { /* Never surface raw CLI output. */ }
         }
         throw new Error("Cannot verify recovery. Check the CLI and inspect again.");
       };
-      const now = Date.now();
-      for (const [token, item] of previews) if (now >= item.until) previews.delete(token);
       if (action === "inspect") {
         const data = await exec();
         if (data.state === "connected") return data;
@@ -84,21 +88,20 @@ export function registerRecovery(server: PluginServerContext, read: () => Promis
         if (target.busy || typeof ref.reload !== "function") return { state: "busy" };
         if (previews.size >= 256) previews.delete(previews.keys().next().value!);
         const token = randomUUID();
-        const validMs = Math.max(0, Math.min(60_000 - (Date.now() - now), data.state === "detached" ? data.remainingMs : Infinity));
-        previews.set(token, { scope: target.scope, until: Date.now() + validMs,
-          code: data.state === "detached" ? data.confirm : undefined });
+        previews.set(token, { scope: target.scope,
+          disconnectId: data.state === "detached" ? data.disconnectId : undefined });
         return data.state === "detached"
-          ? { state: data.state, activity: data.lastActivity, elapsedMs: data.elapsedMs, remainingMs: data.remainingMs, token, validMs }
-          : { state: data.state, token, validMs };
+          ? { state: data.state, activity: data.lastActivity, elapsedMs: data.elapsedMs, remainingMs: data.remainingMs, token }
+          : { state: data.state, token };
       }
       const preview = previews.get(input.token);
       previews.delete(input.token);
-      if (!preview || preview.scope !== target.scope || !!preview.code !== (action === "release") ||
+      if (!preview || preview.scope !== target.scope || !!preview.disconnectId !== (action === "release") ||
           target.busy || typeof ref.reload !== "function") return { state: "changed" };
-      if (preview.code && (await exec(preview.code)).state !== "released") return { state: "changed" };
+      if (preview.disconnectId && (await exec(preview.disconnectId)).state !== "released") return { state: "changed" };
       // The SDK reload interrupts a running turn. Re-read both sides after
       // the SSH round trip and keep a successful release visible on failure.
-      const fallback = { state: preview.code ? "released" : "changed" } as const;
+      const fallback = { state: preview.disconnectId ? "released" : "changed" } as const;
       try {
         if ((await exec()).state !== "absent") return fallback;
         const fresh = await current();

@@ -55,7 +55,6 @@ export function run(
   signal?: AbortSignal,
   cwd = homedir(),
   progress?: (stage: string) => void,
-  stdin?: string,
 ): Promise<{ ok: boolean; output: string }> {
   return new Promise((resolve) => {
     const child = execFile(
@@ -83,7 +82,6 @@ export function run(
         });
       },
     );
-    if (stdin !== undefined) child.stdin?.on("error", () => {}).end(stdin + "\n");
     if (progress) {
       let pending = "";
       child.stderr?.on("data", chunk => {
