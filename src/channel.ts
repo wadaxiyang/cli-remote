@@ -1,3 +1,4 @@
+import { recoveryOwner } from "./codex/recovery";
 import pkg from "../package.json";
 import { linkMetrics, linkState, type Activity } from "./connections";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -38,7 +39,7 @@ const killIfAlive = (p: ChildProcess | undefined, sig: NodeJS.Signals = "SIGTERM
 const killSoon = (p: ChildProcess, ms: number) => setTimeout(() => killIfAlive(p), ms).unref();
 
 /** Reconnecting NDJSON channel to the remote `cli-remoted attach` door with bidirectional sequence resume. */
-export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: DrainWhenIdle; canDrain: () => boolean; registerSession: (id: string) => void } {
+export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: DrainWhenIdle; canDrain: () => boolean; openingThread: () => void; registerSession: (id: string) => void } {
   const id = randomUUID();
   const codex = opts.spawn.argv[0] === "cli-remoted" && opts.spawn.argv[1] === "codex-relay";
   const attachKey = opts.spawn.claude || codex ? randomUUID() : undefined;
@@ -57,14 +58,42 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   // Optional control frames have their own acknowledgements. They cannot advance
   // the input cursor or block replay, draining, or closing the vendor channel.
   const history = new Map<string, string>();
+  let worker: ReturnType<typeof boundWorker>;
   let historyWorker: string | undefined, indexing = false;
   let lastOut = 0, nextIn = 0, attempt = 0, connectedOnce = false, attempted = false, ready = false, finished = false, killed = false;
   let exitCode: number | null = null, signalCode: NodeJS.Signals | null = null, chunkOut = "";
   let child: ChildProcess | undefined, reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  const control = (line: string) => {
+    const output = child?.stdin;
+    if (!ready || !output?.writable) return;
+    const blocked = output.writableNeedDrain;
+    if (!output.write(line) && !blocked) output.once("drain", flushInput);
+  };
   const sendHistory = (line: string) => {
-    if (ready && indexing && child?.stdin?.writable && !child.stdin.write(line)) child.stdin.once("drain", flushInput);
+    if (indexing) control(line);
+  };
+  // Announce a second thread before its RPC can reach the relay. A dropped
+  // response must never leave a multi-session instance eligible for release.
+  const owners = new Set<string>();
+  let opened = false, shared = false;
+  const announce = (owner?: string) => {
+    control(encodeMsg({ type: "codexOwner", owner, shared }));
+  };
+  const openingThread = () => {
+    if (opened && !shared) { shared = true; announce(); }
+    opened = true;
   };
   const registerSession = (id: string) => {
+    if (codex && !finished && opts.workerHost && worker && process.env.CLI_REMOTE_CENTER_ID && owners.size < 128) {
+      try {
+        const ref = recoveryOwner(opts.workerHost, id, true);
+        if (ref && !owners.has(ref)) {
+          shared ||= owners.size > 0;
+          owners.add(ref);
+          announce(ref);
+        }
+      } catch { shared = true; announce(); }
+    }
     if (!indexing || finished || history.has(id) || history.size >= 128) return;
     try {
       const cwd = realpathSync(process.cwd());
@@ -111,8 +140,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     if (!track || finished) return;
     const activity = drain?.activity?.();
     if (activity && activity !== lastActivity && ready && child?.stdin?.writable && !child.stdin.writableNeedDrain) {
-      const output = child.stdin;
-      if (!output.write(encodeMsg({ type: "activity", value: activity }))) output.once("drain", flushInput);
+      control(encodeMsg({ type: "activity", value: activity }));
       lastActivity = activity;
     }
     linkMetrics({ lastContact, replayBytes, lingerMs, pendingInputs: inQueue.size, activity, reloadPending: !!drainTimer });
@@ -214,7 +242,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
     const resumed = connectedOnce;
     proc.stdin!.on("error", () => {});
     proc.stderr!.on("data", (chunk: Buffer) => process.stderr.write(chunk));
-    let worker: ReturnType<typeof boundWorker>;
+    worker = undefined;
     try { worker = opts.workerHost ? boundWorker(opts.workerHost) : undefined; }
     catch { console.error("cli-remote: worker identity unavailable"); }
     proc.stdin!.write(encodeMsg({ type: "hello", codexEpoch: codex ? ++epoch : undefined, attachKey, replay: true, centerId: process.env.CLI_REMOTE_CENTER_ID, drain: true, clientVersion: pkg.version, worker, protocol: PROTOCOL, id, out: lastOut, ...(connectedOnce ? {} : { spawn: opts.spawn }), ...(steal ? { steal: true } : {}) }));
@@ -274,6 +302,10 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
           settled();
           if (resumed) opts.onReconnecting?.(false);
           if (track && (resumed || opts.spawn.argv[0] === "claude")) linkState("connected");
+          if (codex) {
+            if (shared) announce();
+            for (const ref of owners) announce(ref);
+          }
           flushInput();
           if (indexing) for (const line of history.values()) sendHistory(line);
           return;
@@ -282,7 +314,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
         if (!ready && msg.type !== "out" && msg.type !== "stderr") return reject("missing daemon replay confirmation", 1);
         if (msg.type === "codexProbe" && codex) {
           if (proc.stdin.writable && !proc.stdin.writableNeedDrain) {
-            if (!proc.stdin.write(encodeMsg({ type: "codexAlive", probe: msg.probe }))) proc.stdin.once("drain", flushInput);
+            control(encodeMsg({ type: "codexAlive", probe: msg.probe }));
             lastActivity = undefined;
           }
           return;
@@ -331,7 +363,7 @@ export function channel(opts: ChannelOptions): SpawnLike & { drainWhenIdle: Drai
   else { opts.signal?.addEventListener("abort", onAbort, { once: true }); connect(); }
 
   return {
-    stdin, stdout, registerSession,
+    stdin, stdout, registerSession, openingThread,
     get killed() { return killed; }, get exitCode() { return exitCode; }, get signalCode() { return signalCode; },
     kill: (signal) => stop(signal),
     canDrain,

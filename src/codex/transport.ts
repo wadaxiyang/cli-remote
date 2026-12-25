@@ -15,7 +15,7 @@ export type Channel = {
   retries: CodexRetries;
   reviews: AutoReviews;
   registerSession?: (id: string) => void;
-  ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout"> & { drainWhenIdle?: import("../channel").DrainWhenIdle };
+  ssh: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout"> & { openingThread?: () => void; drainWhenIdle?: import("../channel").DrainWhenIdle };
   url: string; token: string; publish: (servers: Record<string, any>) => object;
 };
 

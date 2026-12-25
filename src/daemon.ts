@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { owner, recoveryRequest } from "./codex/recovery";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -128,7 +130,11 @@ const send = (s: Socket | undefined, data: string | ServerMsg): boolean => {
 type Instance = {
   history?: HistoryTarget;
   attachKey?: string;
-  codex?: { key: string; epoch: number; centerId?: string; workerId?: string };
+  codex?: {
+    key: string; epoch: number; centerId?: string; workerId?: string;
+    owners: Set<string>; shared: boolean; lastActivity?: InstanceInfo["activity"];
+    preview?: { code: string; until: number };
+  };
   drain?: boolean; replaying?: boolean; activity?: InstanceInfo["activity"]; detachedAt?: number;
   id: string; workerId?: string; cwd: string; child: ChildProcess; started: number;
   outSeq: number; baseSeq: number; inSeq: number; bytes: number;
@@ -181,7 +187,10 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
   };
   const detachInst = (inst: Instance) => {
     inst.state = "detached";
-    if (inst.codex) inst.activity = undefined;
+    if (inst.codex) {
+      inst.codex.lastActivity = inst.activity;
+      inst.activity = undefined;
+    }
     inst.detachedAt = Date.now();
     logEvent("channel", "detached");
     setLinger(inst, () => stopInstance(inst));
@@ -343,6 +352,13 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
       try { req = JSON.parse(raw); } catch { return fail("refused", "invalid json"); }
       if (attached) {
         const msg = req as ClientMsg;
+        if (msg.type === "codexOwner" && attached.codex) {
+          const c = attached.codex;
+          const ref = owner.safeParse(msg.owner).data;
+          if (msg.shared !== false || !ref || c.owners.size >= 128) c.shared = true;
+          if (ref && c.owners.size < 128) c.owners.add(ref);
+          return;
+        }
         if (msg.type === "codexAlive" && attached.codex) {
           if (Number.isSafeInteger(msg.probe) && msg.probe > answered && msg.probe <= probe) answered = msg.probe;
           return;
@@ -443,6 +459,34 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
             ({ id, workerId, state, pid: child.pid, cwd, started, baseSeq, outSeq, inSeq, bytes, activity, detachedAt })),
         } : current);
       }
+      if (req.codexRecovery) {
+        const q = recoveryRequest.safeParse(req.codexRecovery).data;
+        if (!q || q.center !== nodeId()) return fail("refused", "Invalid recovery scope");
+        const matches = [...instances.values()].filter(i => i.state !== "exited" &&
+          i.workerId === q.worker && i.codex?.centerId === q.center && i.codex.workerId === q.worker && i.codex.owners.has(q.owner));
+        const inst = matches[0], c = inst?.codex;
+        if (!inst || !c) return endJson({ state: q.confirm ? "changed" : "absent" });
+        if (matches.length !== 1 || c.shared || c.owners.size !== 1) return endJson({ state: "shared" });
+        if (inst.state !== "detached" || inst.client || inst.replaying || !inst.detachedAt)
+          return endJson({ state: "connected", activity: inst.activity });
+        const now = Date.now(), elapsedMs = Math.max(0, now - inst.detachedAt);
+        if (!q.confirm) {
+          c.preview = { code: randomUUID(), until: now + 60_000 };
+          return endJson({ state: "detached", lastActivity: c.lastActivity, elapsedMs,
+            remainingMs: Math.max(0, lingerMs - elapsedMs), confirm: c.preview.code });
+        }
+        // No await between the final ownership/attachment check and removal.
+        // Reattaching even once invalidates the preview for this disconnect.
+        if (c.preview?.code !== q.confirm || c.preview.until <= now || elapsedMs >= lingerMs ||
+            inst.child.exitCode !== null || inst.child.signalCode !== null)
+          return endJson({ state: "changed" });
+        c.preview = undefined;
+        querying = true;
+        parser.stop();
+        inst.child.once("close", () => endJson({ state: "released" }));
+        stopInstance(inst);
+        return;
+      }
       if (typeof req.kill === "string") {
         const inst = instances.get(req.kill);
         if (inst) stopInstance(inst);
@@ -482,7 +526,7 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
         if ("error" in created) return fail("refused", created.error);
         inst = created;
         if (epoch !== undefined) inst.codex = {
-          key: req.attachKey, epoch: 0, workerId: req.worker?.id, centerId: req.centerId,
+          owners: new Set(), shared: false, key: req.attachKey, epoch: 0, workerId: req.worker?.id, centerId: req.centerId,
         };
       }
       // Only the original channel knows this key. A delayed SSH handshake
@@ -498,6 +542,7 @@ export async function serve(dir = daemonDir(), probeMs = 30_000): Promise<void> 
       if (inst.state === "exited" && req.out === inst.outSeq && !inst.stderrPending && inst.exitDelivered) return fail("gone", "session exited");
       if (inst.codex) {
         inst.codex.epoch = epoch;
+        inst.codex.preview = undefined;
         inst.activity = undefined;
         // Retire the old transport only after checking ownership and cursor.
         // The child and both sequence spaces survive the switch.

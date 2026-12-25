@@ -34,6 +34,7 @@ const usage = `Usage: cli-remote  (interactive home)
        cli-remote usage [cc|codex|grok|dsh] [--host <host>] [--json] [--refresh]
        cli-remote dsh [--host <host>] [--daemon] [--mode <mode>] [doctor]
        cli-remote grok [--host <host>] [--daemon] [--mode <mode>] [doctor]
+       cli-remote codex recovery <session-id> [--host <host>] [--release] [--json]
        cli-remote codex [--host <host>] [--daemon | --direct] [--mode <mode> | --full-access] [doctor]
        cli-remote cc [--host <host>] [--daemon] [--mode <mode>] [doctor]
        cli-remote cc [--host <host>] --cli <claude arguments...>
@@ -108,6 +109,13 @@ async function main(args: string[]) {
     return console.log(usage);
   }
   if (backend === "doctor") return (await import("./doctor")).doctor(args);
+  if (backend === "codex" && args[0] === "recovery") {
+    const current = machine();
+    if (standalone && !selected && current?.role === "worker")
+      await (await import("./distribution/release")).selectCachedWorker(current.host);
+    if (args.includes("--help") || args.includes("-h")) return console.log(usage);
+    return (await import("./codex/recovery")).recoveryCommand(args.slice(1));
+  }
   if (backend === "sessions") return (await import("./history")).listHistory(args, host);
   if (backend === "connections") return (await import("./connections")).connections(args);
   if (backend === "logs") return logs(args);

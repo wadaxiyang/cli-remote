@@ -25,6 +25,7 @@ export type ClientMsg =
   | { type: "in"; seq: number; line: string }
   | { type: "activity"; value: "idle" | "running" | "approval" }
   | { type: "history"; entry: import("./history-registration").Registration }
+  | { type: "codexOwner"; owner?: string; shared: boolean }
   | { type: "codexAlive"; probe: number }
   | { type: "close" };
 export type ServerMsg =
@@ -43,7 +44,7 @@ export type InstanceInfo = {
   id: string; workerId?: string; state: "running" | "detached" | "exited"; pid?: number; cwd: string;
   started: number; baseSeq: number; outSeq: number; inSeq: number; bytes: number;
 };
-export type Control = { catalog: "grok" | "cc"; refresh: boolean; scope?: import("./claude/model-settings").Scope } | { versions: "all" | import("./backends").Backend } | { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
+export type Control = { codexRecovery: import("./codex/recovery").RecoveryRequest } | { catalog: "grok" | "cc"; refresh: boolean; scope?: import("./claude/model-settings").Scope } | { versions: "all" | import("./backends").Backend } | { usage: import("./usage/report").Selection; refresh: boolean } | { version: true } | { status: true } | { kill: string } | { stop: true } | { reload: true };
 export const encodeMsg = (msg: ClientMsg | ServerMsg): string => `${JSON.stringify(msg)}\n`;
 
 const stripCr = (b: Buffer, start: number, end: number) =>

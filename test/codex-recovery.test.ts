@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { ask, waitDaemon } from "../src/daemon";
 import { channel } from "../src/channel";
-import { PROTOCOL } from "../src/wire";
+import pkg from "../package.json";
+import { PROTOCOL, quote } from "../src/wire";
 
 async function wait(check: () => Promise<boolean>) {
   for (let i = 0; i < 100; i++) {
@@ -17,15 +18,23 @@ async function wait(check: () => Promise<boolean>) {
   throw new Error("channel did not reach expected state");
 }
 
-async function fixture(interval = 30_000) {
+async function fixture(interval = 30_000, linger = 900) {
   const home = mkdtempSync(join(tmpdir(), "codex-recovery-"));
   const dir = join(home, ".cli-remote");
   mkdirSync(join(home, ".local/bin"), { recursive: true });
+  const center = crypto.randomUUID();
+  mkdirSync(join(home, ".config/cli-remote"), { recursive: true });
+  writeFileSync(join(home, ".config/cli-remote/node-id"), center);
+  writeFileSync(join(home, ".config/cli-remote/machine.json"), JSON.stringify({ role: "center" }));
+  const main = join(import.meta.dir, "../src/main.ts");
   // Hold a real exclusive writer lock for the lifetime of the fixture relay.
-  writeFileSync(join(home, ".local/bin/cli-remoted"), '#!/bin/sh\nexec flock -n -F "$HOME/writer" cat\n', { mode: 0o700 });
+  writeFileSync(join(home, ".local/bin/cli-remoted"), `#!/bin/sh
+if [ "$1" = codex-recovery ]; then exec ${quote(process.execPath)} --no-env-file ${quote(main)} daemon "$@"; fi
+exec flock -n -F "$PWD/writer" cat
+`, { mode: 0o700 });
   const proc = Bun.spawn([process.execPath, "--no-env-file", "-e",
     'import { serve } from "./src/daemon"; await serve(undefined, ' + interval + ')'], {
-    cwd: join(import.meta.dir, ".."), env: { HOME: home, PATH: "/usr/bin:/bin", CLI_REMOTE_LINGER_MS: "900" },
+    cwd: join(import.meta.dir, ".."), env: { HOME: home, PATH: "/usr/bin:/bin", CLI_REMOTE_LINGER_MS: String(linger) },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const sockets: Socket[] = [];
@@ -45,12 +54,12 @@ async function fixture(interval = 30_000) {
     const send = (msg: object) => socket.write(JSON.stringify(msg) + "\n");
     send({ type: "hello", id: "test", protocol: PROTOCOL, out: 0, replay: true,
       attachKey: key, codexEpoch: epoch, ...extra });
-    return { send, next: async () => JSON.parse((await lines.next()).value!) };
+    return { socket, send, next: async () => JSON.parse((await lines.next()).value!) };
   };
   const spawn = { argv: ["cli-remoted", "codex-relay"], cwd: ".", env: {} };
   const start = () => open(1, { spawn });
   const locked = () => !Bun.spawnSync(["flock", "-n", join(home, "writer"), "true"]).success;
-  return { start, spawn, dir, key, open, status, locked, close };
+  return { home, center, main, start, spawn, dir, key, open, status, locked, close };
 }
 
 test("only a newer transport of the original Codex channel can resume a half-open writer", async () => {
@@ -156,3 +165,116 @@ test("a live Codex channel answers probes and rejoins the same writer after one-
     await lab.close();
   }
 }, 12000);
+
+test("a preview belongs to one detached epoch, never to a live, shared or ambiguous writer", async () => {
+  const lab = await fixture(30_000, 60_000);
+  const worker = { id: crypto.randomUUID(), hostname: "lab", arch: "x64", version: pkg.version };
+  const scope = { centerId: lab.center, worker };
+  const owner = "b".repeat(64);
+  const query = (extra = {}) => ask({ codexRecovery: { center: lab.center, worker: worker.id, owner, ...extra } }, lab.dir);
+  try {
+    const old = lab.open(1, { ...scope, spawn: lab.spawn });
+    expect((await old.next()).type).toBe("ok");
+    await old.next();
+    old.send({ type: "codexOwner", owner, shared: false });
+    old.send({ type: "activity", value: "approval" });
+    await wait(async () => (await query()).activity === "approval");
+    expect((await query({ worker: crypto.randomUUID() })).state).toBe("absent");
+    expect((await query({ owner: "c".repeat(64) })).state).toBe("absent");
+    expect((await query({ confirm: crypto.randomUUID() })).state).toBe("connected");
+    old.socket.destroy();
+    await wait(async () => (await lab.status())[0]?.state === "detached");
+    const preview = await query();
+    expect(preview).toMatchObject({ state: "detached", lastActivity: "approval" });
+    expect(JSON.stringify(await lab.status())).not.toContain(owner);
+    const next = lab.open(2, scope);
+    expect((await next.next()).type).toBe("ok");
+    await next.next();
+    expect((await query({ confirm: preview.confirm })).state).toBe("connected");
+    next.socket.destroy();
+    await wait(async () => (await lab.status())[0]?.state === "detached");
+    expect((await query({ confirm: preview.confirm })).state).toBe("changed");
+    const fresh = await query();
+    const another = lab.open(1, { ...scope, id: "other", spawn: { ...lab.spawn, cwd: "other" } });
+    await another.next();
+    await another.next();
+    another.send({ type: "codexOwner", owner, shared: false });
+    await wait(async () => (await query()).state === "shared");
+    expect((await query({ confirm: fresh.confirm })).state).toBe("shared");
+    another.send({ type: "close" });
+    await wait(async () => (await lab.status()).length === 1);
+    const multi = lab.open(3, scope);
+    await multi.next();
+    await multi.next();
+    multi.send({ type: "codexOwner", shared: true });
+    await wait(async () => (await query()).state === "shared");
+    multi.socket.destroy();
+    await wait(async () => (await lab.status())[0]?.state === "detached");
+    expect((await query()).state).toBe("shared");
+    expect(lab.locked()).toBe(true);
+  } finally { await lab.close(); }
+});
+
+test("worker CLI releases its own detached relay exactly once and leaves the other writer usable", async () => {
+  const lab = await fixture(30_000, 60_000);
+  const cwd = join(lab.home, "worker");
+  const config = join(cwd, ".config/cli-remote");
+  const ssh = join(cwd, "fake-ssh");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, "machine.json"), JSON.stringify({ role: "worker", host: "fixture", lazy: true, centerId: lab.center }));
+  writeFileSync(join(config, "node-id"), crypto.randomUUID());
+  writeFileSync(ssh, `#!/bin/sh
+for arg do cmd=$arg; done
+export HOME=${quote(lab.home)}
+exec sh -c "$cmd"
+`, { mode: 0o700 });
+  const env = { HOME: cwd, PATH: "/usr/bin:/bin", CLI_REMOTE_SSH: ssh, CLI_REMOTE_CENTER_ID: lab.center };
+  const cli = async (code?: string, extra: string[] = [], project = cwd) => {
+    const p = Bun.spawn([process.execPath, "--no-env-file", lab.main, "codex", "recovery", "thread", "--json",
+      ...extra, ...(code ? ["--release"] : [])], {
+      cwd: project, env, stdin: code ? new Blob([code + "\n"]) : "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    const out = await new Response(p.stdout).text();
+    return { ok: await p.exited === 0, data: out ? JSON.parse(out) : undefined, error: await new Response(p.stderr).text() };
+  };
+  const door = `const s = require("node:net").connect(${JSON.stringify(join(lab.dir, "daemon.sock"))});
+    process.stdin.pipe(s); s.pipe(process.stdout); s.on("close", () => process.exit(0));`;
+  const src = join(import.meta.dir, "../src");
+  const client = Bun.spawn([process.execPath, "--no-env-file", "-e", `
+    import { channel } from "${src}/channel";
+    import { Sessions } from "${src}/sessions";
+    const sessions = new Sessions("codex", "fixture", process.cwd());
+    sessions.record("thread", { id: "thread" });
+    const c = channel({ ssh: [process.execPath, "--no-env-file", "-e", ${JSON.stringify(door)}],
+      spawn: ${JSON.stringify(lab.spawn)}, workerHost: "fixture", steal: false });
+    c.openingThread();
+    c.stdout.once("data", () => { c.registerSession("thread"); c.sendLine("ready"); });
+    c.sendLine("hello");
+  `], { cwd, env, stderr: "inherit" });
+  try {
+    await wait(async () => (await lab.status())[0]?.inSeq === 2);
+    expect((await cli()).data).toMatchObject({ state: "connected" });
+    expect((await cli(undefined, ["--host", "elsewhere"])).ok).toBe(false);
+    expect((await cli(undefined, [], lab.home)).ok).toBe(false);
+    const live = lab.open(1, { spawn: { ...lab.spawn, cwd: "other" } });
+    expect((await live.next()).type).toBe("ok");
+    await live.next();
+    client.kill("SIGKILL");
+    await client.exited;
+    await wait(async () => (await lab.status())[0]?.state === "detached");
+    expect(lab.locked()).toBe(true);
+    const first = (await cli()).data;
+    expect(first.state).toBe("detached");
+    const code = (await cli()).data.confirm;
+    expect((await cli(first.confirm)).ok).toBe(false);
+    expect(lab.locked()).toBe(true);
+    const results = await Promise.all([cli(code), cli(code)]);
+    expect(results.filter(r => r.ok).map(r => r.data)).toEqual([{ state: "released" }]);
+    expect(lab.locked()).toBe(false);
+    expect((await cli()).data.state).toBe("absent");
+    expect(await lab.status()).toMatchObject([{ id: "test", state: "running" }]);
+    live.send({ type: "in", seq: 1, line: "still running" });
+    await live.next();
+    expect((await live.next()).line).toBe("still running");
+  } finally { client.kill(); await client.exited; await lab.close(); }
+}, 15000);
