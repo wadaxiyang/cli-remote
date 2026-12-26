@@ -32,12 +32,15 @@ export async function readProcessTree<T>(sample: () => T, retry: () => void) {
   }
 }
 
+export function cleanupState(daemon: number, seen: Map<number, string>, proc = "/proc") {
+  return processTree(daemon, seen, proc);
+}
+
 // Track only descendants we have observed. A surviving PID after reparenting
 // counts only when its kernel start time still matches. Never signal by PID.
-export function resources(daemon: number, seen: Map<number, string>, proc = "/proc",
-  role?: (pid: number) => "worker" | "helper" | undefined) {
-  let rss = 0, fds = 0, ssh = 0, children = 0, orphans = 0, zombies = 0, daemonRss = 0, daemonFds = 0;
-  let sshWorker = 0, sshHelper = 0;
+function processTree(daemon: number, seen: Map<number, string>, proc: string,
+  measure?: (pid: number, stat: string, kb: number, count: number) => void) {
+  let children = 0, orphans = 0, zombies = 0, daemonRss = 0, daemonFds = 0;
   const current = new Set<number>();
   function sample(pid: number, orphan = false) {
     if (current.has(pid)) return;
@@ -57,17 +60,15 @@ export function resources(daemon: number, seen: Map<number, string>, proc = "/pr
           zombies++;
           return;
         }
-        if (stat.startsWith(pid + " (ssh) ")) {
-          ssh++;
-          const name = role?.(pid);
-          if (name === "worker") sshWorker++;
-          if (name === "helper") sshHelper++;
+        // During shutdown the kernel can revoke access to fd before a
+        // task becomes a zombie. Count it and visit all its children until
+        // it disappears. The subsequent idle sample measures every live PID.
+        if (pid === daemon || measure) {
+          const kb = Number(readFileSync(path + "/status", "utf8").match(/VmRSS:\s+(\d+)/)?.[1] ?? 0);
+          const count = readdirSync(path + "/fd").length;
+          if (pid === daemon) { daemonRss = kb; daemonFds = count; }
+          measure?.(pid, stat, kb, count);
         }
-        const kb = Number(readFileSync(path + "/status", "utf8").match(/VmRSS:\s+(\d+)/)?.[1] ?? 0);
-        const count = readdirSync(path + "/fd").length;
-        if (pid === daemon) { daemonRss = kb; daemonFds = count; }
-        fds += count;
-        rss += kb;
       }
       for (const thread of readdirSync(path + "/task")) {
         const file = path + "/task/" + thread + "/children";
@@ -83,5 +84,21 @@ export function resources(daemon: number, seen: Map<number, string>, proc = "/pr
     if (!current.has(pid)) sample(pid, true);
     if (!current.has(pid)) seen.delete(pid);
   }
-  return { daemonRss, daemonFds, rss, fds, children, ssh, sshWorker, sshHelper, orphans, zombies };
+  return { daemonRss, daemonFds, children, orphans, zombies };
+}
+
+export function resources(daemon: number, seen: Map<number, string>, proc = "/proc",
+  role?: (pid: number) => "worker" | "helper" | undefined) {
+  let rss = 0, fds = 0, ssh = 0, sshWorker = 0, sshHelper = 0;
+  const state = processTree(daemon, seen, proc, (pid, stat, kb, count) => {
+    rss += kb;
+    fds += count;
+    if (stat.startsWith(pid + " (ssh) ")) {
+      ssh++;
+      const name = role?.(pid);
+      if (name === "worker") sshWorker++;
+      if (name === "helper") sshHelper++;
+    }
+  });
+  return { ...state, rss, fds, ssh, sshWorker, sshHelper };
 }

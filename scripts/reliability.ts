@@ -7,7 +7,7 @@ import { DEFAULT_SPOOL_BYTES } from "../src/wire";
 import { laboratory } from "../test/e2e/reliability";
 import { nativeModels } from "../test/e2e/native-models";
 import { until } from "../test/e2e/transport";
-import { pressure, readProcessTree, resources } from "./reliability-proc";
+import { cleanupState, pressure, readProcessTree, resources } from "./reliability-proc";
 
 function option(name: string, fallback: number, max: number) {
   const n = Number(process.env["SOAK_" + name] ?? fallback);
@@ -106,8 +106,8 @@ async function run() {
       if (existsSync(join(path, pid + ".helper"))) return "helper";
     }
   };
-  const tree = async (pid: number) => {
-    const state = await readProcessTree(() => resources(pid, seen, "/proc", role), () => procRetries++);
+  const tree = async <T extends ReturnType<typeof cleanupState>>(read: () => T) => {
+    const state = await readProcessTree(read, () => procRetries++);
     check(state.daemonRss && state.daemonFds, "daemon sample missing");
     return state;
   };
@@ -121,7 +121,7 @@ async function run() {
     const baseSeq = instances.reduce((n, i) => n + i.baseSeq, 0);
     const outSeq = instances.reduce((n, i) => n + i.outSeq, 0);
     check(maxReplay <= spoolBytes && instances.every(i => i.baseSeq <= i.outSeq), "invalid replay window");
-    const data = { ...await tree(pid), procRetries, ...files(lab.dir), ...observation(lab.dir, pid),
+    const data = { ...await tree(() => resources(pid, seen, "/proc", role)), procRetries, ...files(lab.dir), ...observation(lab.dir, pid),
       instances: instances.length, closing, replay, maxReplay, baseSeq, outSeq };
     emit(event, { ...counts(), ...data });
     return data;
@@ -313,12 +313,13 @@ async function run() {
       stage = "child cleanup";
       await until("idle", async () => {
         const { instances, closing, pid } = await lab.status();
-        const state = await tree(pid);
+        const state = await tree(() => cleanupState(pid, seen));
         return !instances.length && !closing && !state.orphans && !state.zombies && state.children === baseline.children;
       });
       cycles++;
       stage = "idle sample";
       const idle = await sample("idle");
+      check(idle.children === baseline.children && !idle.instances && !idle.closing, "late child or instance");
       check(!idle.ssh && !idle.replay && !idle.orphans && !idle.zombies && !idle.temporary, "incomplete cleanup");
       if (watchAuth) check(recordedProbes === models!.authCount(), "unexpected status helper at close");
       stage = "idle assertions";

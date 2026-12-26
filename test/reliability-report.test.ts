@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { pressure, readProcessTree, resources } from "../scripts/reliability-proc";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cleanupState, pressure, readProcessTree, resources } from "../scripts/reliability-proc";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -203,6 +203,53 @@ test("unreaped descendants count as zombies without sampling released resources"
     task(dead, "S", 4);
     expect(resources(child, seen, root)).toMatchObject({ children: 1, orphans: 0, zombies: 0, rss: 42, fds: 1 });
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("cleanup tracks an exiting task and its descendants after its fd table becomes inaccessible", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cr-proc-close-"));
+  const seen = new Map<number, string>();
+  const daemon = process.pid + 1, exiting = daemon + 1, zombie = exiting + 1;
+  function task(pid: number, state: string, child?: number) {
+    const dir = join(root, String(pid));
+    mkdirSync(join(dir, "task/main"), { recursive: true });
+    writeFileSync(join(dir, "stat"), pid + " (test) " + state + " " + "0 ".repeat(18) + pid + " 0");
+    writeFileSync(join(dir, "task/main/children"), child ? String(child) : "");
+    writeFileSync(join(dir, "status"), "VmRSS: 42 kB\n");
+  }
+  const broken = join(root, String(exiting), "fd"), open = join(root, String(daemon), "fd");
+  const full = () => resources(daemon, seen, root);
+  const closing = () => cleanupState(daemon, seen, root);
+  try {
+    task(process.pid, "S", daemon);
+    task(daemon, "S", exiting);
+    task(exiting, "S", zombie);
+    task(zombie, "Z");
+    mkdirSync(open);
+    writeFileSync(join(open, "0"), "");
+    // Reproduce EACCES across both reads. Root can read a mode-000
+    // directory, so give it a non-directory to model the unavailable table.
+    const rootUser = process.getuid?.() === 0;
+    if (rootUser) writeFileSync(broken, "");
+    else mkdirSync(broken, { mode: 0 });
+    await expect(readProcessTree(full, () => {})).rejects.toMatchObject({ code: rootUser ? "ENOTDIR" : "EACCES" });
+    expect(await readProcessTree(closing, () => {})).toEqual({
+      daemonRss: 42, daemonFds: 1, children: 3, orphans: 0, zombies: 1,
+    });
+    task(daemon, "S");
+    expect(closing()).toMatchObject({ children: 3, orphans: 1, zombies: 1 });
+    chmodSync(broken, 0o700);
+    rmSync(join(root, String(exiting)), { recursive: true });
+    expect(closing()).toMatchObject({ children: 2, orphans: 1, zombies: 1 });
+    rmSync(join(root, String(zombie)), { recursive: true });
+    expect(closing()).toEqual({ daemonRss: 42, daemonFds: 1, children: 1, orphans: 0, zombies: 0 });
+    expect(full()).toMatchObject({ children: 1, rss: 42, fds: 1 });
+    rmSync(open, { recursive: true });
+    writeFileSync(open, "");
+    await expect(readProcessTree(closing, () => {})).rejects.toMatchObject({ code: "ENOTDIR" });
+  } finally {
+    if (existsSync(broken)) chmodSync(broken, 0o700);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("only a transient proc permission error can discard a partial tree sample", async () => {
