@@ -114,7 +114,7 @@ run_isolated_reliability bun --no-env-file scripts/reliability-report.ts "$run_d
 
 ## 回归与运行环境
 
-基线取 `812d0c0`，修复后的完整回归取 `d8fc721`。发现测试进程异常退出的问题后，在 `77aba1a` 的新副本追加测试及复跑。后两者生产源码、补丁和脚本相同，四目录清单分别为 `34e3023c` 与 `0f724c5c`。三个版本使用相同锁文件。下表时间和峰值 RSS 由 GNU time 记录，峰值不代表并发进程树合计。不同入口会覆盖部分相同用例，不累加为独立样本。
+基线取 `812d0c0`，修复后的完整回归取 `d8fc721`。在 `77aba1a` 追加测试进程异常退出的回归，在 `37fa61d` 追加清理采样回归，各从新副本重跑全套。三次修复快照的生产源码和补丁相同，四目录清单分别为 `34e3023c`、`0f724c5c`、`d1ee0f60`。四个版本使用相同锁文件。下表时间和峰值 RSS 由 GNU time 记录，峰值不代表并发进程树合计。不同入口会覆盖部分相同用例，不累加为独立样本。
 
 | 快照与入口 | 通过 | 断言 | 用时 | 测试进程最大 RSS |
 | --- | ---: | ---: | ---: | ---: |
@@ -128,8 +128,13 @@ run_isolated_reliability bun --no-env-file scripts/reliability-report.ts "$run_d
 | `77aba1a` OpenSSH 回环全量 | 480 | 4505 | 462.85 s | 242400 KiB |
 | `77aba1a` Claude 专项 | 166 | 1024 | 14.50 s | 148136 KiB |
 | `77aba1a` Linux x64 独立版 | 30 | 1185 | 450.79 s | 414416 KiB |
+| `37fa61d` 模拟 SSH 全量 | 474 | 4434 | 406.21 s | 241892 KiB |
+| `37fa61d` OpenSSH 回环全量 | 481 | 4512 | 465.33 s | 241284 KiB |
+| `37fa61d` Claude 专项 | 166 | 1024 | 16.31 s | 148628 KiB |
+| `37fa61d` Linux x64 独立版 | 30 | 1185 | 489.33 s | 412328 KiB |
 
-- 三个快照的 `bun install --frozen-lockfile`、`bun run check:deps`、`bun scripts/check-protocols.ts` 和 `bun run typecheck` 通过。修复后全新安装 140 包，锁文件未变化。两适配器共用 ACP SDK 2.15.0。Codex 位于临时目录时出现 PATH 别名提示，工作机原生沙箱命令通过。Grok 和 DSH 的 `check-worker-acp` 均通过。`history-web` 在 Node.js 22 和 24 上分别通过 24/24。
+- 四个快照的 `bun install --frozen-lockfile`、`bun run check:deps`、`bun scripts/check-protocols.ts` 和 `bun run typecheck` 通过。修复后全新安装 140 包，锁文件未变化。两适配器共用 ACP SDK 2.15.0。Codex 位于临时目录时出现 PATH 别名提示，工作机原生沙箱命令通过。Grok 和 DSH 的 `check-worker-acp` 均通过。`history-web` 在 Node.js 22 和 24 上分别通过 24/24。
+- 最终代码快照 `37fa61d` 四个入口分别覆盖 73、73、16 和 10 个文件。四套逐项通过记录都与汇总一致，0 失败、0 跳过，脚本退出码均为 0。外层命令通道仅 OpenSSH 组返回 143，其余返回 0。复核文件清单与提交一致。
 - `77aba1a` 的模拟 SSH 和回环全量各有 73 个文件，独立版 10 个文件，Claude 专项 16 个文件。四次逐项通过数与总数一致，无失败或跳过，开启 pipefail 的测试脚本实际退出码均为 0。外层命令通道在 Claude 专项返回 0，另三次均返回 143。之前 `3f73bd3` 首次回环只收到 222 项通过记录，未取得结束状态，算中断。同快照复跑 479 项、4500 条断言完整通过。
 - 单独用 SDK 默认的 Claude 2.1.353 执行新增审批、崩溃和上传回归，模拟 SSH 与回环各 7 项通过，分别为 101 和 102 条断言。默认保活的双向静默断流用例在修复分支运行约 43.53 秒，12 条断言通过，检查原工作机只执行一次。
 - `e6e64d0` 和 `d8fc721` 的生产源码及补丁清单一致。在前者运行 `bun --no-env-file scripts/build.ts --all`。未签名 Linux x64 Lite（SHA-256 前缀 `32ccf2f1`）原生执行，版本 0.3.5，命令帮助与基线逐字节一致。ARM64（`99030d96`）只做交叉编译和 ELF 架构检查。后者的独立版回归在隔离环境用临时测试密钥校验安装、切换、拒绝损坏及回退。
