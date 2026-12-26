@@ -1,7 +1,17 @@
-import { mkdirSync, writeFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ask } from "../../src/daemon";
-import { entry } from "./client";
+import { binary, entry } from "./client";
+import { ownerKey } from "./lab-entry";
+
+// Re-installing a fixture must not momentarily truncate a live owner's marker.
+export function fixtureDaemon(home: string) {
+  if (process.platform !== "linux" || binary) return entry;
+  const marker = join(home, ".lab-owner"), key = ownerKey(process.pid);
+  if (!existsSync(marker)) writeFileSync(marker, key, { mode: 0o600, flag: "wx" });
+  else if (readFileSync(marker, "utf8") !== key) throw Error("different test fixture owner");
+  return [process.execPath, "--no-env-file", join(import.meta.dir, "lab-entry.ts")];
+}
 
 // Exercise the public daemon commands only in the fixture's disposable HOME.
 export function daemonControl(home: string, path: string, command: "install" | "status" | "stop") {
@@ -17,7 +27,8 @@ export function daemonControl(home: string, path: string, command: "install" | "
       SSH_CONNECTION: "test", SSH_CLIENT: "test", SSH_TTY: "/dev/pts/test", SSH_AUTH_SOCK: "/test/agent",
     },
   } as const;
-  const result = Bun.spawnSync([...entry, "daemon", command], options);
+  const cli = command === "install" ? fixtureDaemon(home) : entry;
+  const result = Bun.spawnSync([...cli, "daemon", command], options);
   if (command === "install" && result.success && process.env.CLI_REMOTE_TEST_RELEASE) {
     return Bun.spawnSync([...entry, "update", "--from", process.env.CLI_REMOTE_TEST_RELEASE], options);
   }

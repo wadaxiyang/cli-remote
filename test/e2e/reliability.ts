@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ask, waitDaemon } from "../../src/daemon";
 import { quote, type InstanceInfo } from "../../src/wire";
-import { binary, client, entry } from "./client";
-import { ownedChild, ownerKey } from "./lab-entry";
+import { client } from "./client";
+import { fixtureDaemon } from "./daemon";
 import { loopback } from "./loopback";
 import { installWorkerAgent } from "./worker-fixture";
 import { faultTransport, until } from "./transport";
@@ -38,13 +38,9 @@ export async function laboratory(real: boolean, limits: { CLI_REMOTE_SPOOL_BYTES
     writeFileSync(join(center, "unique"), "");
     mkdirSync(join(center, ".config/cli-remote"), { recursive: true });
     writeFileSync(join(center, ".config/cli-remote/machine.json"), '{"role":"center"}');
-    let daemonEntry = entry;
-    if (process.platform === "linux" && !binary) {
-      writeFileSync(join(center, ".lab-owner"), ownerKey(process.pid), { mode: 0o600 });
-      daemonEntry = [process.execPath, "--no-env-file", join(import.meta.dir, "lab-entry.ts")];
-    }
+    const daemonEntry = fixtureDaemon(center);
     writeFileSync(join(center, ".local/bin/cli-remoted"), "#!/bin/sh\nexec " + daemonEntry.map(quote).join(" ") + ' daemon "$@"\n', { mode: 0o700 });
-    if (real) ssh = await loopback(dir, center, path, { multiplex, guard: ownedChild });
+    if (real) ssh = await loopback(dir, center, path, { multiplex });
     const transport = ssh ? ssh.ssh : quote(join(import.meta.dir, "fakessh"));
     const host = ssh ? "127.0.0.1" : "fakehost";
     const status = () => ask<{ pid: number; instances: InstanceInfo[]; closing: number; lingerMs: number }>({ status: true }, state);

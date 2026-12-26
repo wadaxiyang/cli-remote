@@ -10,17 +10,23 @@ import { until } from "./transport";
 // was started by an in-flight attach after its first server died.
 const setup = `
   import { writeFileSync } from "node:fs";
+  import { daemonControl } from "./daemon";
   import { laboratory } from "./reliability";
-  const lab = await laboratory(process.env.CLI_REMOTE_TEST_SSH === "1", {}, process.env.LAB_MUX === "1");
+  const lab = await laboratory(process.env.CLI_REMOTE_TEST_SSH === "1", {}, process.env.LAB_MODE === "auto-started");
+  if (process.env.LAB_MODE === "installed") {
+    await lab.crash();
+    if (!daemonControl(lab.center, process.env.PATH, "install").success) process.exit(1);
+  }
   writeFileSync(process.env.HOME + "/ready", lab.dir);
-  await new Promise(() => {});
+  await Bun.sleep(30000);
 `;
 
-if (process.platform === "linux") for (const replacement of [false, true])
-test("losing the soak owner retires its " + (replacement ? "auto-started" : "original") + " daemon", async () => {
+if (process.platform === "linux") for (const mode of ["original", "auto-started", "installed"])
+test("losing the soak owner retires its " + mode + " daemon", async () => {
+  const replacement = mode === "auto-started";
   const home = mkdtempSync(join(tmpdir(), "cr-lease-"));
   const env = { HOME: home, TMPDIR: home, PATH: process.env.PATH, USER: process.env.USER, SHELL: "/bin/bash",
-    CLI_REMOTE_TEST_SSH: process.env.CLI_REMOTE_TEST_SSH, LAB_MUX: replacement ? "1" : "0" };
+    CLI_REMOTE_TEST_SSH: process.env.CLI_REMOTE_TEST_SSH, LAB_MODE: mode };
   const owner = Bun.spawn([process.execPath, "--no-env-file", "-e", setup], {
     cwd: import.meta.dir, env, stdio: ["ignore", "ignore", "ignore"],
   });
