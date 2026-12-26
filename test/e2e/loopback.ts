@@ -7,7 +7,8 @@ import { quote } from "../../src/wire";
 // Opt-in test only. Keep keys, host trust and the forced command inside the
 // disposable test directory. No system SSH configuration or user login needed.
 export async function loopback(dir: string, home: string, path: string,
-  { multiplex = false, denyForward = false }: { multiplex?: boolean; denyForward?: boolean } = {}) {
+  { multiplex = false, denyForward = false, guard = (args: string[]) => args }:
+    { multiplex?: boolean; denyForward?: boolean; guard?: (args: string[]) => string[] } = {}) {
   const sshd = Bun.which("sshd");
   if (!sshd) throw new Error("OpenSSH sshd is required for the loopback test");
   // Bun reports "unknown" in a clean environment without USER.
@@ -42,7 +43,7 @@ AllowAgentForwarding no
 PermitTTY no
 ForceCommand ${quote(command)}
 `);
-  const server = Bun.spawn([sshd, "-D", "-e", "-f", config], { stderr: "inherit" });
+  const server = Bun.spawn(guard([sshd, "-D", "-e", "-f", config]), { stderr: "inherit" });
   let master: Bun.Subprocess | undefined;
   const stopMaster = async () => {
     if (master) { master.kill(); await master.exited; master = undefined; }
@@ -60,7 +61,7 @@ ForceCommand ${quote(command)}
     for (let i = 0; i < 100 && server.exitCode == null; i++) {
       if (existsSync(pid)) {
         if (!multiplex || existsSync(control)) return { stop, ssh, stopMaster, command, port };
-        master ??= Bun.spawn([...splitArgs(ssh), "-M", "-N", "-o", "ControlPersist=no", "-o", "BatchMode=yes", "127.0.0.1"],
+        master ??= Bun.spawn(guard([...splitArgs(ssh), "-M", "-N", "-o", "ControlPersist=no", "-o", "BatchMode=yes", "127.0.0.1"]),
           { stdio: ["ignore", "ignore", "ignore"] });
         if (master.exitCode !== null) break;
       }
