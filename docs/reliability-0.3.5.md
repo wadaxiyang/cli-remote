@@ -68,6 +68,8 @@ run_isolated_reliability SOAK_SECONDS=7200 SOAK_WORKERS=2 SOAK_TURNS=1000 SOAK_I
   bun --no-env-file scripts/reliability.ts >"$run_dir/dense.jsonl"
 run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=1200 SOAK_WORKERS=2 SOAK_TURNS=1 \
   SOAK_SPOOL_BYTES=32768 SOAK_INTERVAL_MS=100 bun --no-env-file scripts/reliability.ts >"$run_dir/churn.jsonl"
+run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=7200 SOAK_WORKERS=2 SOAK_TURNS=1 \
+  SOAK_SPOOL_BYTES=32768 SOAK_INTERVAL_MS=100 bun --no-env-file scripts/reliability.ts >"$run_dir/churn120.jsonl"
 run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=21600 SOAK_WORKERS=2 SOAK_TURNS=30 \
   SOAK_INTERVAL_MS=14000 bun --no-env-file scripts/reliability.ts >"$run_dir/pair.jsonl"
 run_isolated_reliability CLI_REMOTE_TEST_SSH=1 SOAK_SECONDS=21600 SOAK_WORKERS=4 SOAK_TURNS=30 \
@@ -92,6 +94,9 @@ run_native_reliability SOAK_NATIVE=1 SOAK_SECONDS=21600 SOAK_WORKERS=2 SOAK_TURN
 run_native_reliability SOAK_NATIVE=1 SOAK_APPROVAL_MS=1000 SOAK_WATCH_AUTH=1 \
   SOAK_SECONDS=7200 SOAK_WORKERS=2 SOAK_TURNS=1000 SOAK_INTERVAL_MS=5000 SOAK_SPOOL_BYTES=2097152 \
   bun --no-env-file scripts/reliability.ts >"$run_dir/frequent.jsonl"
+run_native_reliability SOAK_NATIVE=1 SOAK_APPROVAL_MS=1000 SOAK_WATCH_AUTH=1 \
+  SOAK_SECONDS=21600 SOAK_WORKERS=2 SOAK_TURNS=1000 SOAK_INTERVAL_MS=18000 \
+  bun --no-env-file scripts/reliability.ts >"$run_dir/wait6h.jsonl"
 run_native_reliability SOAK_NATIVE=1 SOAK_APPROVAL_MS=1000 SOAK_WATCH_AUTH=1 \
   SOAK_SECONDS=72000 SOAK_WORKERS=2 SOAK_TURNS=1000 SOAK_INTERVAL_MS=60000 \
   bun --no-env-file scripts/reliability.ts >"$run_dir/wait.jsonl"
