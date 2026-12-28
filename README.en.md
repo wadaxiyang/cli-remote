@@ -25,7 +25,7 @@ Multiple workers can share one center. Provider credentials stay on the center. 
 
 Both machines use the same Lite build for their architecture. The Linux builds target x64 and ARM64 with glibc. The worker needs non-interactive SSH access to the center. It can run under a regular user account without Bun, Node.js, or a provider login.
 
-> [Upgrading to v0.3.5](docs/releases/v0.3.5.md) · Reconnect and session isolation fixes. Release a disconnected Codex instance from the original worker or Paseo.
+> [Upgrading to v0.3.6](docs/releases/v0.3.6.md) · Interrupted writes preserve the original file. This version also isolates approvals and tool results across sessions and improves reconnection and process cleanup.
 
 > Upgrading from v0.2.5 with Codex? Update the center's Codex CLI to `0.178.0` after updating Lite. For a managed installation, run `cli-remote cli update codex` on the center. Workers sync the matching execution package with Lite.
 
